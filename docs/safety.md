@@ -24,4 +24,6 @@ Reads, ordinary commands, and high-impact commands use three tiers. A denylist c
 
 `tesla_status` reports configuration health, region, proxy reachability, token expiry, and `blocked_commands`. It never prints secrets or tokens. A restricted client sees only the count of snapshots for vehicles it is allowed to see.
 
+`prepare_for_departure` and `secure_vehicle` call `assertSafeToExecute` for the workflow name and for every planned underlying command (`wake_up`, `navigation_request`, `door_lock`, `window_control`, and the rest) using the calling client's effective safety and denylist. If any step is denied, zero commands run. `dry_run: true` returns the plan and verdict without waking the car. Atomic means that pre-flight only: a later step can still fail at the car after earlier steps ran. The workflow stops on the first failure, reports which steps ran, and never auto-retries commands.
+
 Ask the operator before setting `confirm: true`. Do not unlock, open a trunk, start driving, vent windows, disable Sentry Mode, or erase user data unless that action was explicitly requested.

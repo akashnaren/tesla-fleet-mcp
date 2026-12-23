@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import { assertHttpAuthConfigured, matchMcpClient } from "../auth/mcp-clients.js";
+import { assertHttpAuthConfigured, loadMcpClients, matchMcpClient } from "../auth/mcp-clients.js";
 import { BoundedFailureLimiter } from "../auth-rate-limit.js";
 import { runWithClient } from "../client-context.js";
 import { logError, logInfo } from "../logger.js";
@@ -43,7 +43,7 @@ export async function startHttp(runtime: Runtime): Promise<Server> {
   const sessions = new Map<string, SessionRecord>();
   const server = createServer((req, res) => {
     applySecurityHeaders(res);
-    void handle(runtime, clients, sessions, req, res).catch((error: unknown) => {
+    void handle(runtime, sessions, req, res).catch((error: unknown) => {
       logError(`MCP HTTP error: ${error instanceof Error ? error.message : String(error)}`);
       if (!res.headersSent) {
         applySecurityHeaders(res);
@@ -92,7 +92,6 @@ export async function closeHttp(server: Server): Promise<void> {
 
 async function handle(
   runtime: Runtime,
-  clients: McpClientProfile[],
   sessions: Map<string, SessionRecord>,
   req: IncomingMessage,
   res: ServerResponse,
@@ -132,6 +131,16 @@ async function handle(
   if (isRateLimited(ip)) {
     res.writeHead(429, { "content-type": "application/json" });
     res.end(JSON.stringify({ error: "rate_limited" }));
+    return;
+  }
+
+  let clients: McpClientProfile[];
+  try {
+    clients = currentClients(runtime);
+  } catch (error) {
+    logError(`MCP client reload failed: ${error instanceof Error ? error.message : String(error)}`);
+    res.writeHead(503, { "content-type": "application/json" });
+    res.end(JSON.stringify({ error: "mcp_auth_reload_failed" }));
     return;
   }
 
@@ -298,6 +307,16 @@ function configuredClients(runtime: Runtime): McpClientProfile[] {
     ];
   }
   return [];
+}
+
+function currentClients(runtime: Runtime): McpClientProfile[] {
+  if (runtime.config.mcpAuthTokensFromEnv || !runtime.config.mcpAuthTokensFile) {
+    return configuredClients(runtime);
+  }
+  return loadMcpClients({
+    MCP_AUTH_TOKEN: runtime.config.mcpAuthToken,
+    MCP_AUTH_TOKENS_FILE: runtime.config.mcpAuthTokensFile,
+  });
 }
 
 function authenticate(req: IncomingMessage, clients: McpClientProfile[]): McpClientProfile | undefined {

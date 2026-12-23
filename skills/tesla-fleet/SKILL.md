@@ -28,7 +28,9 @@ Pass `vehicle` as a VIN, exact display name, or case-insensitive substring such 
 
 ## Tool habits
 
-- Start with `list_vehicles`, `get_vehicle_snapshot`, or `get_vehicle_data_cached`. Avoid polling live `vehicle_data`.
+- Start with `fleet_summary`, `list_vehicles`, `get_vehicle_snapshot`, or `get_vehicle_data_cached`. Avoid polling live `vehicle_data`.
+- Use `check_trip_readiness`, `check_overnight_readiness`, `estimate_charge_time`, and `get_api_budget_report` for zero-wake planning. Missing or stale cache is not ready.
+- `prepare_for_departure` and `secure_vehicle` need `confirm: true`. Use `dry_run: true` to preview. They do not wake unless `wake_if_asleep: true`.
 - `get_vehicle_data_cached` works while the car is asleep or offline and never wakes it. Location is not in that cache.
 - Use `get_vehicle_data` only when the car is online, and pass endpoints such as `charge_state;climate_state`. Do not request `location_data` or `drive_state` through `get_vehicle_data`.
 - Use `get_vehicle_location` for live location, and only when the car is online. A live `location_data` read shows a location-sharing icon on the car.

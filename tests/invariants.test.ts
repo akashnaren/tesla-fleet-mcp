@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { matchMcpClient, tokensEqual } from "../src/auth/mcp-clients.js";
 import { effectiveSafety, runWithClient, vehicleAllowed } from "../src/client-context.js";
-import { assertSafeToExecute } from "../src/safety.js";
+import { planSecureSteps, preflightWorkflowSteps } from "../src/mcp/workflows.js";
+import { createTestRuntime, defaultFleetHandler } from "./helpers.js";
+import { assertSafeToExecute, safetyLevelFor } from "../src/safety.js";
 import type { AppConfig, McpClientProfile, SafetyLevel } from "../src/types.js";
 
 type Flag = boolean | undefined;
@@ -152,5 +154,39 @@ describe("formal model differential checks", () => {
     expect(
       runWithClient(clients[0]!, () => vehicleAllowed("5YJ3E1EA1KF000001", "2023 Model Y")),
     ).toBe(true);
+  });
+
+  it("aborts a compound workflow when any planned command fails assertSafeToExecute", () => {
+    const { runtime } = createTestRuntime(defaultFleetHandler, {
+      TESLA_ALLOW_SENSITIVE_COMMANDS: "0",
+    });
+    const vehicle = {
+      id: "101",
+      vehicle_id: "201",
+      vin: "5YJ3E1EA1KF000001",
+      display_name: "2023 Model Y",
+      state: "online",
+      access_type: "OWNER",
+      api_version: 71,
+    };
+    const steps = planSecureSteps(vehicle, { close_windows: true, enable_sentry: false });
+    expect(steps.map((step) => step.name)).toEqual(["door_lock", "window_control"]);
+    const verdict = preflightWorkflowSteps(runtime, "secure_vehicle", steps, true);
+    expect(verdict.ok).toBe(false);
+    if (!verdict.ok) {
+      expect(verdict.command).toBe("window_control");
+    }
+    for (const step of steps) {
+      if (step.name === "window_control") {
+        expect(() =>
+          assertSafeToExecute(
+            effectiveSafety(runtime.config),
+            step.name,
+            safetyLevelFor(step.name, "write", step.args),
+            true,
+          ),
+        ).toThrow(/sensitive|High-impact/i);
+      }
+    }
   });
 });

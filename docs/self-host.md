@@ -93,7 +93,7 @@ MCP_ALLOWED_ORIGINS=localhost,127.0.0.1
 MCP_TRUST_PROXY=1
 ```
 
-`MCP_AUTH_TOKEN` still works as a single-client fallback. Prefer `MCP_AUTH_TOKENS` or `MCP_AUTH_TOKENS_FILE` when more than one person connects. `allowed_vehicles` must be a non-empty array of VINs or display names; a missing, empty, or misspelled profile key refuses startup. A restricted token cannot use energy-site tools unless that profile also sets `allow_energy: true`. Optional per-client `blocked_commands` is a string array of MCP tool names and is unioned with `TESLA_BLOCKED_COMMANDS`. Compose passes `MCP_SESSION_IDLE_TTL_MS` and `MCP_SESSION_MAX` through to the container. SIGTERM and SIGINT close the HTTP server, wait for an in-flight token refresh, and flush the token file. To load profiles from a file, put JSON at `config/mcp-auth-tokens.json`, add a read-only bind mount of that file to `/config/mcp-auth-tokens.json`, and set `MCP_AUTH_TOKENS_FILE=/config/mcp-auth-tokens.json`. The entrypoint copies the file into `/data` if the `node` user cannot read the mount.
+`MCP_AUTH_TOKEN` still works as a single-client fallback. Prefer `MCP_AUTH_TOKENS` or `MCP_AUTH_TOKENS_FILE` when more than one person connects. `allowed_vehicles` must be a non-empty array of VINs or display names; a missing, empty, or misspelled profile key refuses startup. A restricted token cannot use energy-site tools unless that profile also sets `allow_energy: true`. Optional per-client `blocked_commands` is a string array of MCP tool names and is unioned with `TESLA_BLOCKED_COMMANDS`. Compose passes `MCP_SESSION_IDLE_TTL_MS` and `MCP_SESSION_MAX` through to the container. SIGTERM and SIGINT close the HTTP server, wait for an in-flight token refresh, and flush the token file. To load profiles from a file, set `MCP_AUTH_TOKENS_FILE`. Compose defaults that path to `/data/mcp-auth-tokens.json` on the writable `tesla-data` volume. A bind-mounted `config/mcp-auth-tokens.json` still works; the entrypoint copies it into `/data` if the `node` user cannot read the mount.
 
 5. Start the stack:
 
@@ -192,6 +192,25 @@ docker compose up -d
 ```
 
 If a tool call omits `vehicle`, that client's `default_vehicle` is used, then `TESLA_DEFAULT_VEHICLE`.
+
+## Share with family (same Tesla account)
+
+A second person can use the same Tesla account and Pi server with only a bearer token. They do not run Tesla OAuth.
+
+Compose stores client profiles in the `tesla-data` volume at `/data/mcp-auth-tokens.json`, mode `0600`, owned by `node`. The file survives container restart. The MCP root filesystem stays read-only. `MCP_AUTH_TOKENS` still wins if it is set; leave it empty when using the file.
+
+```bash
+docker compose exec mcp node dist/cli.js client add \
+  --name family-phone \
+  --vins YOUR_VIN \
+  --default-vin YOUR_VIN \
+  --read-only \
+  --url https://mcp.example.com/mcp
+```
+
+The helper prints the new token once, plus a paste-ready MCP snippet. `client list` redacts tokens. `client revoke --name family-phone` removes that entry. The HTTP server reloads `MCP_AUTH_TOKENS_FILE` on each request and fails closed if the file cannot be read. Restart only when `MCP_AUTH_TOKENS` is set in the environment.
+
+Keep the printed token out of chat logs. Do not `cat` the clients file.
 
 ## Fly.io
 

@@ -1,15 +1,23 @@
 #!/usr/bin/env node
 import type { Server } from "node:http";
 import { runAuthCli } from "./auth/cli.js";
+import { runClientCli } from "./auth/client-cli.js";
 import { logError, logInfo } from "./logger.js";
 import { createRuntime, type Runtime } from "./runtime.js";
 import { closeHttp, startHttp } from "./transports/http.js";
 import { startStdio } from "./transports/stdio.js";
+import { AppError } from "./types.js";
 import { assertSafeWebhookUrl } from "./webhook.js";
 
 async function main(): Promise<void> {
   installProcessGuards();
   const argv = process.argv.slice(2);
+
+  if (argv[0] === "client") {
+    await runClientCli(argv.slice(1));
+    return;
+  }
+
   const runtime = createRuntime();
 
   if (argv[0] === "auth") {
@@ -76,6 +84,10 @@ function installProcessGuards(): void {
 }
 
 main().catch((error: unknown) => {
-  logError(error instanceof Error ? error.message : String(error));
+  if (error instanceof AppError) {
+    logError(`${error.code}: ${error.message}`);
+  } else {
+    logError(error instanceof Error ? error.message : String(error));
+  }
   process.exit(1);
 });

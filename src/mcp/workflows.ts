@@ -1,0 +1,825 @@
+import * as z from "zod/v4";
+import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { DEFAULT_MONTHLY_CREDIT_USD, estimateUsageUsd, FLEET_API_PRICES_USD, roundUsd } from "../api-pricing.js";
+import { effectiveSafety } from "../client-context.js";
+import { fetchCachedVehicleData } from "../live-reads.js";
+import type { Runtime } from "../runtime.js";
+import { assertSafeToExecute, safetyLevelFor } from "../safety.js";
+import type { ServedSnapshot } from "../snapshot-store.js";
+import { AppError, type VehicleSummary } from "../types.js";
+import type { UsageCounts } from "../usage-store.js";
+import {
+  extractCachedFields,
+  fahrenheitToCelsius,
+  snapshotAgeSeconds,
+  type CachedVehicleFields,
+} from "./cached-fields.js";
+import { COMMANDS } from "./commands.js";
+import { errorResult, jsonResult } from "./result.js";
+import { confirmField, vehicleField } from "./schemas.js";
+
+export const REQUIRED_WORKFLOW_READ_TOOLS = [
+  "fleet_summary",
+  "check_trip_readiness",
+  "check_overnight_readiness",
+  "estimate_charge_time",
+  "get_api_budget_report",
+] as const;
+
+export const REQUIRED_WORKFLOW_COMMAND_TOOLS = ["prepare_for_departure", "secure_vehicle"] as const;
+
+export const DEFAULT_AC_CHARGER_KW = 11.5;
+export const TYPICAL_AC_CHARGER_KW = 7.6;
+
+const vinField = z
+  .string()
+  .optional()
+  .describe("VIN, display name, or substring. Alias of vehicle. Falls back to the client default vehicle.");
+
+interface CachedVehicleView {
+  vehicle: VehicleSummary;
+  snapshot: ServedSnapshot | null;
+  fields: CachedVehicleFields | null;
+  snapshot_age_seconds: number | null;
+  cache_error: { code: string; message: string } | null;
+  stale: boolean;
+}
+
+interface PlannedStep {
+  name: string;
+  args: Record<string, unknown>;
+}
+
+interface StepResult {
+  name: string;
+  ok: boolean;
+  result?: unknown;
+  error?: { code: string; message: string };
+}
+
+export function registerWorkflowTools(server: McpServer, runtime: Runtime): void {
+  server.registerTool(
+    "fleet_summary",
+    {
+      description:
+        "Zero-wake fleet digest. Lists allowed vehicles, reads free vehicle_data_cached for each, and returns compact charge, lock, climate, and software fields plus local billed-call usage. Never wakes a car or issues live vehicle_data. Missing or stale cache fields are reported as unknown, never as ready.",
+    },
+    async () => runTool(() => fleetSummary(runtime)),
+  );
+
+  server.registerTool(
+    "check_trip_readiness",
+    {
+      description:
+        "Zero-wake trip check from cached range and battery. Never treats missing or stale cache as ready. Does not wake the car or issue live vehicle_data.",
+      inputSchema: {
+        vin: vinField,
+        vehicle: vehicleField,
+        trip_miles: z.number().positive(),
+        round_trip: z.boolean().optional().describe("Defaults to true."),
+        reserve_percent: z.number().min(5).max(50).optional().describe("Defaults to 20. Range 5..50."),
+        departure_minutes_from_now: z.number().min(0).optional(),
+      },
+    },
+    async (args) => runTool(() => checkTripReadiness(runtime, args)),
+  );
+
+  server.registerTool(
+    "check_overnight_readiness",
+    {
+      description:
+        "Zero-wake overnight security and charge audit from cached snapshots. If vin is omitted, audits every vehicle allowed for this client. Missing or stale cache is not ready.",
+      inputSchema: {
+        vin: vinField,
+        vehicle: vehicleField,
+      },
+    },
+    async (args) => runTool(() => checkOvernightReadiness(runtime, args)),
+  );
+
+  server.registerTool(
+    "estimate_charge_time",
+    {
+      description:
+        "Zero-wake charge-time estimate from cached SOC, charge limit, and charger power. Default AC power 11.5 kW is an estimate, not a Tesla billing figure.",
+      inputSchema: {
+        vin: vinField,
+        vehicle: vehicleField,
+        target_percent: z.number().min(1).max(100).optional(),
+        charger_kw: z.number().positive().optional(),
+      },
+    },
+    async (args) => runTool(() => estimateChargeTime(runtime, args)),
+  );
+
+  server.registerTool(
+    "get_api_budget_report",
+    {
+      description:
+        "Zero-wake local billed-call budget. Uses Tesla published rates: $0.02/wake, $0.002/live vehicle_data, $0.001/command, and a $10 default monthly credit. List and cached reads are omitted.",
+      inputSchema: {
+        monthly_credit_usd: z.number().positive().optional().describe("Defaults to 10."),
+      },
+    },
+    async (args) => runTool(() => apiBudgetReport(runtime, args.monthly_credit_usd)),
+  );
+
+  server.registerTool(
+    "prepare_for_departure",
+    {
+      description:
+        "Compound departure workflow. Pre-flights every planned command with the same safety gates as the individual tools before any command runs. dry_run returns the plan only. Atomic means pre-flight only: a later step can still fail at the car after earlier ones ran. Stops on first failure, reports which steps ran, and never auto-retries. Does not wake unless wake_if_asleep is true.",
+      inputSchema: {
+        vin: vinField,
+        vehicle: vehicleField,
+        destination: z
+          .union([z.string(), z.object({ lat: z.number(), lon: z.number() })])
+          .optional()
+          .describe("Address string uses navigation_request. {lat, lon} uses navigation_gps_request."),
+        precondition_climate: z.boolean().optional(),
+        target_temp_f: z.number().min(59).max(82).optional(),
+        target_temp_c: z.number().min(15).max(28).optional(),
+        seat_heater_level: z.union([z.literal(0), z.literal(1), z.literal(2), z.literal(3)]).optional(),
+        wake_if_asleep: z.boolean().optional(),
+        dry_run: z.boolean().optional(),
+        confirm: confirmField,
+      },
+    },
+    async (args) => runTool(() => prepareForDeparture(runtime, args as Record<string, unknown>)),
+  );
+
+  server.registerTool(
+    "secure_vehicle",
+    {
+      description:
+        "Compound overnight secure workflow: door_lock, optional window_control close, optional set_sentry_mode on. Pre-flights every planned command before any runs. dry_run returns the plan only. Atomic means pre-flight only: a later step can still fail at the car. Stops on first failure and never auto-retries. window_control is sensitive. Does not wake unless wake_if_asleep is true.",
+      inputSchema: {
+        vin: vinField,
+        vehicle: vehicleField,
+        close_windows: z.boolean().optional().describe("Defaults to true."),
+        enable_sentry: z.boolean().optional().describe("Defaults to false."),
+        wake_if_asleep: z.boolean().optional(),
+        dry_run: z.boolean().optional(),
+        confirm: confirmField,
+      },
+    },
+    async (args) => runTool(() => secureVehicle(runtime, args as Record<string, unknown>)),
+  );
+}
+
+export async function fleetSummary(runtime: Runtime): Promise<unknown> {
+  const vehicles = await runtime.client.listVehicles();
+  const views = await Promise.all(vehicles.map((vehicle) => loadCachedView(runtime, vehicle)));
+  const usage = await runtime.usage.snapshot();
+  return {
+    vehicles: views.map((view) => summarizeVehicle(view)),
+    api_usage_summary: usageSummary(usage.day_counts, usage.month_counts),
+    woke_vehicle: false,
+    live_vehicle_data: false,
+  };
+}
+
+export async function checkTripReadiness(
+  runtime: Runtime,
+  args: {
+    vin?: string;
+    vehicle?: string;
+    trip_miles: number;
+    round_trip?: boolean;
+    reserve_percent?: number;
+    departure_minutes_from_now?: number;
+  },
+): Promise<unknown> {
+  const view = await loadSelectedView(runtime, args.vin ?? args.vehicle);
+  const roundTrip = args.round_trip !== false;
+  const reservePercent = args.reserve_percent ?? 20;
+  const tripMiles = args.trip_miles * (roundTrip ? 2 : 1);
+  const blockers: string[] = [];
+  collectCacheBlockers(view, blockers);
+
+  const fields = view.fields;
+  const rated = fields?.rated_range_miles ?? null;
+  const battery = fields?.battery_level ?? null;
+  const fullRange = rated !== null && battery !== null && battery > 0 ? rated / (battery / 100) : null;
+  const reserveMiles = fullRange !== null ? fullRange * (reservePercent / 100) : null;
+  const usableRange = rated !== null && reserveMiles !== null ? rated - reserveMiles : null;
+  const margin = usableRange !== null ? usableRange - tripMiles : null;
+  const ready = blockers.length === 0 && margin !== null && margin >= 0;
+
+  if (fields?.plugged_in === false && margin !== null && margin < 0) {
+    blockers.push("low_battery_unplugged");
+  }
+  if (fields && fields.doors_open.length > 0) {
+    blockers.push(`doors_ajar:${fields.doors_open.join(",")}`);
+  }
+  if (fields?.trunk_open === true) {
+    blockers.push("trunk_open");
+  }
+  if (fields?.frunk_open === true) {
+    blockers.push("frunk_open");
+  }
+  if (fields?.tire_pressure_warning === true) {
+    blockers.push("tire_pressure_warning");
+  }
+  if (fields?.software_update_active === true) {
+    blockers.push("software_update_active");
+  }
+
+  const chargeNeededPercent =
+    fullRange !== null && battery !== null && tripMiles + (reserveMiles ?? 0) > rated!
+      ? Math.max(0, Math.ceil(((tripMiles + (reserveMiles ?? 0)) / fullRange) * 100) - battery)
+      : 0;
+  const chargeEstimate = estimateChargeMinutes(fields, battery, chargeNeededPercent > 0 ? battery! + chargeNeededPercent : battery);
+
+  return {
+    vin: view.vehicle.vin,
+    display_name: view.vehicle.display_name,
+    ready: ready && blockers.length === 0,
+    trip_miles: args.trip_miles,
+    round_trip: roundTrip,
+    required_miles: tripMiles,
+    reserve_percent: reservePercent,
+    rated_range_miles: rated,
+    battery_level: battery,
+    margin_miles: margin === null ? null : round1(margin),
+    estimated_arrival_percent:
+      fullRange !== null && battery !== null ? Math.max(0, round1(battery - (tripMiles / fullRange) * 100)) : null,
+    charge_needed_percent: chargeNeededPercent,
+    estimated_charge_minutes: chargeEstimate.minutes,
+    charge_estimate_notes: chargeEstimate.notes,
+    departure_minutes_from_now: args.departure_minutes_from_now ?? null,
+    blockers,
+    snapshot_age_seconds: view.snapshot_age_seconds,
+    stale: view.stale,
+    woke_vehicle: false,
+    live_vehicle_data: false,
+  };
+}
+
+export async function checkOvernightReadiness(
+  runtime: Runtime,
+  args: { vin?: string; vehicle?: string },
+): Promise<unknown> {
+  const selector = args.vin ?? args.vehicle;
+  const vehicles = selector
+    ? [await runtime.client.resolveVehicle(selector)]
+    : await runtime.client.listVehicles();
+  const results = [];
+  for (const vehicle of vehicles) {
+    await runtime.client.assertVinAllowed(vehicle.vin);
+    results.push(overnightVehicle(await loadCachedView(runtime, vehicle)));
+  }
+  return {
+    all_ready: results.length > 0 && results.every((item) => item.ready),
+    vehicles: results,
+    woke_vehicle: false,
+    live_vehicle_data: false,
+  };
+}
+
+export async function estimateChargeTime(
+  runtime: Runtime,
+  args: { vin?: string; vehicle?: string; target_percent?: number; charger_kw?: number },
+): Promise<unknown> {
+  const view = await loadSelectedView(runtime, args.vin ?? args.vehicle);
+  const fields = view.fields;
+  const current = fields?.battery_level ?? null;
+  const target = args.target_percent ?? fields?.charge_limit_soc ?? 80;
+  const charger = resolveChargerKw(fields, args.charger_kw);
+  const notes = [...charger.notes];
+  if (view.cache_error) {
+    notes.push(view.cache_error.message);
+  }
+  if (view.stale) {
+    notes.push("Cached snapshot is stale. Estimate may be outdated.");
+  }
+  if (current === null) {
+    notes.push("battery_level is missing from cache.");
+  }
+
+  const fullRange =
+    fields?.rated_range_miles !== null && current !== null && current > 0
+      ? fields!.rated_range_miles! / (current / 100)
+      : null;
+  const remainingPercent = current === null ? null : Math.max(0, target - current);
+  const estimatedKwh =
+    remainingPercent !== null && fullRange !== null ? round1((remainingPercent / 100) * fullRange * 0.3) : null;
+  if (estimatedKwh !== null) {
+    notes.push("kWh uses an unconfirmed 0.3 kWh/mile conversion from rated range.");
+  }
+  const minutes =
+    remainingPercent === 0
+      ? 0
+      : estimatedKwh !== null && charger.kw > 0
+        ? Math.ceil((estimatedKwh / charger.kw) * 60)
+        : fields?.minutes_to_full_charge ?? null;
+
+  return {
+    vin: view.vehicle.vin,
+    display_name: view.vehicle.display_name,
+    current_percent: current,
+    target_percent: target,
+    estimated_kwh_needed: estimatedKwh,
+    estimated_minutes: minutes,
+    estimated_hours: minutes === null ? null : round1(minutes / 60),
+    plugged_in: fields?.plugged_in ?? null,
+    charging: fields?.charging_state?.toLowerCase() === "charging",
+    charger_kw: charger.kw,
+    snapshot_age_seconds: view.snapshot_age_seconds,
+    stale: view.stale,
+    notes,
+    woke_vehicle: false,
+    live_vehicle_data: false,
+  };
+}
+
+export async function apiBudgetReport(runtime: Runtime, monthlyCreditUsd?: number): Promise<unknown> {
+  const credit = monthlyCreditUsd ?? DEFAULT_MONTHLY_CREDIT_USD;
+  const usage = await runtime.usage.snapshot();
+  const todayUsd = roundUsd(estimateUsageUsd(usage.day_counts));
+  const monthUsd = roundUsd(estimateUsageUsd(usage.month_counts));
+  const remaining = roundUsd(Math.max(0, credit - monthUsd));
+  const now = new Date();
+  const dayOfMonth = now.getUTCDate();
+  const daysInMonth = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 0)).getUTCDate();
+  const dailyAverage = dayOfMonth > 0 ? monthUsd / dayOfMonth : 0;
+  return {
+    day: usage.day,
+    month: usage.month,
+    prices_usd: FLEET_API_PRICES_USD,
+    monthly_credit_usd: credit,
+    today: { counts: usage.day_counts, estimated_usd: todayUsd },
+    month_to_date: {
+      counts: usage.month_counts,
+      estimated_usd: monthUsd,
+      by_category_usd: {
+        live_vehicle_data: roundUsd(usage.month_counts.live_vehicle_data * FLEET_API_PRICES_USD.live_vehicle_data),
+        command: roundUsd(usage.month_counts.command * FLEET_API_PRICES_USD.command),
+        wake: roundUsd(usage.month_counts.wake * FLEET_API_PRICES_USD.wake),
+      },
+    },
+    remaining_credit_usd: remaining,
+    percent_of_credit_used: credit > 0 ? round1((monthUsd / credit) * 100) : null,
+    daily_average_burn_usd: roundUsd(dailyAverage),
+    projected_month_end_usd: roundUsd(dailyAverage * daysInMonth),
+    live_reads_today: usage.live_reads_today,
+    live_read_daily_cap: usage.live_read_daily_cap,
+    remaining_live_read_daily_cap: Math.max(0, usage.live_read_daily_cap - usage.live_reads_today),
+    notes: [
+      "Estimates use locally counted billed calls and Tesla published rates. They are not Tesla's invoice.",
+      "GET /vehicles and vehicle_data_cached are not billed.",
+    ],
+    woke_vehicle: false,
+    live_vehicle_data: false,
+  };
+}
+
+export async function prepareForDeparture(runtime: Runtime, args: Record<string, unknown>): Promise<unknown> {
+  const vehicle = await resolveWorkflowVehicle(runtime, args);
+  const steps = planDepartureSteps(vehicle, args);
+  return runCompoundWorkflow(runtime, {
+    workflow: "prepare_for_departure",
+    vehicle,
+    steps,
+    args,
+  });
+}
+
+export async function secureVehicle(runtime: Runtime, args: Record<string, unknown>): Promise<unknown> {
+  const vehicle = await resolveWorkflowVehicle(runtime, args);
+  const steps = planSecureSteps(vehicle, args);
+  return runCompoundWorkflow(runtime, {
+    workflow: "secure_vehicle",
+    vehicle,
+    steps,
+    args,
+  });
+}
+
+export function planDepartureSteps(vehicle: VehicleSummary, args: Record<string, unknown>): PlannedStep[] {
+  const steps: PlannedStep[] = [];
+  const wakeIfAsleep = args.wake_if_asleep === true;
+  if (wakeIfAsleep && vehicle.state !== "online") {
+    steps.push({ name: "wake_up", args: {} });
+  }
+  const climate = args.precondition_climate === true || args.seat_heater_level !== undefined;
+  if (climate) {
+    steps.push({ name: "auto_conditioning_start", args: {} });
+  }
+  const tempC = resolveTargetTempC(args);
+  if (tempC !== undefined) {
+    steps.push({ name: "set_temps", args: { driver_temp: tempC, passenger_temp: tempC } });
+  }
+  if (typeof args.seat_heater_level === "number") {
+    steps.push({
+      name: "remote_seat_heater_request",
+      args: { seat_position: 0, level: args.seat_heater_level },
+    });
+  }
+  const destination = args.destination;
+  if (typeof destination === "string" && destination.trim()) {
+    steps.push({ name: "navigation_request", args: { destination: destination.trim() } });
+  } else if (destination && typeof destination === "object" && !Array.isArray(destination)) {
+    const point = destination as { lat?: unknown; lon?: unknown };
+    if (typeof point.lat === "number" && typeof point.lon === "number") {
+      steps.push({ name: "navigation_gps_request", args: { lat: point.lat, lon: point.lon } });
+    } else {
+      throw new AppError("invalid_destination", "destination must be an address string or { lat, lon }.");
+    }
+  }
+  return steps;
+}
+
+export function planSecureSteps(vehicle: VehicleSummary, args: Record<string, unknown>): PlannedStep[] {
+  const steps: PlannedStep[] = [];
+  if (args.wake_if_asleep === true && vehicle.state !== "online") {
+    steps.push({ name: "wake_up", args: {} });
+  }
+  steps.push({ name: "door_lock", args: {} });
+  if (args.close_windows !== false) {
+    steps.push({ name: "window_control", args: { command: "close" } });
+  }
+  if (args.enable_sentry === true) {
+    steps.push({ name: "set_sentry_mode", args: { on: true } });
+  }
+  return steps;
+}
+
+export function preflightWorkflowSteps(
+  runtime: Runtime,
+  workflow: string,
+  steps: PlannedStep[],
+  confirm: boolean | undefined,
+): { ok: true } | { ok: false; command: string; code: string; message: string } {
+  const safety = effectiveSafety(runtime.config);
+  try {
+    assertSafeToExecute(safety, workflow, "command", confirm);
+  } catch (error) {
+    return denial(workflow, error);
+  }
+  for (const step of steps) {
+    try {
+      assertSafeToExecute(safety, step.name, safetyLevelFor(step.name, "write", step.args), confirm);
+    } catch (error) {
+      return denial(step.name, error);
+    }
+  }
+  return { ok: true };
+}
+
+async function runCompoundWorkflow(
+  runtime: Runtime,
+  input: {
+    workflow: string;
+    vehicle: VehicleSummary;
+    steps: PlannedStep[];
+    args: Record<string, unknown>;
+  },
+): Promise<unknown> {
+  const dryRun = input.args.dry_run === true;
+  const confirm = typeof input.args.confirm === "boolean" ? input.args.confirm : undefined;
+  const preflightConfirm = dryRun ? true : confirm;
+  const verdict = preflightWorkflowSteps(runtime, input.workflow, input.steps, preflightConfirm);
+  if (!verdict.ok) {
+    return {
+      ok: false,
+      aborted: true,
+      executed: [],
+      blocked_command: verdict.command,
+      error: verdict.code,
+      message: verdict.message,
+      planned_steps: input.steps,
+      dry_run: dryRun,
+      atomic: "preflight",
+      note: ATOMIC_NOTE,
+    };
+  }
+
+  if (input.vehicle.state !== "online" && input.args.wake_if_asleep !== true) {
+    return {
+      ok: false,
+      aborted: true,
+      executed: [],
+      error: "vehicle_asleep",
+      message: "Vehicle is not online. Set wake_if_asleep: true to include wake_up, or wait until the car is online.",
+      planned_steps: input.steps,
+      dry_run: dryRun,
+      atomic: "preflight",
+      note: ATOMIC_NOTE,
+    };
+  }
+
+  if (dryRun) {
+    return {
+      ok: true,
+      dry_run: true,
+      executed: [],
+      planned_steps: input.steps,
+      preflight: "allowed",
+      vin: input.vehicle.vin,
+      atomic: "preflight",
+      note: ATOMIC_NOTE,
+    };
+  }
+
+  const executed: StepResult[] = [];
+  for (const step of input.steps) {
+    try {
+      const result = await executeStep(runtime, input.vehicle.vin, step);
+      executed.push({ name: step.name, ok: true, result });
+    } catch (error) {
+      const appError = error instanceof AppError ? error : new AppError("command_failed", error instanceof Error ? error.message : String(error));
+      executed.push({ name: step.name, ok: false, error: { code: appError.code, message: appError.message } });
+      return {
+        ok: false,
+        aborted: true,
+        executed,
+        failed_step: step.name,
+        remaining_steps: input.steps.slice(executed.length).map((item) => item.name),
+        planned_steps: input.steps,
+        atomic: "preflight",
+        retried: false,
+        note: ATOMIC_NOTE,
+      };
+    }
+  }
+
+  return {
+    ok: true,
+    executed,
+    planned_steps: input.steps,
+    vin: input.vehicle.vin,
+    atomic: "preflight",
+    retried: false,
+    note: ATOMIC_NOTE,
+  };
+}
+
+async function executeStep(runtime: Runtime, vin: string, step: PlannedStep): Promise<unknown> {
+  const command = COMMANDS.find((item) => item.name === step.name);
+  if (!command) {
+    throw new AppError("unknown_command", `No command named '${step.name}'.`);
+  }
+  await runtime.client.assertVinAllowed(vin);
+  if (step.name === "wake_up") {
+    return runtime.client.wakeUp(vin);
+  }
+  return runtime.client.sendCommand(vin, command.apiCommand, command.toBody(step.args));
+}
+
+async function resolveWorkflowVehicle(runtime: Runtime, args: Record<string, unknown>): Promise<VehicleSummary> {
+  const selector =
+    typeof args.vin === "string" ? args.vin : typeof args.vehicle === "string" ? args.vehicle : undefined;
+  const vehicle = await runtime.client.resolveVehicle(selector);
+  await runtime.client.assertVinAllowed(vehicle.vin);
+  return vehicle;
+}
+
+async function loadSelectedView(runtime: Runtime, selector: string | undefined): Promise<CachedVehicleView> {
+  const vehicle = await runtime.client.resolveVehicle(selector);
+  await runtime.client.assertVinAllowed(vehicle.vin);
+  return loadCachedView(runtime, vehicle);
+}
+
+async function loadCachedView(runtime: Runtime, vehicle: VehicleSummary): Promise<CachedVehicleView> {
+  try {
+    const cached = (await fetchCachedVehicleData(runtime, vehicle)) as ServedSnapshot & { raw?: unknown };
+    const snapshot = runtime.snapshots.serve(vehicle.vin, runtime.config) ?? cached;
+    const ageSeconds = snapshotAgeSeconds(snapshot.fetched_at, snapshot.block_timestamps, new Date());
+    const stale =
+      snapshot.stale || (ageSeconds !== null && ageSeconds * 1000 > snapshot.cadence_ms * 2);
+    return {
+      vehicle,
+      snapshot,
+      fields: extractCachedFields(snapshot),
+      snapshot_age_seconds: ageSeconds,
+      cache_error: snapshot.error,
+      stale,
+    };
+  } catch (error) {
+    const appError = error instanceof AppError ? error : new AppError("cached_data_missing", error instanceof Error ? error.message : String(error));
+    return {
+      vehicle,
+      snapshot: null,
+      fields: null,
+      snapshot_age_seconds: null,
+      cache_error: { code: appError.code, message: appError.message },
+      stale: true,
+    };
+  }
+}
+
+function summarizeVehicle(view: CachedVehicleView): Record<string, unknown> {
+  const fields = view.fields;
+  return {
+    vin: view.vehicle.vin,
+    display_name: view.vehicle.display_name,
+    state: view.vehicle.state,
+    battery_level: fields?.battery_level ?? null,
+    rated_range_miles: fields?.rated_range_miles ?? null,
+    charging_state: fields?.charging_state ?? null,
+    charge_limit_soc: fields?.charge_limit_soc ?? null,
+    plugged_in: fields?.plugged_in ?? null,
+    locked: fields?.locked ?? null,
+    sentry_mode: fields?.sentry_mode ?? null,
+    climate_on: fields?.climate_on ?? null,
+    inside_temp_f: fields?.inside_temp_f ?? null,
+    inside_temp_c: fields?.inside_temp_c ?? null,
+    software_version: fields?.software_version ?? null,
+    odometer_miles: fields?.odometer_miles ?? null,
+    snapshot_age_seconds: view.snapshot_age_seconds,
+    stale: view.stale,
+    cache_error: view.cache_error,
+    missing_fields: fields?.missing_fields ?? ["cached_snapshot"],
+  };
+}
+
+function overnightVehicle(view: CachedVehicleView): {
+  vin: string;
+  display_name: string;
+  ready: boolean;
+  issues: string[];
+  recommended_actions: string[];
+  sentry_mode?: boolean | null;
+  snapshot_age_seconds?: number | null;
+  stale?: boolean;
+} {
+  const issues: string[] = [];
+  const recommended: string[] = [];
+  collectCacheBlockers(view, issues);
+  const fields = view.fields;
+  if (!fields) {
+    recommended.push("Refresh cached vehicle data. Do not treat this vehicle as secure.");
+    return {
+      vin: view.vehicle.vin,
+      display_name: view.vehicle.display_name,
+      ready: false,
+      issues,
+      recommended_actions: recommended,
+      sentry_mode: null,
+      snapshot_age_seconds: view.snapshot_age_seconds,
+      stale: view.stale,
+    };
+  }
+  if (fields.locked !== true) {
+    issues.push(fields.locked === false ? "unlocked" : "lock_state_unknown");
+    recommended.push("Lock the vehicle after confirming nobody is inside.");
+  }
+  if (fields.doors_open.length > 0) {
+    issues.push(`doors_open:${fields.doors_open.join(",")}`);
+    recommended.push("Close all doors.");
+  } else if (fields.missing_fields.includes("locked") && view.snapshot?.vehicle_state == null) {
+    issues.push("door_state_unknown");
+  }
+  if (fields.windows_open.length > 0) {
+    issues.push(`windows_open:${fields.windows_open.join(",")}`);
+    recommended.push("Close windows.");
+  }
+  if (fields.trunk_open === true) {
+    issues.push("trunk_open");
+    recommended.push("Close the trunk.");
+  }
+  if (fields.frunk_open === true) {
+    issues.push("frunk_open");
+    recommended.push("Close the frunk.");
+  }
+  if (fields.sentry_mode !== true) {
+    recommended.push(
+      fields.sentry_mode === false
+        ? "Sentry Mode is off. Enable it if the vehicle should be watched overnight."
+        : "Sentry Mode status is unknown from cache.",
+    );
+  }
+  if (fields.plugged_in !== true) {
+    issues.push(fields.plugged_in === false ? "unplugged" : "plug_state_unknown");
+    recommended.push("Plug in if the vehicle should charge overnight.");
+  }
+  if (
+    fields.battery_level !== null &&
+    fields.charge_limit_soc !== null &&
+    fields.battery_level < fields.charge_limit_soc &&
+    fields.charging_state?.toLowerCase() !== "charging" &&
+    fields.charging_state?.toLowerCase() !== "complete"
+  ) {
+    issues.push("below_charge_limit_not_charging");
+    recommended.push("Start charging or confirm the scheduled charge window.");
+  }
+  if (fields.battery_level === null || fields.charge_limit_soc === null) {
+    issues.push("charge_state_incomplete");
+  }
+  return {
+    vin: view.vehicle.vin,
+    display_name: view.vehicle.display_name,
+    ready: issues.length === 0,
+    issues,
+    recommended_actions: recommended,
+    sentry_mode: fields.sentry_mode,
+    snapshot_age_seconds: view.snapshot_age_seconds,
+    stale: view.stale,
+  };
+}
+
+function collectCacheBlockers(view: CachedVehicleView, blockers: string[]): void {
+  if (view.cache_error) {
+    blockers.push(`cache_unavailable:${view.cache_error.code}`);
+  }
+  if (!view.fields) {
+    blockers.push("cached_fields_missing");
+    return;
+  }
+  if (view.stale) {
+    blockers.push("stale_snapshot");
+  }
+  for (const field of view.fields.missing_fields) {
+    blockers.push(`missing_${field}`);
+  }
+}
+
+function usageSummary(day: UsageCounts, month: UsageCounts): Record<string, unknown> {
+  return {
+    today: { counts: day, estimated_usd: roundUsd(estimateUsageUsd(day)) },
+    month: { counts: month, estimated_usd: roundUsd(estimateUsageUsd(month)) },
+    prices_usd: FLEET_API_PRICES_USD,
+  };
+}
+
+function resolveTargetTempC(args: Record<string, unknown>): number | undefined {
+  const tempF = typeof args.target_temp_f === "number" ? args.target_temp_f : undefined;
+  const tempC = typeof args.target_temp_c === "number" ? args.target_temp_c : undefined;
+  if (tempF !== undefined && tempC !== undefined) {
+    throw new AppError("invalid_temperature", "Pass target_temp_f or target_temp_c, not both.");
+  }
+  if (tempC !== undefined) {
+    return tempC;
+  }
+  if (tempF !== undefined) {
+    return fahrenheitToCelsius(tempF);
+  }
+  return undefined;
+}
+
+function resolveChargerKw(
+  fields: CachedVehicleFields | null,
+  override: number | undefined,
+): { kw: number; notes: string[] } {
+  if (override !== undefined) {
+    return { kw: override, notes: ["Using caller-supplied charger_kw."] };
+  }
+  if (fields?.charging_state?.toLowerCase() === "charging" && fields.charger_power_kw && fields.charger_power_kw > 0) {
+    return { kw: fields.charger_power_kw, notes: ["Using cached charger_power while charging."] };
+  }
+  return {
+    kw: DEFAULT_AC_CHARGER_KW,
+    notes: [
+      `Default ${DEFAULT_AC_CHARGER_KW} kW AC is an estimate. Typical 32 A / 240 V charging is about ${TYPICAL_AC_CHARGER_KW} kW. Neither figure is a Tesla billing rate.`,
+    ],
+  };
+}
+
+function estimateChargeMinutes(
+  fields: CachedVehicleFields | null,
+  current: number | null,
+  target: number | null,
+): { minutes: number | null; notes: string[] } {
+  if (current === null || target === null || target <= current) {
+    return { minutes: current !== null && target !== null && target <= current ? 0 : null, notes: [] };
+  }
+  const charger = resolveChargerKw(fields, undefined);
+  const fullRange =
+    fields?.rated_range_miles !== null && current > 0 ? fields!.rated_range_miles! / (current / 100) : null;
+  if (fullRange === null) {
+    return { minutes: fields?.minutes_to_full_charge ?? null, notes: charger.notes };
+  }
+  const kwh = ((target - current) / 100) * fullRange * 0.3;
+  return {
+    minutes: Math.ceil((kwh / charger.kw) * 60),
+    notes: [...charger.notes, "kWh uses an unconfirmed 0.3 kWh/mile conversion from rated range."],
+  };
+}
+
+function denial(command: string, error: unknown): { ok: false; command: string; code: string; message: string } {
+  if (error instanceof AppError) {
+    return { ok: false, command, code: error.code, message: error.message };
+  }
+  return {
+    ok: false,
+    command,
+    code: "command_blocked",
+    message: error instanceof Error ? error.message : String(error),
+  };
+}
+
+async function runTool(fn: () => Promise<unknown>) {
+  try {
+    return jsonResult(await fn());
+  } catch (error) {
+    return errorResult(error);
+  }
+}
+
+function round1(value: number): number {
+  return Math.round(value * 10) / 10;
+}
+
+const ATOMIC_NOTE =
+  "Atomic means pre-flight only. Every planned command is checked with assertSafeToExecute before any command runs. A later step can still fail at the car after earlier steps succeeded. The workflow stops on the first failure, reports which steps ran, and never auto-retries commands.";

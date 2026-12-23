@@ -1,6 +1,6 @@
 # Cached snapshots and the optional poller
 
-`GET /api/1/vehicles` and `GET /api/1/vehicles/{vin}/vehicle_data_cached` have no Tesla pricing category and are not charged. Live `vehicle_data`, commands, and wakes are billed. The local usage meter counts only those billed calls, per UTC day and month, and persists them in `TESLA_USAGE_FILE` (or `usage.json` beside `TESLA_TOKENS_FILE`). `get_api_usage` reports the counts. List and cached reads are omitted from that budget.
+`GET /api/1/vehicles` and `GET /api/1/vehicles/{vin}/vehicle_data_cached` have no Tesla pricing category and are not charged. Live `vehicle_data`, commands, and wakes are billed. The local usage meter counts only those billed calls, per UTC day and month, and persists them in `TESLA_USAGE_FILE` (or `usage.json` beside `TESLA_TOKENS_FILE`). `get_api_usage` reports the counts. List and cached reads are omitted from that budget. `get_api_budget_report` estimates USD from those counts using Tesla published rates: $0.02 per wake, $0.002 per live `vehicle_data`, $0.001 per command, and a $10 default monthly credit. Those estimates are not Tesla's invoice.
 
 `get_vehicle_data_cached` reads Tesla's last-reported subset of `charge_state`, `climate_state`, `gui_settings`, and `vehicle_state`. It works while the car is asleep or offline and never wakes the car. Each block timestamp is returned so callers can see data age. HTTP 404 means no cache is stored. HTTP 412 means the vehicle does not support cached data. Location, `drive_state`, and media are not in the cached payload.
 

@@ -16,9 +16,11 @@ Cached reads use Tesla's last-reported `vehicle_data_cached` payload and never w
 
 | Tier | Tools | Gate |
 | --- | --- | --- |
-| `read` | Vehicle, account, charging, energy, and status reads | No confirmation |
-| `command` | Ordinary writes such as climate, charging, and navigation | `confirm: true` |
+| `read` | Vehicle, account, charging, energy, status, and zero-wake workflow reads (`fleet_summary`, `check_trip_readiness`, `check_overnight_readiness`, `estimate_charge_time`, `get_api_budget_report`) | No confirmation |
+| `command` | Ordinary writes such as climate, charging, navigation, `prepare_for_departure`, and `secure_vehicle` | `confirm: true` |
 | `sensitive` | High-impact writes such as `door_unlock`, `actuate_trunk`, and `remote_start_drive` | `TESLA_ALLOW_SENSITIVE_COMMANDS=1` and `confirm: true` |
+
+Workflow reads never wake the car. Compound writes pre-flight every underlying command with the same gates as the individual tools, then stop on the first car-side failure. Pre-flight is atomic; execution is not.
 
 `TESLA_READ_ONLY=1` hard-blocks every write. `TESLA_BLOCKED_COMMANDS` is a comma-separated list of MCP tool names that stay blocked even when sensitive commands and `confirm: true` are allowed. Per-client `blocked_commands` on `MCP_AUTH_TOKENS` entries is unioned with that global list. See [docs/safety.md](docs/safety.md).
 
@@ -59,7 +61,7 @@ cp .env.example .env
 docker compose up --build -d
 ```
 
-Set `MCP_TRANSPORT=http`. Authenticate `/mcp` with a bearer token of at least 16 characters. Share one server with several people by setting `MCP_AUTH_TOKENS` or `MCP_AUTH_TOKENS_FILE`. `MCP_AUTH_TOKEN` remains the single-client fallback.
+Set `MCP_TRANSPORT=http`. Authenticate `/mcp` with a bearer token of at least 16 characters. Share one server with several people by setting `MCP_AUTH_TOKENS` or `MCP_AUTH_TOKENS_FILE`. `MCP_AUTH_TOKEN` remains the single-client fallback. `tesla-fleet-mcp client add|list|revoke` writes the tokens file.
 
 ```bash
 MCP_AUTH_TOKENS=[{"id":"family-phone","token":"replace-with-16plus-chars","read_only":true},{"id":"owner-laptop","token":"replace-with-another-16plus","allow_sensitive_commands":false}]
