@@ -263,6 +263,7 @@ function configuredClients(runtime: Runtime): McpClientProfile[] {
         allowSensitiveCommands: undefined,
         allowedVehicles: undefined,
         allowEnergy: undefined,
+        blockedCommands: undefined,
       },
     ];
   }

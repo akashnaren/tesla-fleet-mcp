@@ -69,6 +69,11 @@
           "secret": false,
           "required": false
         },
+        "TESLA_BLOCKED_COMMANDS": {
+          "description": "Comma-separated MCP tool names that stay blocked even when sensitive commands and confirm: true are allowed",
+          "secret": false,
+          "required": false
+        },
         "MCP_AUTH_TOKEN": {
           "description": "Bearer token required for Streamable HTTP /mcp",
           "secret": true,

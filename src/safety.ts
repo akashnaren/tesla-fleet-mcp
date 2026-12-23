@@ -1,5 +1,45 @@
 import { AppError, type AppConfig, type SafetyLevel } from "./types.js";
 
+export function normalizeCommandName(value: string): string {
+  return value.trim().toLowerCase();
+}
+
+export function parseBlockedCommandList(value: string | undefined, source: string): string[] {
+  if (value === undefined) {
+    return [];
+  }
+  const trimmed = value.trim();
+  if (!trimmed) {
+    return [];
+  }
+  const entries = trimmed.split(",").map((item) => normalizeCommandName(item));
+  if (entries.some((item) => item.length === 0)) {
+    throw new AppError(
+      "blocked_commands_invalid",
+      `${source} must be a comma-separated list of MCP tool names.`,
+    );
+  }
+  return uniqueCommandNames(entries);
+}
+
+export function parseBlockedCommandArray(value: unknown, source: string): string[] {
+  if (!Array.isArray(value) || value.some((item) => typeof item !== "string" || !item.trim())) {
+    throw new AppError(
+      "blocked_commands_invalid",
+      `${source} must be an array of non-empty MCP tool names.`,
+    );
+  }
+  return uniqueCommandNames(value.map((item) => normalizeCommandName(String(item))));
+}
+
+export function unionBlockedCommands(global: string[], client: string[] | undefined): string[] {
+  return uniqueCommandNames([...global, ...(client ?? [])]);
+}
+
+function uniqueCommandNames(names: string[]): string[] {
+  return [...new Set(names)];
+}
+
 export const SENSITIVE_COMMANDS = [
   "door_unlock",
   "actuate_trunk",
@@ -40,11 +80,19 @@ export function safetyLevelFor(
 }
 
 export function assertSafeToExecute(
-  config: Pick<AppConfig, "readOnly" | "allowSensitiveCommands">,
+  config: Pick<AppConfig, "readOnly" | "allowSensitiveCommands" | "blockedCommands">,
   toolName: string,
   level: SafetyLevel,
   confirm: boolean | undefined,
 ): void {
+  const blocked = config.blockedCommands ?? [];
+  if (blocked.includes(normalizeCommandName(toolName))) {
+    throw new AppError(
+      "command_blocked",
+      `Command '${toolName}' is blocked by TESLA_BLOCKED_COMMANDS or this client's blocked_commands.`,
+    );
+  }
+
   switch (level) {
     case "read":
       return;

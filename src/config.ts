@@ -6,6 +6,7 @@ import {
   DEFAULT_POLLER_NIGHT_INTERVAL_MS,
 } from "./poller-schedule.js";
 import { AUTH_BASE, fleetApiBaseFor, parseRegion } from "./regions.js";
+import { parseBlockedCommandList } from "./safety.js";
 import { AppError, type AppConfig } from "./types.js";
 
 function envFlag(value: string | undefined): boolean {
@@ -41,6 +42,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     defaultVehicle: optional(env.TESLA_DEFAULT_VEHICLE),
     readOnly: envFlag(env.TESLA_READ_ONLY),
     allowSensitiveCommands: envFlag(env.TESLA_ALLOW_SENSITIVE_COMMANDS),
+    blockedCommands: parseBlockedCommandList(env.TESLA_BLOCKED_COMMANDS, "TESLA_BLOCKED_COMMANDS"),
     transport,
     port: Number.isFinite(port) && port >= 0 ? port : 3000,
     mcpAuthToken: optional(env.MCP_AUTH_TOKEN),
@@ -119,6 +121,7 @@ export function configHealth(config: AppConfig): Record<string, unknown> {
     default_vehicle_configured: Boolean(config.defaultVehicle),
     read_only: config.readOnly,
     allow_sensitive_commands: config.allowSensitiveCommands,
+    blocked_commands: config.blockedCommands,
     transport: config.transport,
     poller_enabled: config.pollerEnabled,
     poller_day_interval_ms: config.pollerDayIntervalMs,

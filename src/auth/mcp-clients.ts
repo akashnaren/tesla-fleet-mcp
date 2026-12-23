@@ -1,5 +1,6 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { parseBlockedCommandArray } from "../safety.js";
 import { AppError, type McpClientProfile } from "../types.js";
 
 const MIN_TOKEN_LENGTH = 16;
@@ -17,6 +18,8 @@ const PROFILE_KEYS = new Set([
   "allowedVehicles",
   "allow_energy",
   "allowEnergy",
+  "blocked_commands",
+  "blockedCommands",
 ]);
 
 interface RawClientProfile {
@@ -33,6 +36,8 @@ interface RawClientProfile {
   allowedVehicles?: unknown;
   allow_energy?: unknown;
   allowEnergy?: unknown;
+  blocked_commands?: unknown;
+  blockedCommands?: unknown;
 }
 
 export function loadMcpClients(env: NodeJS.ProcessEnv = process.env): McpClientProfile[] {
@@ -47,6 +52,7 @@ export function loadMcpClients(env: NodeJS.ProcessEnv = process.env): McpClientP
       allowSensitiveCommands: undefined,
       allowedVehicles: undefined,
       allowEnergy: undefined,
+      blockedCommands: undefined,
     });
   }
 
@@ -147,7 +153,20 @@ function normalizeProfile(entry: unknown, index: number): McpClientProfile {
     allowSensitiveCommands: boolOrUndefined(raw.allow_sensitive_commands ?? raw.allowSensitiveCommands),
     allowedVehicles: parseAllowedVehicles(raw),
     allowEnergy: boolOrUndefined(raw.allow_energy ?? raw.allowEnergy),
+    blockedCommands: parseClientBlockedCommands(raw),
   };
+}
+
+function parseClientBlockedCommands(raw: RawClientProfile): string[] | undefined {
+  const present = Object.prototype.hasOwnProperty.call(raw, "blocked_commands")
+    ? raw.blocked_commands
+    : Object.prototype.hasOwnProperty.call(raw, "blockedCommands")
+      ? raw.blockedCommands
+      : undefined;
+  if (present === undefined) {
+    return undefined;
+  }
+  return parseBlockedCommandArray(present, "blocked_commands");
 }
 
 function parseAllowedVehicles(raw: RawClientProfile): string[] | undefined {

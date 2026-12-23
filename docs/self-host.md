@@ -1,0 +1,211 @@
+# Self-hosted Streamable HTTP
+
+The primary self-hosting path is Raspberry Pi, Docker Compose, and Tailscale Funnel or Cloudflare Tunnel. The same Compose file works on amd64 hosts. Fly.io and Railway are also supported. Compose keeps MCP on loopback so a tunnel can publish one public HTTPS URL. External clients only need that URL and their bearer token.
+
+The official `tesla/vehicle-command` image publishes `linux/arm64` and `linux/amd64`. Compose pins `tesla/vehicle-command` to `0.4.1` by digest. The MCP container health-checks `GET /healthz`. Send `Authorization: Bearer <token>`. Tokens must be at least 16 characters.
+
+Per-client sharing uses `MCP_AUTH_TOKENS` or `MCP_AUTH_TOKENS_FILE`. `MCP_AUTH_TOKEN` is the single-client fallback.
+
+## Raspberry Pi and Docker Compose
+
+1. Install Docker. Clone the public repository:
+
+```bash
+git clone https://github.com/akashnaren/tesla-fleet-mcp.git
+cd tesla-fleet-mcp
+```
+
+2. Create proxy TLS material with SANs for `tesla-http-proxy`, and install the Fleet command private key. See [proxy.md](proxy.md). Re-running those commands refuses to overwrite existing files.
+
+Leave the private keys mode `0600` from creation, including when copying. On `docker compose up`, the `proxy-keys` service copies them into the `proxy-config` volume as mode `0600` owned by the proxy container user. The host user does not need to match that UID. MCP mounts only `config/tls-cert.pem`.
+
+3. Create `.env` from the example file. Fill in `TESLA_CLIENT_ID`, `TESLA_CLIENT_SECRET`, and MCP bearer tokens. Leave `TESLA_REFRESH_TOKEN` empty. Compose reads the refresh token from the `/data/tokens.json` volume, so nothing is pasted or echoed:
+
+```bash
+cp .env.example .env
+```
+
+Build the MCP image, then run the OAuth helper inside that image so the token file is written directly into the Compose volume:
+
+```bash
+docker compose build mcp
+docker compose run --rm --no-deps mcp node dist/cli.js auth url --redirect-uri http://localhost:8765/callback
+```
+
+Open the printed URL, then exchange the callback code. `auth exchange` writes `/data/tokens.json` in the `tesla-data` volume and does not print the refresh token:
+
+```bash
+docker compose run --rm --no-deps mcp node dist/cli.js auth exchange --code "$CODE" --redirect-uri http://localhost:8765/callback
+```
+
+If you already have a `tokens.json` from an earlier login, import that file instead of exchanging again. Create it mode `0600`, then copy it into the volume only when the volume has no token file:
+
+```bash
+( umask 077; install -m 600 /path/to/existing/tokens.json ./tokens.json )
+docker compose run --rm --no-deps --user 0:0 --entrypoint /bin/sh \
+  -v "$PWD/tokens.json:/import/tokens.json:ro" \
+  mcp /usr/local/bin/docker-import-tokens.sh
+```
+
+The import helper refuses to overwrite an existing `/data/tokens.json`, so a newer rotated token already in the volume is kept. The container entrypoint then makes `/data/tokens.json` owned by `node` and mode `0600` so the server can read it and rewrite it during rotation. Run only one Compose stack per token file. Do not `cat` the token file, and do not put the refresh token in shell history.
+
+If you must keep a refresh token in `.env` instead, write it without printing:
+
+```bash
+python3 - <<'PY'
+from pathlib import Path
+token = Path("tokens.json").read_text()
+# Prefer the volume import above. This fallback copies the refresh token into .env without echoing it.
+import json
+refresh = json.loads(token)["refresh_token"]
+path = Path(".env")
+text = path.read_text()
+lines = []
+replaced = False
+for line in text.splitlines():
+    if line.startswith("TESLA_REFRESH_TOKEN="):
+        lines.append("TESLA_REFRESH_TOKEN=" + refresh)
+        replaced = True
+    else:
+        lines.append(line)
+if not replaced:
+    lines.append("TESLA_REFRESH_TOKEN=" + refresh)
+path.write_text("\n".join(lines) + "\n")
+PY
+chmod 600 .env
+```
+
+That fallback still leaves a copy of the secret in `.env`. Prefer the volume token file. Refresh tokens are single-use.
+
+4. Create per-client tokens of at least 16 characters and optional default vehicles:
+
+```bash
+openssl rand -hex 24
+```
+
+```bash
+# .env
+TESLA_CLIENT_ID=...
+TESLA_CLIENT_SECRET=...
+TESLA_REFRESH_TOKEN=
+MCP_AUTH_TOKENS=[{"id":"family-phone","token":"replace-with-16plus-chars","default_vehicle":"YOUR_VIN","allowed_vehicles":["YOUR_VIN"],"read_only":true},{"id":"owner-laptop","token":"replace-with-another-16plus","allow_sensitive_commands":true}]
+MCP_ALLOWED_ORIGINS=localhost,127.0.0.1
+MCP_TRUST_PROXY=1
+```
+
+`MCP_AUTH_TOKEN` still works as a single-client fallback. Prefer `MCP_AUTH_TOKENS` or `MCP_AUTH_TOKENS_FILE` when more than one person connects. `allowed_vehicles` must be a non-empty array of VINs or display names; a missing, empty, or misspelled profile key refuses startup. A restricted token cannot use energy-site tools unless that profile also sets `allow_energy: true`. Optional per-client `blocked_commands` is a string array of MCP tool names and is unioned with `TESLA_BLOCKED_COMMANDS`. Compose passes `MCP_SESSION_IDLE_TTL_MS` and `MCP_SESSION_MAX` through to the container. SIGTERM and SIGINT close the HTTP server, wait for an in-flight token refresh, and flush the token file. To load profiles from a file, put JSON at `config/mcp-auth-tokens.json`, add a read-only bind mount of that file to `/config/mcp-auth-tokens.json`, and set `MCP_AUTH_TOKENS_FILE=/config/mcp-auth-tokens.json`. The entrypoint copies the file into `/data` if the `node` user cannot read the mount.
+
+5. Start the stack:
+
+```bash
+docker compose up --build -d
+```
+
+Compose stores rotated Tesla tokens in the named volume `tesla-data` at `/data/tokens.json`, billed-call counts at `/data/usage.json`, and proxy key material in the named volume `proxy-config`. The poller stays off unless `TESLA_POLLER=1`. MCP listens on `127.0.0.1:3000`. The container entrypoint fixes `/data` ownership and sets `/data/tokens.json` to mode `0600` so the `node` user can read and rotate it. Keep one running stack per token file.
+
+On an amd64 host, place the proxy certificate and mode `0600` private keys in `./config`, then run `docker compose up --build`.
+
+6. Publish HTTPS without requiring Tailscale on family devices.
+
+### Tailscale Funnel
+
+Install Tailscale on the Pi, then sign in:
+
+```bash
+curl -fsSL https://tailscale.com/install.sh | sh
+sudo tailscale up
+```
+
+`sudo tailscale up` prints a URL. Open it and authenticate the device to your tailnet. In the [Tailscale admin console](https://login.tailscale.com/admin/dns), open DNS, enable MagicDNS if needed, and under HTTPS Certificates select Enable HTTPS. Funnel also needs the `funnel` node attribute; running `tailscale funnel` can add it after you approve the prompt. Then publish local port 3000:
+
+```bash
+sudo tailscale funnel --bg 3000
+sudo tailscale funnel status
+```
+
+Funnel prints a public URL such as `https://<machine-name>.<tailnet>.ts.net`. That `*.ts.net` hostname is the public hostname. Funnel listens on ports 443, 8443, and 10000 and proxies to local port 3000.
+
+### Cloudflare Tunnel
+
+Named tunnel with a stable hostname. Install `cloudflared` on Raspberry Pi OS / Debian:
+
+```bash
+sudo mkdir -p --mode=0755 /usr/share/keyrings
+curl -fsSL https://pkg.cloudflare.com/cloudflare-main.gpg | sudo tee /usr/share/keyrings/cloudflare-main.gpg >/dev/null
+echo "deb [signed-by=/usr/share/keyrings/cloudflare-main.gpg] https://pkg.cloudflare.com/cloudflared any main" | sudo tee /etc/apt/sources.list.d/cloudflared.list
+sudo apt-get update && sudo apt-get install cloudflared
+```
+
+The domain must already be on Cloudflare. Then create a named tunnel:
+
+```bash
+cloudflared tunnel login
+cloudflared tunnel create tesla-fleet-mcp
+```
+
+Write `~/.cloudflared/config.yml` with the tunnel UUID and credentials path from the create output:
+
+```yaml
+tunnel: <Tunnel-UUID>
+credentials-file: /home/<user>/.cloudflared/<Tunnel-UUID>.json
+
+ingress:
+  - hostname: mcp.example.com
+    service: http://127.0.0.1:3000
+  - service: http_status:404
+```
+
+Route DNS and run the tunnel:
+
+```bash
+cloudflared tunnel route dns tesla-fleet-mcp mcp.example.com
+cloudflared tunnel run tesla-fleet-mcp
+```
+
+A Quick Tunnel is only for a short test:
+
+```bash
+cloudflared tunnel --url http://127.0.0.1:3000
+```
+
+That command prints a temporary `*.trycloudflare.com` URL. The hostname changes every time the Quick Tunnel restarts. Use a named tunnel for a stable hostname.
+
+After you know the real public hostname, set `MCP_ALLOWED_ORIGINS` in `.env` to that hostname, for example `device.tailnet.ts.net` or `mcp.example.com`. Set `MCP_TRUST_PROXY=1` so rate limiting can use `CF-Connecting-IP`, `Fly-Client-IP`, or `X-Forwarded-For`. Leave it unset to use the socket address. Restart Compose so the container picks up the new origin:
+
+```bash
+docker compose up -d
+```
+
+7. Connect an external MCP client with only the public URL and bearer token:
+
+```json
+{
+  "mcpServers": {
+    "tesla-fleet": {
+      "url": "https://mcp.example.com/mcp",
+      "headers": {
+        "Authorization": "Bearer replace-with-16plus-chars"
+      }
+    }
+  }
+}
+```
+
+If a tool call omits `vehicle`, that client's `default_vehicle` is used, then `TESLA_DEFAULT_VEHICLE`.
+
+## Fly.io
+
+Use `fly.toml` as a starting point. Store Tesla credentials and MCP bearer tokens as Fly secrets. Create the volume before the first deploy:
+
+```bash
+fly volumes create tesla_data --size 1
+```
+
+`fly.toml` mounts that volume at `/data`, sets `TESLA_TOKENS_FILE=/data/tokens.json`, and enables `MCP_TRUST_PROXY=1`. Scale to one machine attached to the volume. Set `MCP_ALLOWED_ORIGINS` to the app hostname, for example `tesla-fleet-mcp.fly.dev`. Run `tesla-http-proxy` as a separate private app and set `TESLA_PROXY_URL` to that internal URL.
+
+## Railway
+
+1. Create a service from this repo. Railway uses the Dockerfile.
+2. Set `MCP_TRANSPORT=http`, `PORT`, MCP bearer tokens (at least 16 characters), `MCP_ALLOWED_ORIGINS`, `MCP_TRUST_PROXY=1`, and the `TESLA_*` variables.
+3. Attach a volume at `/data` and set `TESLA_TOKENS_FILE=/data/tokens.json`. Keep one replica per token file.
+4. Add a second service from `tesla/vehicle-command` with the proxy key material, and point `TESLA_PROXY_URL` at it.
