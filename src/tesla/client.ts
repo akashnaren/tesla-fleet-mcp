@@ -256,7 +256,7 @@ export class TeslaClient {
     let proxy: Record<string, unknown> = { configured: false };
     if (this.config.proxyUrl) {
       const ping = await this.http.ping(this.config.proxyUrl, true);
-      proxy = { configured: true, reachable: ping.ok, status: ping.status ?? null, error: ping.error ?? null };
+      proxy = describeProxyReachability(ping);
     }
 
     let tokenState: Record<string, unknown> = {
@@ -348,6 +348,40 @@ function chargingHistoryTotal(page: unknown): number | undefined {
     }
   }
   return undefined;
+}
+
+function describeProxyReachability(ping: {
+  ok: boolean;
+  status?: number;
+  error?: string;
+}): Record<string, unknown> {
+  if (!ping.ok) {
+    return {
+      configured: true,
+      reachable: false,
+      proxy_reachable: false,
+      status: ping.status ?? null,
+      error: ping.error ?? null,
+    };
+  }
+  if (ping.status === 403) {
+    return {
+      configured: true,
+      reachable: true,
+      proxy_reachable: true,
+      status: 403,
+      healthz: false,
+      note: "tesla-http-proxy has no /healthz endpoint, so HTTP 403 confirms TLS reachability.",
+      error: null,
+    };
+  }
+  return {
+    configured: true,
+    reachable: true,
+    proxy_reachable: true,
+    status: ping.status ?? null,
+    error: ping.error ?? null,
+  };
 }
 
 function containsInvoiceId(data: unknown, invoiceId: string): boolean {

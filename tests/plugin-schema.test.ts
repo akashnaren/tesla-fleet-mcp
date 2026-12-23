@@ -23,7 +23,7 @@ describe("plugin schema validation", () => {
     expect(plugin.extensions["org.agent-plugins.env"].variables.TESLA_CLIENT_SECRET.secret).toBe(true);
     expect(JSON.stringify(plugin)).not.toMatch(/BEGIN PRIVATE KEY|refresh-token-original|super-secret-client/);
     expect(plugin.extensions["org.agent-plugins.env"].variables.TESLA_REFRESH_TOKEN).not.toHaveProperty("value");
-    expect(mcp.mcpServers["tesla-fleet"].args[0]).toContain("${PLUGIN_ROOT}");
+    expect(mcp.mcpServers["tesla-fleet"].args[0]).toBe("${PLUGIN_ROOT}/scripts/start-stdio.mjs");
     expect(mcp.mcpServers["tesla-fleet"].env.TESLA_CLIENT_ID).toBe("${TESLA_CLIENT_ID}");
     expect(mcp.mcpServers["tesla-fleet"].env.TESLA_PROXY_CA).toBe("${TESLA_PROXY_CA}");
     expect(mcp.mcpServers["tesla-fleet"].env.TESLA_PROXY_INSECURE).toBe("${TESLA_PROXY_INSECURE}");

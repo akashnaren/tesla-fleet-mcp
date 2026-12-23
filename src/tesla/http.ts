@@ -124,7 +124,8 @@ export class TeslaHttp {
             "tesla_timeout",
             "Tesla API health check timed out.",
           );
-      return { ok: response.ok || response.status < 500, status: response.status };
+      // tesla-http-proxy has no /healthz; HTTP 403 still proves TLS reachability.
+      return { ok: response.ok || response.status === 403 || response.status < 500, status: response.status };
     } catch (error) {
       try {
         const url = new URL("/", `${baseUrl}/`);

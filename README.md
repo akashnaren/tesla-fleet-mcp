@@ -18,15 +18,14 @@ Portable Tesla Fleet API Agent Plugin: MCP server, skill, OAuth helper, and sign
 3. Register the partner account in each region you use.
 4. Pair the virtual key: `https://www.tesla.com/_ak/<domain>`.
 5. Run [tesla-http-proxy](https://github.com/teslamotors/vehicle-command) for Vehicle Command Protocol signing.
-6. Node 20 or newer for the local stdio plugin. Docker images and CI use Node 22 LTS. Node 20 is not in the CI matrix.
+6. Node 22 or newer. Docker images and CI use Node 22 LTS.
 
 Copy `.env.example` to `.env` and fill in secrets. Never commit tokens, client secrets, or private keys.
 
 ## OAuth helper CLI
 
 ```bash
-npm install
-npm run build
+npm ci
 
 # Print the Tesla authorize URL
 npx tesla-fleet-mcp auth url --redirect-uri http://localhost:8765/callback
@@ -47,14 +46,20 @@ Refresh tokens are single-use. Set `TESLA_TOKENS_FILE` so rotated tokens survive
 
 ## Local Cursor / stdio
 
-Build once, then point Cursor at the plugin root or this MCP config:
+From a fresh checkout, install once so dependencies and `dist/` are present:
+
+```bash
+npm ci
+```
+
+`npm ci` runs the `prepare` script and builds `dist/cli.js`. Point Cursor at the plugin root or this MCP config:
 
 ```json
 {
   "mcpServers": {
     "tesla-fleet": {
       "command": "node",
-      "args": ["/absolute/path/to/tesla-fleet-mcp/dist/cli.js"],
+      "args": ["/absolute/path/to/tesla-fleet-mcp/scripts/start-stdio.mjs"],
       "env": {
         "MCP_TRANSPORT": "stdio",
         "TESLA_CLIENT_ID": "...",
@@ -68,7 +73,9 @@ Build once, then point Cursor at the plugin root or this MCP config:
 }
 ```
 
-`mcp.json` uses `${PLUGIN_ROOT}` and `${VAR}` placeholders for Agent Plugin hosts.
+`mcp.json` starts `${PLUGIN_ROOT}/scripts/start-stdio.mjs`. If `dist/cli.js` is missing and `node_modules` is present, the launcher rebuilds before serving stdio. If `node_modules` is missing, it exits with instructions to run `npm ci`. `${PLUGIN_ROOT}` and `${VAR}` placeholders are for Agent Plugin hosts.
+
+A self-contained plugin bundle with prebuilt `dist/` and production dependencies is produced by `npm run pack:plugin`. The archive is written under `artifacts/` and is not a public release.
 
 ## Vehicle commands and the proxy
 
@@ -390,7 +397,7 @@ If a tool call omits `vehicle`, that client's `default_vehicle` is used, then `T
 
 ## Docker
 
-The same Compose file works on amd64 hosts. Place the proxy certificate and mode `0600` private keys in `./config`, then `docker compose up --build`. Health is at `/healthz`. Send `Authorization: Bearer <token>`. Tokens must be at least 16 characters.
+The same Compose file works on amd64 hosts. Place the proxy certificate and mode `0600` private keys in `./config`, then `docker compose up --build`. Compose pins `tesla/vehicle-command` to `0.4.1` by digest. The MCP container health-checks `GET /healthz`. Send `Authorization: Bearer <token>`. Tokens must be at least 16 characters.
 
 ## Fly.io
 
@@ -420,12 +427,14 @@ Token refresh uses `https://fleet-auth.prd.vn.cloud.tesla.com/oauth2/v3/token`.
 ## Development
 
 ```bash
-npm install
+npm ci
 npm run typecheck
 npm run lint
 npm test
 npm run build
 npm run validate:plugin
+npm run smoke:stdio
+npm run pack:plugin
 ```
 
-`tesla_status` reports configuration health, region, proxy reachability, and token expiry. It never prints secrets or tokens. A restricted client sees only the count of snapshots for vehicles it is allowed to see.
+`tesla_status` reports configuration health, region, proxy reachability, and token expiry. It never prints secrets or tokens. A restricted client sees only the count of snapshots for vehicles it is allowed to see. `tesla-http-proxy` has no `/healthz` endpoint. When that check returns HTTP 403, `tesla_status` sets `proxy_reachable: true` and explains that the 403 confirms TLS reachability.

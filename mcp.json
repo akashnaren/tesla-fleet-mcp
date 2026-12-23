@@ -4,7 +4,7 @@
     "tesla-fleet": {
       "type": "stdio",
       "command": "node",
-      "args": ["${PLUGIN_ROOT}/dist/cli.js"],
+      "args": ["${PLUGIN_ROOT}/scripts/start-stdio.mjs"],
       "cwd": "${PLUGIN_ROOT}",
       "env": {
         "MCP_TRANSPORT": "stdio",

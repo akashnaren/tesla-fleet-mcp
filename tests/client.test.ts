@@ -66,6 +66,25 @@ describe("fleet client", () => {
     expect(status.config).toMatchObject({ region: "na", has_client_secret: true });
   });
 
+  it("treats tesla-http-proxy HTTP 403 on /healthz as TLS reachability", async () => {
+    const { runtime } = createTestRuntime((call) => {
+      if (call.url === "https://proxy.test/healthz") {
+        return jsonResponse({ error: "forbidden" }, 403);
+      }
+      return defaultFleetHandler(call);
+    }, { TESLA_PROXY_URL: "https://proxy.test" });
+    const status = await runtime.client.status();
+    expect(status.proxy).toMatchObject({
+      configured: true,
+      reachable: true,
+      proxy_reachable: true,
+      status: 403,
+      healthz: false,
+    });
+    expect(String((status.proxy as { note?: string }).note)).toMatch(/no \/healthz endpoint/);
+    expect(String((status.proxy as { note?: string }).note)).toMatch(/TLS reachability/);
+  });
+
   it("coalesces concurrent 401 refresh triggers, including a late 401 from the old access token", async () => {
     const dir = await mkdtemp(join(tmpdir(), "tesla-401-"));
     const tokensFile = join(dir, "tokens.json");

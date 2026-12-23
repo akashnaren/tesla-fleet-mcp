@@ -20,3 +20,33 @@ jobs:
       - run: npm test
       - run: npm run build
       - run: npm run validate:plugin
+      - name: Fresh-checkout stdio smoke
+        run: |
+          rm -rf dist
+          npm run smoke:stdio
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - name: Build amd64 image
+        run: docker buildx build --platform linux/amd64 --load -t tesla-fleet-mcp:ci .
+      - name: Build arm64 image
+        run: docker buildx build --platform linux/arm64 -t tesla-fleet-mcp:ci-arm64 .
+
+  pack-plugin:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm ci
+      - run: npm run pack:plugin
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tesla-fleet-plugin
+          path: artifacts/tesla-fleet-plugin-1.0.0.tgz
