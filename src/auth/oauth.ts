@@ -91,6 +91,15 @@ export class OAuthClient {
     return this.refreshInFlight;
   }
 
+  async refreshAfterUnauthorized(failedAccessToken: string): Promise<string> {
+    const current = await this.currentTokens();
+    if (current?.access_token && current.access_token !== failedAccessToken) {
+      return current.access_token;
+    }
+    const refreshed = await this.refresh();
+    return refreshed.access_token;
+  }
+
   async currentTokens(): Promise<TokenSet | undefined> {
     if (this.cached) {
       return this.cached;

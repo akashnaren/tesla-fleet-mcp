@@ -1,5 +1,6 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import * as z from "zod/v4";
+import { effectiveSafety } from "../client-context.js";
 import type { Runtime } from "../runtime.js";
 import { assertSafeToExecute, safetyLevelFor } from "../safety.js";
 import { COMMANDS, commandInputSchema } from "./commands.js";
@@ -360,7 +361,7 @@ export function registerTools(server: McpServer, runtime: Runtime): void {
         try {
           const confirm = typeof args.confirm === "boolean" ? args.confirm : undefined;
           assertSafeToExecute(
-            config,
+            effectiveSafety(config),
             command.name,
             safetyLevelFor(command.name, "write", args as Record<string, unknown>),
             confirm,
@@ -471,7 +472,7 @@ function energyWrite(
     async (args) => {
       try {
         const confirm = typeof args.confirm === "boolean" ? args.confirm : undefined;
-        assertSafeToExecute(runtime.config, name, "command", confirm);
+        assertSafeToExecute(effectiveSafety(runtime.config), name, "command", confirm);
         const { energy_site_id, confirm: _confirm, ...body } = args as Record<string, unknown> & {
           energy_site_id: string;
           confirm?: boolean;

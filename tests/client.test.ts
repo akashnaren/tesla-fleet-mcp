@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtemp, readFile } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { createServer } from "node:https";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -64,6 +64,69 @@ describe("fleet client", () => {
     expect(serialized).not.toContain("refresh-token-original");
     expect(serialized).not.toContain("super-secret-client");
     expect(status.config).toMatchObject({ region: "na", has_client_secret: true });
+  });
+
+  it("coalesces concurrent 401 refresh triggers, including a late 401 from the old access token", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "tesla-401-"));
+    const tokensFile = join(dir, "tokens.json");
+    await writeFile(
+      tokensFile,
+      JSON.stringify({
+        access_token: "access-token-old",
+        refresh_token: "refresh-token-original",
+        expires_at: Date.now() + 3600_000,
+        token_type: "Bearer",
+      }),
+    );
+
+    let refreshCalls = 0;
+    let releaseLate: (() => void) | undefined;
+    const lateGate = new Promise<void>((resolve) => {
+      releaseLate = resolve;
+    });
+    let sawLate = false;
+
+    const { runtime, calls } = createTestRuntime(
+      async (call) => {
+        if (call.url.startsWith("https://auth.test/oauth2/v3/token")) {
+          refreshCalls += 1;
+          return jsonResponse({
+            access_token: "access-token-new",
+            refresh_token: "refresh-token-rotated",
+            expires_in: 3600,
+            token_type: "Bearer",
+          });
+        }
+        if (
+          call.url.startsWith("https://fleet.test/api/1/vehicles") &&
+          call.method === "GET" &&
+          !call.url.includes("/api/1/vehicles/")
+        ) {
+          if (call.authorization === "Bearer access-token-old") {
+            if (!sawLate) {
+              sawLate = true;
+              await lateGate;
+            }
+            return jsonResponse({ error: "unauthorized" }, 401);
+          }
+          return defaultFleetHandler(call);
+        }
+        return defaultFleetHandler(call);
+      },
+      { TESLA_TOKENS_FILE: tokensFile },
+    );
+
+    const late = runtime.client.listVehicles();
+    await waitFor(() => sawLate);
+    const concurrent = Promise.all(Array.from({ length: 7 }, () => runtime.client.listVehicles()));
+    const concurrentVehicles = await concurrent;
+    releaseLate?.();
+    const lateVehicles = await late;
+
+    expect(concurrentVehicles.every((vehicles) => vehicles.length === 2)).toBe(true);
+    expect(lateVehicles).toHaveLength(2);
+    expect(refreshCalls).toBe(1);
+    expect(calls.filter((call) => call.url.includes("/oauth2/v3/token"))).toHaveLength(1);
   });
 
   it("refreshes once and retries after a Tesla HTTP 401", async () => {
@@ -153,3 +216,13 @@ describe("fleet client", () => {
     }
   });
 });
+
+async function waitFor(predicate: () => boolean): Promise<void> {
+  const started = Date.now();
+  while (!predicate()) {
+    if (Date.now() - started > 2000) {
+      throw new Error("timed out waiting for condition");
+    }
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}

@@ -17,6 +17,8 @@ interface TokensFileShape {
 }
 
 export class FileTokenStore implements TokenStore {
+  private writeChain: Promise<void> = Promise.resolve();
+
   constructor(private readonly path: string) {}
 
   async load(): Promise<TokenSet | undefined> {
@@ -52,6 +54,12 @@ export class FileTokenStore implements TokenStore {
   }
 
   async save(tokens: TokenSet): Promise<void> {
+    const run = this.writeChain.then(() => this.writeAtomic(tokens));
+    this.writeChain = run.catch(() => undefined);
+    await run;
+  }
+
+  private async writeAtomic(tokens: TokenSet): Promise<void> {
     await mkdir(dirname(this.path), { recursive: true });
     const payload = `${JSON.stringify(
       {

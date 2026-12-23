@@ -19,6 +19,15 @@ export interface TokenSet {
   token_type: string;
 }
 
+export interface McpClientProfile {
+  id: string;
+  token: string;
+  defaultVehicle: string | undefined;
+  readOnly: boolean | undefined;
+  allowSensitiveCommands: boolean | undefined;
+  allowedVehicles: string[] | undefined;
+}
+
 export interface AppConfig {
   clientId: string | undefined;
   clientSecret: string | undefined;
@@ -36,7 +45,9 @@ export interface AppConfig {
   transport: "stdio" | "http";
   port: number;
   mcpAuthToken: string | undefined;
+  mcpAuthTokens: McpClientProfile[];
   mcpAllowedOrigins: string[];
+  mcpTrustProxy: boolean;
   partnerDomain: string | undefined;
 }
 

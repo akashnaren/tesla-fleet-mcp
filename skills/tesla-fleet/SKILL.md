@@ -16,14 +16,14 @@ Use this skill when the user asks about a Tesla vehicle, charging, Powerwall/ene
 
 ## Vehicle selection
 
-Pass `vehicle` as a VIN, exact display name, or case-insensitive substring such as `2023 Model Y`. If omitted, `TESLA_DEFAULT_VEHICLE` is used. If the selector matches more than one vehicle, stop and ask for a VIN.
+Pass `vehicle` as a VIN, exact display name, or case-insensitive substring such as `2023 Model Y`. If omitted, the current HTTP client's `default_vehicle` is used, then `TESLA_DEFAULT_VEHICLE`. If the selector matches more than one vehicle, stop and ask for a VIN.
 
 ## Safety gates
 
 - Reads never need confirmation.
 - Navigation, climate, charging, and other normal commands need `confirm: true`.
 - High-impact tools also need `TESLA_ALLOW_SENSITIVE_COMMANDS=1` plus `confirm: true`. That includes `door_unlock`, `actuate_trunk`, `remote_start_drive`, `window_control`, `erase_user_data`, `trigger_homelink`, PIN-to-drive and valet commands, speed-limit PIN commands, `charge_port_door_open`, `sun_roof_control` with `state: "vent"`, and `set_sentry_mode` with `on: false`.
-- `TESLA_READ_ONLY=1` blocks every write.
+- `TESLA_READ_ONLY=1` blocks every write for every client. A per-client `read_only` profile can further restrict one token.
 - Ask the user before setting `confirm: true`. Never unlock, open a trunk, start driving, vent windows, disable Sentry Mode, or erase user data unless the user explicitly requested that action.
 
 ## Tool habits

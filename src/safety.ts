@@ -40,7 +40,7 @@ export function safetyLevelFor(
 }
 
 export function assertSafeToExecute(
-  config: AppConfig,
+  config: Pick<AppConfig, "readOnly" | "allowSensitiveCommands">,
   toolName: string,
   level: SafetyLevel,
   confirm: boolean | undefined,

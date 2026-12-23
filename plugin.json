@@ -73,6 +73,26 @@
           "description": "Bearer token required for Streamable HTTP /mcp",
           "secret": true,
           "required": false
+        },
+        "MCP_AUTH_TOKENS": {
+          "description": "JSON array or object of per-client Streamable HTTP bearer tokens and optional profiles",
+          "secret": true,
+          "required": false
+        },
+        "MCP_AUTH_TOKENS_FILE": {
+          "description": "Path to a JSON file of per-client Streamable HTTP bearer tokens",
+          "secret": false,
+          "required": false
+        },
+        "MCP_ALLOWED_ORIGINS": {
+          "description": "Comma-separated public Host/Origin values allowed in addition to localhost",
+          "secret": false,
+          "required": false
+        },
+        "MCP_TRUST_PROXY": {
+          "description": "Set to 1 to read CF-Connecting-IP, Fly-Client-IP, or X-Forwarded-For for rate limiting",
+          "secret": false,
+          "required": false
         }
       }
     }

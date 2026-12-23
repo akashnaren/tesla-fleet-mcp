@@ -1,3 +1,4 @@
+import { loadMcpClients } from "./auth/mcp-clients.js";
 import { AUTH_BASE, fleetApiBaseFor, parseRegion } from "./regions.js";
 import type { AppConfig } from "./types.js";
 
@@ -37,7 +38,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     transport,
     port: Number.isFinite(port) && port >= 0 ? port : 3000,
     mcpAuthToken: optional(env.MCP_AUTH_TOKEN),
+    mcpAuthTokens: loadMcpClients(env),
     mcpAllowedOrigins: parseAllowedOrigins(env.MCP_ALLOWED_ORIGINS),
+    mcpTrustProxy: envFlag(env.MCP_TRUST_PROXY),
     partnerDomain: optional(env.TESLA_PARTNER_DOMAIN),
   };
 }

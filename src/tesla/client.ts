@@ -1,5 +1,6 @@
 import type { OAuthClient } from "../auth/oauth.js";
 import { tokenExpiryIso } from "../auth/token-store.js";
+import { effectiveDefaultVehicle, vehicleAllowed } from "../client-context.js";
 import { configHealth } from "../config.js";
 import { AppError, type AppConfig, type VehicleSummary } from "../types.js";
 import { selectVehicle, toVehicleSummary } from "../vehicle-selector.js";
@@ -26,12 +27,13 @@ export class TeslaClient {
     const list = Array.isArray(response) ? response : [];
     return list
       .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === "object")
-      .map((item) => toVehicleSummary(item));
+      .map((item) => toVehicleSummary(item))
+      .filter((vehicle) => vehicleAllowed(vehicle.vin, vehicle.display_name));
   }
 
   async resolveVehicle(selector?: string): Promise<VehicleSummary> {
     const vehicles = await this.listVehicles();
-    return selectVehicle(vehicles, selector, this.config.defaultVehicle);
+    return selectVehicle(vehicles, selector, effectiveDefaultVehicle(this.config));
   }
 
   async fleetGet(path: string, query?: Record<string, string | number | boolean | undefined>): Promise<unknown> {
@@ -144,7 +146,7 @@ export class TeslaClient {
       return await this.http.request({ ...input, token }, viaProxy);
     } catch (error) {
       if (!retried && error instanceof AppError && error.details?.status === 401) {
-        await this.oauth.refresh();
+        await this.oauth.refreshAfterUnauthorized(token);
         return this.userRequest(input, viaProxy, true);
       }
       throw error;

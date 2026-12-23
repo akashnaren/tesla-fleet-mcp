@@ -1,10 +1,12 @@
-import { createHash, timingSafeEqual } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { assertHttpAuthConfigured, matchMcpClient } from "../auth/mcp-clients.js";
+import { runWithClient } from "../client-context.js";
 import { logError, logInfo } from "../logger.js";
 import { createMcpServer } from "../mcp/server.js";
 import type { Runtime } from "../runtime.js";
-import { AppError } from "../types.js";
+import { AppError, type McpClientProfile } from "../types.js";
 
 const MAX_BODY_BYTES = 1_000_000;
 const AUTH_FAILURE_LIMIT = 10;
@@ -16,24 +18,21 @@ interface FailureBucket {
   resetAt: number;
 }
 
+interface SessionRecord {
+  clientId: string;
+  transport: StreamableHTTPServerTransport;
+  close: () => Promise<void>;
+}
+
 const authFailures = new Map<string, FailureBucket>();
 
 export async function startHttp(runtime: Runtime): Promise<Server> {
-  if (!runtime.config.mcpAuthToken) {
-    throw new AppError(
-      "missing_mcp_auth_token",
-      "MCP_AUTH_TOKEN is required when MCP_TRANSPORT=http so /mcp is not left unauthenticated.",
-    );
-  }
-  if (runtime.config.mcpAuthToken.length < 16) {
-    throw new AppError(
-      "short_mcp_auth_token",
-      "MCP_AUTH_TOKEN must be at least 16 characters when MCP_TRANSPORT=http.",
-    );
-  }
+  const clients = configuredClients(runtime);
+  assertHttpAuthConfigured(clients, runtime.config.mcpAuthToken);
 
+  const sessions = new Map<string, SessionRecord>();
   const server = createServer((req, res) => {
-    void handle(runtime, req, res).catch((error: unknown) => {
+    void handle(runtime, clients, sessions, req, res).catch((error: unknown) => {
       logError(`MCP HTTP error: ${error instanceof Error ? error.message : String(error)}`);
       if (!res.headersSent) {
         res.writeHead(500, { "content-type": "application/json" });
@@ -48,10 +47,22 @@ export async function startHttp(runtime: Runtime): Promise<Server> {
   const address = server.address();
   const port = address && typeof address !== "string" ? address.port : runtime.config.port;
   logInfo(`tesla-fleet MCP Streamable HTTP listening on port ${port}`);
+  server.on("close", () => {
+    for (const session of sessions.values()) {
+      void session.close();
+    }
+    sessions.clear();
+  });
   return server;
 }
 
-async function handle(runtime: Runtime, req: IncomingMessage, res: ServerResponse): Promise<void> {
+async function handle(
+  runtime: Runtime,
+  clients: McpClientProfile[],
+  sessions: Map<string, SessionRecord>,
+  req: IncomingMessage,
+  res: ServerResponse,
+): Promise<void> {
   let url: URL;
   try {
     url = new URL(req.url ?? "/", `http://${req.headers.host ?? "localhost"}`);
@@ -79,14 +90,15 @@ async function handle(runtime: Runtime, req: IncomingMessage, res: ServerRespons
     return;
   }
 
-  const ip = clientIp(req);
+  const ip = clientIp(req, runtime.config.mcpTrustProxy);
   if (isRateLimited(ip)) {
     res.writeHead(429, { "content-type": "application/json" });
     res.end(JSON.stringify({ error: "rate_limited" }));
     return;
   }
 
-  if (!authorized(req, runtime.config.mcpAuthToken)) {
+  const client = authenticate(req, clients);
+  if (!client) {
     recordAuthFailure(ip);
     res.writeHead(401, { "content-type": "application/json", "www-authenticate": "Bearer" });
     res.end(JSON.stringify({ error: "unauthorized" }));
@@ -125,18 +137,62 @@ async function handle(runtime: Runtime, req: IncomingMessage, res: ServerRespons
     return;
   }
 
+  const sessionHeader = headerValue(req.headers["mcp-session-id"]);
+  if (!sessionHeader && !isInitializeRequest(body)) {
+    res.writeHead(400, { "content-type": "application/json" });
+    res.end(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        error: { code: -32000, message: "Bad Request: Session ID required" },
+        id: null,
+      }),
+    );
+    return;
+  }
+
+  if (sessionHeader) {
+    const session = sessions.get(sessionHeader);
+    if (!session || session.clientId !== client.id) {
+      res.writeHead(401, { "content-type": "application/json", "www-authenticate": "Bearer" });
+      res.end(JSON.stringify({ error: "unauthorized" }));
+      return;
+    }
+    await runWithClient(client, async () => {
+      await session.transport.handleRequest(req, res, body);
+    });
+    return;
+  }
+
   const mcp = createMcpServer(runtime);
   const transport = new StreamableHTTPServerTransport({
-    sessionIdGenerator: undefined,
+    sessionIdGenerator: () => randomUUID(),
     enableJsonResponse: true,
+    onsessioninitialized: (sessionId) => {
+      sessions.set(sessionId, {
+        clientId: client.id,
+        transport,
+        close: async () => {
+          await transport.close();
+          await mcp.close();
+        },
+      });
+      logInfo(`MCP client '${client.id}' opened a session`);
+    },
+    onsessionclosed: (sessionId) => {
+      sessions.delete(sessionId);
+    },
   });
 
   try {
     await mcp.connect(transport);
-    await transport.handleRequest(req, res, body);
+    await runWithClient(client, async () => {
+      await transport.handleRequest(req, res, body);
+    });
     res.on("close", () => {
-      void transport.close();
-      void mcp.close();
+      if (!transport.sessionId) {
+        void transport.close();
+        void mcp.close();
+      }
     });
   } catch (error) {
     logError(`MCP HTTP error: ${error instanceof Error ? error.message : String(error)}`);
@@ -147,18 +203,31 @@ async function handle(runtime: Runtime, req: IncomingMessage, res: ServerRespons
   }
 }
 
-function authorized(req: IncomingMessage, token: string | undefined): boolean {
-  const header = req.headers.authorization;
-  if (!token || !header?.startsWith("Bearer ")) {
-    return false;
+function configuredClients(runtime: Runtime): McpClientProfile[] {
+  if (runtime.config.mcpAuthTokens.length > 0) {
+    return runtime.config.mcpAuthTokens;
   }
-  return tokensEqual(header.slice("Bearer ".length), token);
+  if (runtime.config.mcpAuthToken) {
+    return [
+      {
+        id: "default",
+        token: runtime.config.mcpAuthToken,
+        defaultVehicle: undefined,
+        readOnly: undefined,
+        allowSensitiveCommands: undefined,
+        allowedVehicles: undefined,
+      },
+    ];
+  }
+  return [];
 }
 
-function tokensEqual(left: string, right: string): boolean {
-  const leftDigest = createHash("sha256").update(left).digest();
-  const rightDigest = createHash("sha256").update(right).digest();
-  return timingSafeEqual(leftDigest, rightDigest);
+function authenticate(req: IncomingMessage, clients: McpClientProfile[]): McpClientProfile | undefined {
+  const header = req.headers.authorization;
+  if (!header?.startsWith("Bearer ")) {
+    return undefined;
+  }
+  return matchMcpClient(header.slice("Bearer ".length), clients);
 }
 
 function hostAllowed(req: IncomingMessage, allowedOrigins: string[]): boolean {
@@ -203,8 +272,33 @@ function hostnameOf(value: string): string {
   return trimmed.split(":")[0] ?? trimmed;
 }
 
-function clientIp(req: IncomingMessage): string {
+function clientIp(req: IncomingMessage, trustProxy: boolean): string {
+  if (trustProxy) {
+    const cf = headerValue(req.headers["cf-connecting-ip"]);
+    if (cf) {
+      return cf;
+    }
+    const fly = headerValue(req.headers["fly-client-ip"]);
+    if (fly) {
+      return fly;
+    }
+    const forwarded = headerValue(req.headers["x-forwarded-for"]);
+    if (forwarded) {
+      return forwarded.split(",")[0]?.trim() || forwarded;
+    }
+  }
   return req.socket.remoteAddress ?? "unknown";
+}
+
+function isInitializeRequest(body: unknown): boolean {
+  return Boolean(body && typeof body === "object" && "method" in body && (body as { method?: unknown }).method === "initialize");
+}
+
+function headerValue(value: string | string[] | undefined): string | undefined {
+  if (Array.isArray(value)) {
+    return value[0];
+  }
+  return value;
 }
 
 function isRateLimited(ip: string): boolean {
