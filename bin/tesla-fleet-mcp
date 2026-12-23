@@ -1,0 +1,6 @@
+#!/bin/sh
+# POSIX launcher for Agent Plugin hosts and local stdio use.
+set -eu
+
+ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+exec node "$ROOT/scripts/start-stdio.mjs" "$@"

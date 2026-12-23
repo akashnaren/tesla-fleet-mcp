@@ -5,7 +5,7 @@
   "type": "module",
   "license": "MIT",
   "engines": {
-    "node": ">=20"
+    "node": ">=22"
   },
   "bin": {
     "tesla-fleet-mcp": "./dist/cli.js",
@@ -16,16 +16,23 @@
     "plugin.json",
     "mcp.json",
     "skills",
-    "README.md"
+    "scripts/start-stdio.mjs",
+    "bin/tesla-fleet-mcp",
+    "README.md",
+    "SECURITY.md",
+    "CHANGELOG.md"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.json",
+    "prepare": "node scripts/prepare.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "eslint .",
     "test": "vitest run",
     "test:watch": "vitest",
     "validate:plugin": "node scripts/validate-plugin.mjs",
-    "start": "node dist/cli.js",
+    "pack:plugin": "node scripts/pack-plugin.mjs",
+    "smoke:stdio": "node scripts/stdio-smoke.mjs",
+    "start": "node scripts/start-stdio.mjs",
     "auth": "node dist/cli.js auth"
   },
   "dependencies": {

@@ -35,6 +35,10 @@ validate(ajv, mcpSchema, mcp, "mcp.json");
 if (plugin.name !== "tesla-fleet") {
   throw new Error("plugin.json name must be tesla-fleet");
 }
+const startScript = mcp.mcpServers?.["tesla-fleet"]?.args?.[0];
+if (startScript !== "${PLUGIN_ROOT}/scripts/start-stdio.mjs") {
+  throw new Error("mcp.json must start the stdio launcher at ${PLUGIN_ROOT}/scripts/start-stdio.mjs");
+}
 if (!plugin.extensions?.["org.agent-plugins.env"]?.variables?.TESLA_CLIENT_SECRET) {
   throw new Error("plugin.json must declare env secret variables without values");
 }
