@@ -1,0 +1,480 @@
+import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import * as z from "zod/v4";
+import type { Runtime } from "../runtime.js";
+import { assertSafeToExecute, safetyLevelFor } from "../safety.js";
+import { COMMANDS, commandInputSchema } from "./commands.js";
+import { errorResult, jsonResult } from "./result.js";
+import { confirmField, vehicleField } from "./schemas.js";
+
+export const REQUIRED_READ_TOOLS = [
+  "list_vehicles",
+  "get_vehicle",
+  "get_vehicle_data",
+  "fleet_status",
+  "mobile_enabled",
+  "nearby_charging_sites",
+  "recent_alerts",
+  "release_notes",
+  "service_data",
+  "share_invites",
+  "vehicle_specs",
+  "warranty_details",
+  "drivers",
+  "fleet_telemetry_config_get",
+  "fleet_telemetry_errors",
+  "eligible_subscriptions",
+  "eligible_upgrades",
+  "options",
+  "user_me",
+  "user_region",
+  "user_feature_config",
+  "user_orders",
+  "charging_history",
+  "charging_invoice",
+  "charging_sessions",
+  "energy_products",
+  "energy_live_status",
+  "energy_site_info",
+  "energy_calendar_history",
+  "energy_backup_reserve",
+  "energy_operation_mode",
+  "energy_storm_mode",
+  "energy_time_of_use_settings",
+  "energy_off_grid_vehicle_charging_reserve",
+  "energy_grid_import_export",
+  "energy_charge_history",
+  "partner_public_key",
+  "partner_telemetry_errors",
+  "tesla_status",
+] as const;
+
+export function registerTools(server: McpServer, runtime: Runtime): void {
+  const { client, config } = runtime;
+
+  const read = async (fn: () => Promise<unknown>) => {
+    try {
+      return jsonResult(await fn());
+    } catch (error) {
+      return errorResult(error);
+    }
+  };
+
+  server.registerTool("list_vehicles", { description: "List vehicles on the Tesla account as VehicleSummary objects." }, async () =>
+    read(async () => client.listVehicles()),
+  );
+
+  server.registerTool(
+    "get_vehicle",
+    {
+      description: "Get vehicle details for a selected vehicle.",
+      inputSchema: { vehicle: vehicleField },
+    },
+    async ({ vehicle }) =>
+      read(async () => {
+        const selected = await client.resolveVehicle(vehicle);
+        return client.fleetGet(`/api/1/vehicles/${encodeURIComponent(selected.vin)}`);
+      }),
+  );
+
+  server.registerTool(
+    "get_vehicle_data",
+    {
+      description:
+        "Fetch live vehicle data. Optional endpoints filter is a semicolon-separated list such as charge_state;climate_state;location_data.",
+      inputSchema: {
+        vehicle: vehicleField,
+        endpoints: z.string().optional().describe("Semicolon-separated vehicle_data endpoints"),
+      },
+    },
+    async ({ vehicle, endpoints }) =>
+      read(async () => {
+        const selected = await client.resolveVehicle(vehicle);
+        return client.fleetGet(`/api/1/vehicles/${encodeURIComponent(selected.vin)}/vehicle_data`, {
+          endpoints,
+        });
+      }),
+  );
+
+  server.registerTool(
+    "fleet_status",
+    {
+      description: "Get fleet status for one or more VINs, including whether Vehicle Command Protocol is required.",
+      inputSchema: {
+        vehicle: vehicleField,
+        vins: z.array(z.string()).optional().describe("Optional explicit VIN list"),
+      },
+    },
+    async ({ vehicle, vins }) =>
+      read(async () => {
+        const resolved = vins?.length
+          ? vins
+          : [(await client.resolveVehicle(vehicle)).vin];
+        return client.fleetPost("/api/1/vehicles/fleet_status", { vins: resolved });
+      }),
+  );
+
+  vehicleGet(server, runtime, "mobile_enabled", "Check whether mobile access is enabled.", "mobile_enabled");
+  vehicleGet(
+    server,
+    runtime,
+    "nearby_charging_sites",
+    "List nearby charging sites for the vehicle.",
+    "nearby_charging_sites",
+  );
+  vehicleGet(server, runtime, "recent_alerts", "List recent vehicle alerts.", "recent_alerts");
+  vehicleGet(server, runtime, "release_notes", "Get firmware release notes.", "release_notes");
+  vehicleGet(server, runtime, "service_data", "Get vehicle service status.", "service_data");
+  vehicleGet(server, runtime, "share_invites", "List active share invites.", "invitations");
+  vehicleGet(server, runtime, "drivers", "List allowed drivers for the vehicle.", "drivers");
+  vehicleGet(
+    server,
+    runtime,
+    "fleet_telemetry_config_get",
+    "Get the vehicle fleet telemetry configuration.",
+    "fleet_telemetry_config",
+  );
+  vehicleGet(
+    server,
+    runtime,
+    "fleet_telemetry_errors",
+    "Get recent fleet telemetry errors for the vehicle.",
+    "fleet_telemetry_errors",
+  );
+
+  server.registerTool(
+    "vehicle_specs",
+    {
+      description: "Get vehicle specs. Requires a partner token; billed endpoint.",
+      inputSchema: { vehicle: vehicleField },
+    },
+    async ({ vehicle }) =>
+      read(async () => {
+        const selected = await client.resolveVehicle(vehicle);
+        return client.partnerGet(`/api/1/vehicles/${encodeURIComponent(selected.vin)}/specs`);
+      }),
+  );
+
+  vinQuery(server, runtime, "warranty_details", "Get warranty details.", "/api/1/dx/warranty/details");
+  vinQuery(
+    server,
+    runtime,
+    "eligible_subscriptions",
+    "Get eligible subscriptions.",
+    "/api/1/dx/vehicles/subscriptions/eligibility",
+  );
+  vinQuery(server, runtime, "eligible_upgrades", "Get eligible upgrades.", "/api/1/dx/vehicles/upgrades/eligibility");
+  vinQuery(server, runtime, "options", "Get vehicle option details.", "/api/1/dx/vehicles/options");
+
+  server.registerTool("user_me", { description: "Get the authenticated Tesla user profile." }, async () =>
+    read(async () => client.fleetGet("/api/1/users/me")),
+  );
+  server.registerTool("user_region", { description: "Get the user's region and Fleet API base URL." }, async () =>
+    read(async () => client.fleetGet("/api/1/users/region")),
+  );
+  server.registerTool("user_feature_config", { description: "Get user feature flags." }, async () =>
+    read(async () => client.fleetGet("/api/1/users/feature_config")),
+  );
+  server.registerTool("user_orders", { description: "Get active user orders." }, async () =>
+    read(async () => client.fleetGet("/api/1/users/orders")),
+  );
+
+  server.registerTool(
+    "charging_history",
+    {
+      description: "Get paginated charging history.",
+      inputSchema: {
+        vin: z.string().optional(),
+        startTime: z.string().optional(),
+        endTime: z.string().optional(),
+        pageNo: z.number().int().optional(),
+        pageSize: z.number().int().optional(),
+        sortBy: z.string().optional(),
+        sortOrder: z.enum(["ASC", "DESC"]).optional(),
+      },
+    },
+    async (args) => read(async () => client.fleetGet("/api/1/dx/charging/history", args)),
+  );
+
+  server.registerTool(
+    "charging_invoice",
+    {
+      description: "Download a charging invoice PDF as base64.",
+      inputSchema: { id: z.string().describe("Invoice contentId from charging history") },
+    },
+    async ({ id }) =>
+      read(async () => {
+        const result = await client.fleetGetBinary(`/api/1/dx/charging/invoice/${encodeURIComponent(id)}`);
+        return {
+          content_type: result.contentType ?? "application/pdf",
+          pdf_base64: result.binaryBase64 ?? null,
+          metadata: result.data,
+        };
+      }),
+  );
+
+  server.registerTool(
+    "charging_sessions",
+    {
+      description: "Get charging sessions. Business fleet accounts only.",
+      inputSchema: {
+        vin: z.string().optional(),
+        date_from: z.string().optional(),
+        date_to: z.string().optional(),
+        limit: z.number().int().optional(),
+        offset: z.number().int().optional(),
+      },
+    },
+    async (args) => read(async () => client.fleetGet("/api/1/dx/charging/sessions", args)),
+  );
+
+  server.registerTool("energy_products", { description: "List Tesla energy products on the account." }, async () =>
+    read(async () => client.fleetGet("/api/1/products")),
+  );
+
+  energyGet(server, runtime, "energy_live_status", "Get live energy site status.", "live_status");
+  energyGet(server, runtime, "energy_site_info", "Get energy site info.", "site_info");
+
+  server.registerTool(
+    "energy_calendar_history",
+    {
+      description: "Get energy site calendar history.",
+      inputSchema: {
+        energy_site_id: z.string(),
+        kind: z.enum(["energy", "backup", "charge"]).optional(),
+        start_date: z.string().optional(),
+        end_date: z.string().optional(),
+        period: z.string().optional(),
+        time_zone: z.string().optional(),
+      },
+    },
+    async ({ energy_site_id, ...query }) =>
+      read(async () =>
+        client.fleetGet(`/api/1/energy_sites/${encodeURIComponent(energy_site_id)}/calendar_history`, {
+          kind: query.kind ?? "energy",
+          start_date: query.start_date,
+          end_date: query.end_date,
+          period: query.period,
+          time_zone: query.time_zone,
+        }),
+      ),
+  );
+
+  energyWrite(server, runtime, "energy_backup_reserve", "Set backup reserve percent.", "backup", {
+    backup_reserve_percent: z.number().int().min(0).max(100),
+  });
+  energyWrite(server, runtime, "energy_operation_mode", "Set energy operation mode.", "operation", {
+    default_real_mode: z.enum(["autonomous", "self_consumption", "backup"]),
+  });
+  energyWrite(server, runtime, "energy_storm_mode", "Enable or disable Storm Watch.", "storm_mode", {
+    enabled: z.boolean(),
+  });
+  energyWrite(
+    server,
+    runtime,
+    "energy_time_of_use_settings",
+    "Update time-of-use tariff settings.",
+    "time_of_use_settings",
+    { tou_settings: z.record(z.string(), z.unknown()) },
+  );
+  energyWrite(
+    server,
+    runtime,
+    "energy_off_grid_vehicle_charging_reserve",
+    "Set off-grid vehicle charging reserve percent.",
+    "off_grid_vehicle_charging_reserve",
+    { off_grid_vehicle_charging_reserve_percent: z.number().int().min(0).max(100) },
+  );
+  energyWrite(
+    server,
+    runtime,
+    "energy_grid_import_export",
+    "Configure grid charging and export rules.",
+    "grid_import_export",
+    {
+      disallow_charge_from_grid_with_solar_installed: z.boolean().optional(),
+      customer_preferred_export_rule: z.string().optional(),
+    },
+  );
+
+  server.registerTool(
+    "energy_charge_history",
+    {
+      description: "Get Wall Connector charge history for an energy site.",
+      inputSchema: {
+        energy_site_id: z.string(),
+        start_date: z.string().optional(),
+        end_date: z.string().optional(),
+        time_zone: z.string().optional(),
+      },
+    },
+    async ({ energy_site_id, ...query }) =>
+      read(async () =>
+        client.fleetGet(`/api/1/energy_sites/${encodeURIComponent(energy_site_id)}/telemetry_history`, {
+          kind: "charge",
+          ...query,
+        }),
+      ),
+  );
+
+  server.registerTool(
+    "partner_public_key",
+    {
+      description: "Get the registered partner public key for a domain. Requires a partner token.",
+      inputSchema: {
+        domain: z.string().optional().describe("Partner domain. Defaults to TESLA_PARTNER_DOMAIN."),
+      },
+    },
+    async ({ domain }) =>
+      read(async () => {
+        const resolved = domain ?? config.partnerDomain;
+        if (!resolved) {
+          throw new Error("domain is required. Pass domain or set TESLA_PARTNER_DOMAIN.");
+        }
+        return client.partnerGet("/api/1/partner_accounts/public_key", { domain: resolved });
+      }),
+  );
+
+  server.registerTool(
+    "partner_telemetry_errors",
+    { description: "Get partner-level fleet telemetry errors. Requires a partner token." },
+    async () => read(async () => client.partnerGet("/api/1/partner_accounts/fleet_telemetry_errors")),
+  );
+
+  server.registerTool(
+    "tesla_status",
+    {
+      description:
+        "Report config health, region, proxy reachability, and token expiry. Never returns secrets or tokens.",
+    },
+    async () => read(async () => client.status()),
+  );
+
+  for (const command of COMMANDS) {
+    server.registerTool(
+      command.name,
+      {
+        description: command.description,
+        inputSchema: commandInputSchema(command),
+      },
+      async (args) => {
+        try {
+          const confirm = typeof args.confirm === "boolean" ? args.confirm : undefined;
+          assertSafeToExecute(config, command.name, safetyLevelFor(command.name, "write"), confirm);
+          const selected = await client.resolveVehicle(
+            typeof args.vehicle === "string" ? args.vehicle : undefined,
+          );
+          const body = command.toBody(args as Record<string, unknown>);
+          const result =
+            command.name === "wake_up"
+              ? await client.wakeUp(selected.vin)
+              : await client.sendCommand(selected.vin, command.apiCommand, body);
+          return jsonResult({ vehicle: selected, result });
+        } catch (error) {
+          return errorResult(error);
+        }
+      },
+    );
+  }
+}
+
+function vehicleGet(
+  server: McpServer,
+  runtime: Runtime,
+  name: string,
+  description: string,
+  suffix: string,
+): void {
+  server.registerTool(
+    name,
+    { description, inputSchema: { vehicle: vehicleField } },
+    async ({ vehicle }) => {
+      try {
+        const selected = await runtime.client.resolveVehicle(vehicle);
+        return jsonResult(
+          await runtime.client.fleetGet(`/api/1/vehicles/${encodeURIComponent(selected.vin)}/${suffix}`),
+        );
+      } catch (error) {
+        return errorResult(error);
+      }
+    },
+  );
+}
+
+function vinQuery(
+  server: McpServer,
+  runtime: Runtime,
+  name: string,
+  description: string,
+  path: string,
+): void {
+  server.registerTool(
+    name,
+    { description, inputSchema: { vehicle: vehicleField } },
+    async ({ vehicle }) => {
+      try {
+        const selected = await runtime.client.resolveVehicle(vehicle);
+        return jsonResult(await runtime.client.fleetGet(path, { vin: selected.vin }));
+      } catch (error) {
+        return errorResult(error);
+      }
+    },
+  );
+}
+
+function energyGet(
+  server: McpServer,
+  runtime: Runtime,
+  name: string,
+  description: string,
+  suffix: string,
+): void {
+  server.registerTool(
+    name,
+    { description, inputSchema: { energy_site_id: z.string() } },
+    async ({ energy_site_id }) => {
+      try {
+        return jsonResult(
+          await runtime.client.fleetGet(
+            `/api/1/energy_sites/${encodeURIComponent(energy_site_id)}/${suffix}`,
+          ),
+        );
+      } catch (error) {
+        return errorResult(error);
+      }
+    },
+  );
+}
+
+function energyWrite(
+  server: McpServer,
+  runtime: Runtime,
+  name: string,
+  description: string,
+  action: string,
+  extra: z.ZodRawShape,
+): void {
+  server.registerTool(
+    name,
+    {
+      description: `${description} Requires confirm: true unless read-only mode is off and confirmation is provided.`,
+      inputSchema: {
+        energy_site_id: z.string(),
+        confirm: confirmField,
+        ...extra,
+      },
+    },
+    async (args) => {
+      try {
+        const confirm = typeof args.confirm === "boolean" ? args.confirm : undefined;
+        assertSafeToExecute(runtime.config, name, "command", confirm);
+        const { energy_site_id, confirm: _confirm, ...body } = args as Record<string, unknown> & {
+          energy_site_id: string;
+          confirm?: boolean;
+        };
+        return jsonResult(await runtime.client.energyPost(energy_site_id, action, body));
+      } catch (error) {
+        return errorResult(error);
+      }
+    },
+  );
+}

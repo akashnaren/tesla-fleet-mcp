@@ -1,0 +1,198 @@
+import type { OAuthClient } from "../auth/oauth.js";
+import { tokenExpiryIso } from "../auth/token-store.js";
+import { configHealth } from "../config.js";
+import { AppError, type AppConfig, type VehicleSummary } from "../types.js";
+import { selectVehicle, toVehicleSummary } from "../vehicle-selector.js";
+import type { TeslaHttp, TeslaResponse } from "./http.js";
+
+const SIGNING_HINTS = [
+  "vehicle_command_protocol",
+  "unsigned",
+  "command protocol",
+  "signed command",
+  "must be signed",
+];
+
+export class TeslaClient {
+  constructor(
+    readonly config: AppConfig,
+    private readonly oauth: OAuthClient,
+    private readonly http: TeslaHttp,
+  ) {}
+
+  async listVehicles(): Promise<VehicleSummary[]> {
+    const data = await this.fleetGet("/api/1/vehicles");
+    const response = extractResponse(data);
+    const list = Array.isArray(response) ? response : [];
+    return list
+      .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === "object")
+      .map((item) => toVehicleSummary(item));
+  }
+
+  async resolveVehicle(selector?: string): Promise<VehicleSummary> {
+    const vehicles = await this.listVehicles();
+    return selectVehicle(vehicles, selector, this.config.defaultVehicle);
+  }
+
+  async fleetGet(path: string, query?: Record<string, string | number | boolean | undefined>): Promise<unknown> {
+    const token = await this.oauth.getAccessToken();
+    const result = await this.http.request({
+      method: "GET",
+      path,
+      query,
+      token,
+      baseUrl: this.config.fleetApiBase,
+    });
+    return result.data;
+  }
+
+  async fleetGetBinary(
+    path: string,
+    query?: Record<string, string | number | boolean | undefined>,
+  ): Promise<TeslaResponse> {
+    const token = await this.oauth.getAccessToken();
+    return this.http.request({
+      method: "GET",
+      path,
+      query,
+      token,
+      baseUrl: this.config.fleetApiBase,
+      accept: "application/pdf, application/json",
+    });
+  }
+
+  async fleetPost(path: string, body?: unknown): Promise<unknown> {
+    const token = await this.oauth.getAccessToken();
+    const result = await this.http.request({
+      method: "POST",
+      path,
+      body: body ?? {},
+      token,
+      baseUrl: this.config.fleetApiBase,
+    });
+    return result.data;
+  }
+
+  async partnerGet(path: string, query?: Record<string, string | number | boolean | undefined>): Promise<unknown> {
+    const token = await this.oauth.partnerToken();
+    const result = await this.http.request({
+      method: "GET",
+      path,
+      query,
+      token,
+      baseUrl: this.config.fleetApiBase,
+    });
+    return result.data;
+  }
+
+  async wakeUp(vin: string): Promise<unknown> {
+    const token = await this.oauth.getAccessToken();
+    const baseUrl = this.config.proxyUrl ?? this.config.fleetApiBase;
+    const result = await this.http.request(
+      {
+        method: "POST",
+        path: `/api/1/vehicles/${encodeURIComponent(vin)}/wake_up`,
+        body: {},
+        token,
+        baseUrl,
+      },
+      Boolean(this.config.proxyUrl),
+    );
+    return result.data;
+  }
+
+  async sendCommand(vin: string, command: string, body: Record<string, unknown> = {}): Promise<unknown> {
+    const token = await this.oauth.getAccessToken();
+    if (this.config.proxyUrl) {
+      const result = await this.http.request(
+        {
+          method: "POST",
+          path: `/api/1/vehicles/${encodeURIComponent(vin)}/command/${command}`,
+          body,
+          token,
+          baseUrl: this.config.proxyUrl,
+        },
+        true,
+      );
+      return result.data;
+    }
+
+    try {
+      const result = await this.http.request({
+        method: "POST",
+        path: `/api/1/vehicles/${encodeURIComponent(vin)}/command/${command}`,
+        body,
+        token,
+        baseUrl: this.config.fleetApiBase,
+      });
+      return result.data;
+    } catch (error) {
+      if (error instanceof AppError && looksLikeSigningRequired(error)) {
+        throw new AppError(
+          "proxy_required",
+          `Command '${command}' requires Tesla Vehicle Command Protocol signing. Set TESLA_PROXY_URL to a running tesla-http-proxy that holds your virtual-key private key, then retry.`,
+          error.details,
+        );
+      }
+      throw error;
+    }
+  }
+
+  async energyPost(siteId: string, action: string, body: Record<string, unknown>): Promise<unknown> {
+    return this.fleetPost(`/api/1/energy_sites/${encodeURIComponent(siteId)}/${action}`, body);
+  }
+
+  async status(): Promise<Record<string, unknown>> {
+    const tokens = await this.oauth.currentTokens();
+    const health = configHealth(this.config);
+    let proxy: Record<string, unknown> = { configured: false };
+    if (this.config.proxyUrl) {
+      const ping = await this.http.ping(this.config.proxyUrl, true);
+      proxy = { configured: true, reachable: ping.ok, status: ping.status ?? null, error: ping.error ?? null };
+    }
+
+    let tokenState: Record<string, unknown> = {
+      present: Boolean(tokens?.refresh_token || this.config.refreshToken),
+      access_token_cached: Boolean(tokens?.access_token),
+      expires_at: tokenExpiryIso(tokens),
+    };
+
+    if (tokens?.refresh_token || this.config.refreshToken) {
+      try {
+        await this.oauth.getAccessToken();
+        const latest = await this.oauth.currentTokens();
+        tokenState = {
+          present: true,
+          access_token_cached: Boolean(latest?.access_token),
+          expires_at: tokenExpiryIso(latest),
+          refreshed: true,
+        };
+      } catch (error) {
+        tokenState = {
+          ...tokenState,
+          refreshed: false,
+          error: error instanceof Error ? error.message : "token refresh failed",
+        };
+      }
+    }
+
+    return {
+      ok: Boolean(this.config.clientId) && Boolean(tokenState.present),
+      config: health,
+      token: tokenState,
+      proxy,
+    };
+  }
+}
+
+function extractResponse(data: unknown): unknown {
+  if (data && typeof data === "object" && "response" in data) {
+    return (data as { response: unknown }).response;
+  }
+  return data;
+}
+
+function looksLikeSigningRequired(error: AppError): boolean {
+  const haystack = `${error.message} ${JSON.stringify(error.details ?? {})}`.toLowerCase();
+  return SIGNING_HINTS.some((hint) => haystack.includes(hint));
+}

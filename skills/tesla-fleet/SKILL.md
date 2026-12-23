@@ -1,0 +1,34 @@
+---
+name: tesla-fleet
+description: Use Tesla Fleet MCP tools to inspect vehicles, charging, and energy sites, and to send gated vehicle commands.
+---
+
+# Tesla Fleet
+
+Use this skill when the user asks about a Tesla vehicle, charging, Powerwall/energy site, or account data available through Fleet API.
+
+## Setup
+
+1. Confirm `tesla_status` before other calls. It reports region, proxy reachability, and token expiry without printing secrets.
+2. OAuth needs `TESLA_CLIENT_ID`, `TESLA_CLIENT_SECRET`, and a refresh token from `TESLA_REFRESH_TOKEN` or `TESLA_TOKENS_FILE`.
+3. Commands on most 2021+ vehicles need `TESLA_PROXY_URL` pointing at `tesla-http-proxy` and a paired virtual key (`https://www.tesla.com/_ak/<developer-domain>`).
+4. If a command fails because signing is required, tell the user to set `TESLA_PROXY_URL`. Do not retry unsigned.
+
+## Vehicle selection
+
+Pass `vehicle` as a VIN, exact display name, or case-insensitive substring such as `2023 Model Y`. If omitted, `TESLA_DEFAULT_VEHICLE` is used. If the selector matches more than one vehicle, stop and ask for a VIN.
+
+## Safety gates
+
+- Reads never need confirmation.
+- Default `TESLA_SAFE_MODE=standard`: navigation, climate, charging, and other normal commands need `confirm: true`.
+- High-impact tools (`door_unlock`, `actuate_trunk`, `remote_start_drive`, `window_control`, `erase_user_data`) also need `TESLA_ALLOW_SENSITIVE_COMMANDS=1`.
+- `TESLA_READ_ONLY=1` blocks every write.
+- Ask the user before setting `confirm: true`. Never unlock, open a trunk, start driving, vent windows, or erase user data unless the user explicitly requested that action.
+
+## Tool habits
+
+- Start with `list_vehicles` or `get_vehicle_data`. Avoid polling live `vehicle_data`.
+- Use `wake_up` only when a command or live read fails because the car is asleep.
+- Prefer cached or status tools when the user only wants last-known state.
+- Never echo tokens, client secrets, or private keys.

@@ -1,0 +1,57 @@
+export type TeslaRegion = "na" | "eu" | "cn";
+
+export type SafetyLevel = "read" | "command" | "sensitive";
+
+export interface VehicleSummary {
+  id: string;
+  vehicle_id: string;
+  vin: string;
+  display_name: string;
+  state: string;
+  access_type: string | null;
+  api_version: number | null;
+}
+
+export interface TokenSet {
+  access_token: string;
+  refresh_token: string;
+  expires_at: number;
+  token_type: string;
+}
+
+export interface AppConfig {
+  clientId: string | undefined;
+  clientSecret: string | undefined;
+  refreshToken: string | undefined;
+  tokensFile: string | undefined;
+  region: TeslaRegion;
+  fleetApiBase: string;
+  authBase: string;
+  proxyUrl: string | undefined;
+  proxyCaFile: string | undefined;
+  proxyInsecure: boolean;
+  defaultVehicle: string | undefined;
+  safeMode: string;
+  readOnly: boolean;
+  allowSensitiveCommands: boolean;
+  transport: "stdio" | "http";
+  port: number;
+  mcpAuthToken: string | undefined;
+  partnerDomain: string | undefined;
+}
+
+export interface JsonObject {
+  [key: string]: unknown;
+}
+
+export class AppError extends Error {
+  readonly code: string;
+  readonly details: JsonObject | undefined;
+
+  constructor(code: string, message: string, details?: JsonObject) {
+    super(message);
+    this.name = "AppError";
+    this.code = code;
+    this.details = details;
+  }
+}

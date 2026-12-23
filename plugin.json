@@ -1,0 +1,75 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "tesla-fleet",
+  "version": "1.0.0",
+  "description": "Tesla Fleet API MCP plugin for vehicle, charging, energy, and account tools with safety gates.",
+  "author": {
+    "name": "Akash Naren",
+    "url": "https://github.com/akashnaren"
+  },
+  "homepage": "https://github.com/akashnaren/tesla-fleet-mcp",
+  "repository": "https://github.com/akashnaren/tesla-fleet-mcp",
+  "license": "MIT",
+  "keywords": ["tesla", "fleet-api", "mcp", "vehicles", "energy"],
+  "extensions": {
+    "org.agent-plugins.env": {
+      "variables": {
+        "TESLA_CLIENT_ID": {
+          "description": "Tesla developer application client ID",
+          "secret": false,
+          "required": true
+        },
+        "TESLA_CLIENT_SECRET": {
+          "description": "Tesla developer application client secret",
+          "secret": true,
+          "required": true
+        },
+        "TESLA_REFRESH_TOKEN": {
+          "description": "OAuth refresh token. Prefer TESLA_TOKENS_FILE so rotation can persist.",
+          "secret": true,
+          "required": false
+        },
+        "TESLA_TOKENS_FILE": {
+          "description": "Path to a JSON token file used for refresh-token rotation",
+          "secret": false,
+          "required": false
+        },
+        "TESLA_REGION": {
+          "description": "Fleet API region: na, eu, or cn. Defaults to na.",
+          "secret": false,
+          "required": false
+        },
+        "TESLA_PROXY_URL": {
+          "description": "tesla-http-proxy base URL used to sign Vehicle Command Protocol commands",
+          "secret": false,
+          "required": false
+        },
+        "TESLA_DEFAULT_VEHICLE": {
+          "description": "Default VIN or display name when a tool omits vehicle",
+          "secret": false,
+          "required": false
+        },
+        "TESLA_SAFE_MODE": {
+          "description": "Safety mode. Default standard requires confirm: true for commands.",
+          "secret": false,
+          "required": false
+        },
+        "TESLA_READ_ONLY": {
+          "description": "Set to 1 to hard-block all write tools",
+          "secret": false,
+          "required": false
+        },
+        "TESLA_ALLOW_SENSITIVE_COMMANDS": {
+          "description": "Set to 1 to allow high-impact commands such as door_unlock",
+          "secret": false,
+          "required": false
+        },
+        "MCP_AUTH_TOKEN": {
+          "description": "Bearer token required for Streamable HTTP /mcp",
+          "secret": true,
+          "required": false
+        }
+      }
+    }
+  }
+}

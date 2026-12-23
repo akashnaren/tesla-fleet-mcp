@@ -1,0 +1,24 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+  "mcpServers": {
+    "tesla-fleet": {
+      "type": "stdio",
+      "command": "node",
+      "args": ["${PLUGIN_ROOT}/dist/cli.js"],
+      "cwd": "${PLUGIN_ROOT}",
+      "env": {
+        "MCP_TRANSPORT": "stdio",
+        "TESLA_CLIENT_ID": "${TESLA_CLIENT_ID}",
+        "TESLA_CLIENT_SECRET": "${TESLA_CLIENT_SECRET}",
+        "TESLA_REFRESH_TOKEN": "${TESLA_REFRESH_TOKEN}",
+        "TESLA_TOKENS_FILE": "${PLUGIN_DATA}/tokens.json",
+        "TESLA_REGION": "${TESLA_REGION}",
+        "TESLA_PROXY_URL": "${TESLA_PROXY_URL}",
+        "TESLA_DEFAULT_VEHICLE": "${TESLA_DEFAULT_VEHICLE}",
+        "TESLA_SAFE_MODE": "${TESLA_SAFE_MODE}",
+        "TESLA_READ_ONLY": "${TESLA_READ_ONLY}",
+        "TESLA_ALLOW_SENSITIVE_COMMANDS": "${TESLA_ALLOW_SENSITIVE_COMMANDS}"
+      }
+    }
+  }
+}
