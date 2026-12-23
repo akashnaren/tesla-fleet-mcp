@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-Security fixes land on the current `main` branch of this private repository.
+Security fixes land on the current `main` branch of this repository.
 
 ## Reporting a vulnerability
 

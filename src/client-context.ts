@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { unionBlockedCommands } from "./safety.js";
 import { AppError, type AppConfig, type McpClientProfile } from "./types.js";
 
 const storage = new AsyncLocalStorage<McpClientProfile>();
@@ -15,12 +16,17 @@ export function effectiveDefaultVehicle(config: AppConfig): string | undefined {
   return getClientContext()?.defaultVehicle ?? config.defaultVehicle;
 }
 
-export function effectiveSafety(config: AppConfig): { readOnly: boolean; allowSensitiveCommands: boolean } {
+export function effectiveSafety(config: AppConfig): {
+  readOnly: boolean;
+  allowSensitiveCommands: boolean;
+  blockedCommands: string[];
+} {
   const client = getClientContext();
   return {
     readOnly: config.readOnly || client?.readOnly === true,
     allowSensitiveCommands:
       client?.allowSensitiveCommands !== undefined ? client.allowSensitiveCommands : config.allowSensitiveCommands,
+    blockedCommands: unionBlockedCommands(config.blockedCommands, client?.blockedCommands),
   };
 }
 

@@ -35,6 +35,7 @@ const copies = [
   "LICENSE",
   "SECURITY.md",
   "CHANGELOG.md",
+  "docs",
 ];
 
 for (const relative of copies) {

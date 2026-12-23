@@ -55,10 +55,12 @@ describe("per-client MCP tokens", () => {
       allowSensitiveCommands: true,
       allowedVehicles: undefined,
       allowEnergy: undefined,
+      blockedCommands: undefined,
     };
     expect(runWithClient(client, () => effectiveSafety(config))).toEqual({
       readOnly: false,
       allowSensitiveCommands: true,
+      blockedCommands: [],
     });
 
     const locked = loadConfig(testEnv({ TESLA_READ_ONLY: "1", TESLA_ALLOW_SENSITIVE_COMMANDS: "1" }));
@@ -82,6 +84,30 @@ describe("per-client MCP tokens", () => {
         }),
       ),
     ).toThrow(/allowed_vehicles/);
+  });
+
+  it("parses per-client blocked_commands and rejects invalid values", () => {
+    const clients = loadMcpClients(
+      testEnv({
+        MCP_AUTH_TOKENS: JSON.stringify([
+          {
+            id: "family-phone",
+            token: "family-token-value",
+            blocked_commands: [" Actuate_Trunk ", "remote_start_drive"],
+          },
+        ]),
+      }),
+    );
+    expect(clients[0]?.blockedCommands).toEqual(["actuate_trunk", "remote_start_drive"]);
+    expect(() =>
+      loadMcpClients(
+        testEnv({
+          MCP_AUTH_TOKENS: JSON.stringify([
+            { id: "family-phone", token: "family-token-value", blocked_commands: [1] },
+          ]),
+        }),
+      ),
+    ).toThrow(/blocked_commands/);
   });
 
   it("refuses unknown per-client profile keys", () => {

@@ -27,6 +27,7 @@ export interface McpClientProfile {
   allowSensitiveCommands: boolean | undefined;
   allowedVehicles: string[] | undefined;
   allowEnergy: boolean | undefined;
+  blockedCommands: string[] | undefined;
 }
 
 export interface AppConfig {
@@ -43,6 +44,7 @@ export interface AppConfig {
   defaultVehicle: string | undefined;
   readOnly: boolean;
   allowSensitiveCommands: boolean;
+  blockedCommands: string[];
   transport: "stdio" | "http";
   port: number;
   mcpAuthToken: string | undefined;
