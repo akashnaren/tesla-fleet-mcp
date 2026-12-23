@@ -130,12 +130,12 @@ openssl rand -hex 24
 TESLA_CLIENT_ID=...
 TESLA_CLIENT_SECRET=...
 TESLA_REFRESH_TOKEN=...
-MCP_AUTH_TOKENS=[{"id":"family-phone","token":"replace-with-16plus-chars","default_vehicle":"5YJ3E1EA0MF000001","read_only":true},{"id":"owner-laptop","token":"replace-with-another-16plus","allow_sensitive_commands":true}]
+MCP_AUTH_TOKENS=[{"id":"family-phone","token":"replace-with-16plus-chars","default_vehicle":"5YJ3E1EA0MF000001","allowed_vehicles":["5YJ3E1EA0MF000001"],"read_only":true},{"id":"owner-laptop","token":"replace-with-another-16plus","allow_sensitive_commands":true}]
 MCP_ALLOWED_ORIGINS=mcp.example.com
 MCP_TRUST_PROXY=1
 ```
 
-`MCP_AUTH_TOKEN` still works as a single-client fallback. Prefer `MCP_AUTH_TOKENS` or `MCP_AUTH_TOKENS_FILE` when more than one person connects.
+`MCP_AUTH_TOKEN` still works as a single-client fallback. Prefer `MCP_AUTH_TOKENS` or `MCP_AUTH_TOKENS_FILE` when more than one person connects. `allowed_vehicles` limits that token to the listed VINs or display names. To load profiles from a file, put JSON at `config/mcp-auth-tokens.json` and set `MCP_AUTH_TOKENS_FILE=/config/mcp-auth-tokens.json`. Compose already mounts `./config` read-only; the entrypoint copies the file into `/data` if the `node` user cannot read the mount.
 
 4. Start the stack:
 

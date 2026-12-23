@@ -3,7 +3,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { OAuthClient } from "../src/auth/oauth.js";
-import { FileTokenStore } from "../src/auth/token-store.js";
+import { FileTokenStore, type TokenStore } from "../src/auth/token-store.js";
+import type { TokenSet } from "../src/types.js";
 import { loadConfig } from "../src/config.js";
 import { containsSecret } from "../src/redact.js";
 import { createMockFetch, jsonResponse, testEnv } from "./helpers.js";
@@ -94,6 +95,39 @@ describe("oauth refresh and rotation", () => {
     expect(calls).toHaveLength(1);
   });
 
+  it("does not rotate again when a late 401 re-enters refresh after the access token already changed", async () => {
+    let refreshCalls = 0;
+    const store = new RacingTokenStore({
+      access_token: "access-token-old",
+      refresh_token: "refresh-token-original",
+      expires_at: Date.now() + 3600_000,
+      token_type: "Bearer",
+    });
+    const { fetchImpl } = createMockFetch(() => {
+      refreshCalls += 1;
+      return jsonResponse({
+        access_token: `access-token-new-${refreshCalls}`,
+        refresh_token: `refresh-token-rotated-${refreshCalls}`,
+        expires_in: 3600,
+        token_type: "Bearer",
+      });
+    });
+    const oauth = new OAuthClient(loadConfig(testEnv()), store, fetchImpl);
+
+    store.holdNextLoad();
+    const staleRead = oauth.currentTokens();
+    await waitFor(() => store.heldLoads === 1);
+
+    const first = await oauth.refreshAfterUnauthorized("access-token-old");
+    expect(first).toBe("access-token-new-1");
+    store.releaseHeldLoads();
+
+    await expect(staleRead).resolves.toMatchObject({ access_token: "access-token-new-1" });
+    const late = await oauth.refreshAfterUnauthorized("access-token-old");
+    expect(late).toBe("access-token-new-1");
+    expect(refreshCalls).toBe(1);
+  });
+
   it("persists tokens atomically with mode 0600 and falls back when the file is corrupt", async () => {
     const dir = await mkdtemp(join(tmpdir(), "tesla-tokens-"));
     const tokensFile = join(dir, "tokens.json");
@@ -124,3 +158,51 @@ describe("oauth refresh and rotation", () => {
     expect(calls).toHaveLength(1);
   });
 });
+
+class RacingTokenStore implements TokenStore {
+  heldLoads = 0;
+  private tokens: TokenSet;
+  private hold = false;
+  private releaseHold: (() => void) | undefined;
+  private holdGate: Promise<void> | undefined;
+
+  constructor(tokens: TokenSet) {
+    this.tokens = tokens;
+  }
+
+  holdNextLoad(): void {
+    this.hold = true;
+    this.holdGate = new Promise((resolve) => {
+      this.releaseHold = resolve;
+    });
+  }
+
+  releaseHeldLoads(): void {
+    this.hold = false;
+    this.releaseHold?.();
+  }
+
+  async load(): Promise<TokenSet | undefined> {
+    const snapshot = { ...this.tokens };
+    if (this.hold && this.holdGate) {
+      this.hold = false;
+      this.heldLoads += 1;
+      await this.holdGate;
+    }
+    return snapshot;
+  }
+
+  async save(tokens: TokenSet): Promise<void> {
+    this.tokens = tokens;
+  }
+}
+
+async function waitFor(predicate: () => boolean): Promise<void> {
+  const started = Date.now();
+  while (!predicate()) {
+    if (Date.now() - started > 2000) {
+      throw new Error("timed out waiting for condition");
+    }
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}

@@ -1,8 +1,9 @@
 import type { OAuthClient } from "../auth/oauth.js";
 import { tokenExpiryIso } from "../auth/token-store.js";
-import { effectiveDefaultVehicle, vehicleAllowed } from "../client-context.js";
+import { effectiveDefaultVehicle, hasVehicleAllowlist, vehicleAllowed } from "../client-context.js";
 import { configHealth } from "../config.js";
 import { AppError, type AppConfig, type VehicleSummary } from "../types.js";
+import { filterAllowlistedData } from "../vehicle-allowlist.js";
 import { selectVehicle, toVehicleSummary } from "../vehicle-selector.js";
 import type { TeslaHttp, TeslaResponse } from "./http.js";
 
@@ -34,6 +35,44 @@ export class TeslaClient {
   async resolveVehicle(selector?: string): Promise<VehicleSummary> {
     const vehicles = await this.listVehicles();
     return selectVehicle(vehicles, selector, effectiveDefaultVehicle(this.config));
+  }
+
+  async assertVinAllowed(vin: string): Promise<void> {
+    if (!hasVehicleAllowlist()) {
+      return;
+    }
+    const allowed = await this.allowedVinSet();
+    if (!allowed.has(vin.trim().toUpperCase())) {
+      throw new AppError(
+        "vehicle_not_allowed",
+        `Vehicle ${vin.trim().toUpperCase()} is not allowed for this MCP client.`,
+      );
+    }
+  }
+
+  async restrictToAllowedVehicles(data: unknown): Promise<unknown> {
+    if (!hasVehicleAllowlist()) {
+      return data;
+    }
+    return filterAllowlistedData(data, await this.allowedVinSet());
+  }
+
+  async assertInvoiceAllowed(invoiceId: string): Promise<void> {
+    if (!hasVehicleAllowlist()) {
+      return;
+    }
+    const history = await this.restrictToAllowedVehicles(await this.fleetGet("/api/1/dx/charging/history"));
+    if (!containsInvoiceId(history, invoiceId)) {
+      throw new AppError(
+        "vehicle_not_allowed",
+        "That charging invoice is not associated with a vehicle allowed for this MCP client.",
+      );
+    }
+  }
+
+  private async allowedVinSet(): Promise<Set<string>> {
+    const vehicles = await this.listVehicles();
+    return new Set(vehicles.map((vehicle) => vehicle.vin.toUpperCase()).filter(Boolean));
   }
 
   async fleetGet(path: string, query?: Record<string, string | number | boolean | undefined>): Promise<unknown> {
@@ -210,4 +249,17 @@ function extractResponse(data: unknown): unknown {
 function looksLikeSigningRequired(error: AppError): boolean {
   const haystack = `${error.message} ${JSON.stringify(error.details ?? {})}`.toLowerCase();
   return SIGNING_HINTS.some((hint) => haystack.includes(hint));
+}
+
+function containsInvoiceId(data: unknown, invoiceId: string): boolean {
+  if (typeof data === "string" || typeof data === "number") {
+    return String(data) === invoiceId;
+  }
+  if (Array.isArray(data)) {
+    return data.some((item) => containsInvoiceId(item, invoiceId));
+  }
+  if (data && typeof data === "object") {
+    return Object.values(data as Record<string, unknown>).some((value) => containsInvoiceId(value, invoiceId));
+  }
+  return false;
 }

@@ -393,7 +393,86 @@ describe("streamable HTTP transport", () => {
       });
     }
   });
+
+  it("lets only the session owner DELETE /mcp and expires idle or overflow sessions", async () => {
+    const ownerToken = "owner-token-value1";
+    const otherToken = "other-token-value1";
+    const { runtime } = createTestRuntime(defaultFleetHandler, {
+      MCP_TRANSPORT: "http",
+      MCP_AUTH_TOKENS: JSON.stringify([
+        { id: "owner-laptop", token: ownerToken },
+        { id: "family-phone", token: otherToken },
+      ]),
+      MCP_SESSION_IDLE_TTL_MS: "40",
+      MCP_SESSION_MAX: "1",
+    });
+    runtime.config.port = 0;
+
+    const server = await startHttp(runtime);
+    const address = server.address();
+    if (!address || typeof address === "string") {
+      throw new Error("HTTP server failed to bind");
+    }
+
+    try {
+      const ownerSession = await openSession(address.port, ownerToken);
+      const stolenDelete = await mcpDelete(address.port, otherToken, ownerSession);
+      expect(stolenDelete.status).toBe(401);
+
+      const ownerDelete = await mcpDelete(address.port, ownerToken, ownerSession);
+      expect(ownerDelete.status).toBe(200);
+
+      const afterDelete = await mcpPost(
+        address.port,
+        ownerToken,
+        { jsonrpc: "2.0", id: 2, method: "tools/list", params: {} },
+        ownerSession,
+      );
+      expect(afterDelete.status).toBe(401);
+
+      const idleSession = await openSession(address.port, ownerToken);
+      await new Promise((resolve) => setTimeout(resolve, 80));
+      const expired = await mcpPost(
+        address.port,
+        ownerToken,
+        { jsonrpc: "2.0", id: 3, method: "tools/list", params: {} },
+        idleSession,
+      );
+      expect(expired.status).toBe(401);
+
+      const first = await openSession(address.port, ownerToken);
+      const second = await openSession(address.port, otherToken);
+      const evicted = await mcpPost(
+        address.port,
+        ownerToken,
+        { jsonrpc: "2.0", id: 4, method: "tools/list", params: {} },
+        first,
+      );
+      expect(evicted.status).toBe(401);
+      const kept = await mcpPost(
+        address.port,
+        otherToken,
+        { jsonrpc: "2.0", id: 5, method: "tools/list", params: {} },
+        second,
+      );
+      expect(kept.status).toBe(200);
+    } finally {
+      await new Promise<void>((resolve, reject) => {
+        server.close((error) => (error ? reject(error) : resolve()));
+      });
+    }
+  });
 });
+
+async function mcpDelete(port: number, token: string, sessionId: string): Promise<Response> {
+  return fetch(`http://127.0.0.1:${port}/mcp`, {
+    method: "DELETE",
+    headers: {
+      authorization: `Bearer ${token}`,
+      "mcp-session-id": sessionId,
+    },
+  });
+}
 
 function rawPost(
   port: number,

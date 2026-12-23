@@ -48,6 +48,8 @@ export interface AppConfig {
   mcpAuthTokens: McpClientProfile[];
   mcpAllowedOrigins: string[];
   mcpTrustProxy: boolean;
+  mcpSessionIdleTtlMs: number;
+  mcpSessionMax: number;
   partnerDomain: string | undefined;
 }
 

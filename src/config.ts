@@ -41,8 +41,15 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     mcpAuthTokens: loadMcpClients(env),
     mcpAllowedOrigins: parseAllowedOrigins(env.MCP_ALLOWED_ORIGINS),
     mcpTrustProxy: envFlag(env.MCP_TRUST_PROXY),
+    mcpSessionIdleTtlMs: parsePositiveInt(env.MCP_SESSION_IDLE_TTL_MS, 30 * 60 * 1000),
+    mcpSessionMax: parsePositiveInt(env.MCP_SESSION_MAX, 64),
     partnerDomain: optional(env.TESLA_PARTNER_DOMAIN),
   };
+}
+
+function parsePositiveInt(value: string | undefined, fallback: number): number {
+  const parsed = Number.parseInt(value ?? "", 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
 }
 
 function parseAllowedOrigins(value: string | undefined): string[] {

@@ -22,6 +22,8 @@ interface SessionRecord {
   clientId: string;
   transport: StreamableHTTPServerTransport;
   close: () => Promise<void>;
+  lastActiveAt: number;
+  inFlight: number;
 }
 
 const authFailures = new Map<string, FailureBucket>();
@@ -47,7 +49,13 @@ export async function startHttp(runtime: Runtime): Promise<Server> {
   const address = server.address();
   const port = address && typeof address !== "string" ? address.port : runtime.config.port;
   logInfo(`tesla-fleet MCP Streamable HTTP listening on port ${port}`);
+  const sweepMs = Math.min(runtime.config.mcpSessionIdleTtlMs, 30_000);
+  const sweeper = setInterval(() => {
+    void expireIdleSessions(sessions, runtime.config.mcpSessionIdleTtlMs);
+  }, sweepMs);
+  sweeper.unref();
   server.on("close", () => {
+    clearInterval(sweeper);
     for (const session of sessions.values()) {
       void session.close();
     }
@@ -105,7 +113,14 @@ async function handle(
     return;
   }
 
-  if (req.method === "GET" || req.method === "DELETE") {
+  await expireIdleSessions(sessions, runtime.config.mcpSessionIdleTtlMs);
+
+  if (req.method === "DELETE") {
+    await closeOwnedSession(sessions, client, req, res);
+    return;
+  }
+
+  if (req.method === "GET") {
     res.writeHead(405, { "content-type": "application/json" });
     res.end(
       JSON.stringify({
@@ -157,9 +172,17 @@ async function handle(
       res.end(JSON.stringify({ error: "unauthorized" }));
       return;
     }
-    await runWithClient(client, async () => {
-      await session.transport.handleRequest(req, res, body);
+    await withSessionRequest(session, async () => {
+      await runWithClient(client, async () => {
+        await session.transport.handleRequest(req, res, body);
+      });
     });
+    return;
+  }
+
+  if (!(await ensureSessionCapacity(sessions, runtime.config.mcpSessionMax, runtime.config.mcpSessionIdleTtlMs))) {
+    res.writeHead(503, { "content-type": "application/json" });
+    res.end(JSON.stringify({ error: "session_limit" }));
     return;
   }
 
@@ -171,6 +194,8 @@ async function handle(
       sessions.set(sessionId, {
         clientId: client.id,
         transport,
+        lastActiveAt: Date.now(),
+        inFlight: 0,
         close: async () => {
           await transport.close();
           await mcp.close();
@@ -185,9 +210,23 @@ async function handle(
 
   try {
     await mcp.connect(transport);
-    await runWithClient(client, async () => {
-      await transport.handleRequest(req, res, body);
-    });
+    const created = () => (transport.sessionId ? sessions.get(transport.sessionId) : undefined);
+    const session = created();
+    if (session) {
+      await withSessionRequest(session, async () => {
+        await runWithClient(client, async () => {
+          await transport.handleRequest(req, res, body);
+        });
+      });
+    } else {
+      await runWithClient(client, async () => {
+        await transport.handleRequest(req, res, body);
+      });
+      const initialized = created();
+      if (initialized) {
+        initialized.lastActiveAt = Date.now();
+      }
+    }
     res.on("close", () => {
       if (!transport.sessionId) {
         void transport.close();
@@ -350,4 +389,76 @@ async function readJson(req: IncomingMessage): Promise<unknown> {
 
 export function resetAuthRateLimiter(): void {
   authFailures.clear();
+}
+
+async function closeOwnedSession(
+  sessions: Map<string, SessionRecord>,
+  client: McpClientProfile,
+  req: IncomingMessage,
+  res: ServerResponse,
+): Promise<void> {
+  const sessionHeader = headerValue(req.headers["mcp-session-id"]);
+  if (!sessionHeader) {
+    res.writeHead(400, { "content-type": "application/json" });
+    res.end(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        error: { code: -32000, message: "Bad Request: Session ID required" },
+        id: null,
+      }),
+    );
+    return;
+  }
+  const session = sessions.get(sessionHeader);
+  if (!session || session.clientId !== client.id) {
+    res.writeHead(401, { "content-type": "application/json", "www-authenticate": "Bearer" });
+    res.end(JSON.stringify({ error: "unauthorized" }));
+    return;
+  }
+  sessions.delete(sessionHeader);
+  await session.close();
+  if (!res.headersSent) {
+    res.writeHead(200);
+    res.end();
+  }
+}
+
+async function withSessionRequest(session: SessionRecord, fn: () => Promise<void>): Promise<void> {
+  session.inFlight += 1;
+  session.lastActiveAt = Date.now();
+  try {
+    await fn();
+  } finally {
+    session.inFlight = Math.max(0, session.inFlight - 1);
+    session.lastActiveAt = Date.now();
+  }
+}
+
+async function expireIdleSessions(sessions: Map<string, SessionRecord>, idleTtlMs: number): Promise<void> {
+  const now = Date.now();
+  for (const [sessionId, session] of sessions) {
+    if (session.inFlight === 0 && now - session.lastActiveAt >= idleTtlMs) {
+      sessions.delete(sessionId);
+      await session.close();
+    }
+  }
+}
+
+async function ensureSessionCapacity(
+  sessions: Map<string, SessionRecord>,
+  maxSessions: number,
+  idleTtlMs: number,
+): Promise<boolean> {
+  await expireIdleSessions(sessions, idleTtlMs);
+  while (sessions.size >= maxSessions) {
+    const evictable = [...sessions.entries()]
+      .filter(([, session]) => session.inFlight === 0)
+      .sort((left, right) => left[1].lastActiveAt - right[1].lastActiveAt)[0];
+    if (!evictable) {
+      return false;
+    }
+    sessions.delete(evictable[0]);
+    await evictable[1].close();
+  }
+  return true;
 }

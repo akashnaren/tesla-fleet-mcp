@@ -54,7 +54,7 @@ export function registerTools(server: McpServer, runtime: Runtime): void {
 
   const read = async (fn: () => Promise<unknown>) => {
     try {
-      return jsonResult(await fn());
+      return jsonResult(await client.restrictToAllowedVehicles(await fn()));
     } catch (error) {
       return errorResult(error);
     }
@@ -107,9 +107,10 @@ export function registerTools(server: McpServer, runtime: Runtime): void {
     },
     async ({ vehicle, vins }) =>
       read(async () => {
-        const resolved = vins?.length
-          ? vins
-          : [(await client.resolveVehicle(vehicle)).vin];
+        const resolved = vins?.length ? vins : [(await client.resolveVehicle(vehicle)).vin];
+        for (const vin of resolved) {
+          await client.assertVinAllowed(vin);
+        }
         return client.fleetPost("/api/1/vehicles/fleet_status", { vins: resolved });
       }),
   );
@@ -193,7 +194,13 @@ export function registerTools(server: McpServer, runtime: Runtime): void {
         sortOrder: z.enum(["ASC", "DESC"]).optional(),
       },
     },
-    async (args) => read(async () => client.fleetGet("/api/1/dx/charging/history", args)),
+    async (args) =>
+      read(async () => {
+        if (args.vin) {
+          await client.assertVinAllowed(args.vin);
+        }
+        return client.fleetGet("/api/1/dx/charging/history", args);
+      }),
   );
 
   server.registerTool(
@@ -204,6 +211,7 @@ export function registerTools(server: McpServer, runtime: Runtime): void {
     },
     async ({ id }) =>
       read(async () => {
+        await client.assertInvoiceAllowed(id);
         const result = await client.fleetGetBinary(`/api/1/dx/charging/invoice/${encodeURIComponent(id)}`);
         return {
           content_type: result.contentType ?? "application/pdf",
@@ -225,7 +233,13 @@ export function registerTools(server: McpServer, runtime: Runtime): void {
         offset: z.number().int().optional(),
       },
     },
-    async (args) => read(async () => client.fleetGet("/api/1/dx/charging/sessions", args)),
+    async (args) =>
+      read(async () => {
+        if (args.vin) {
+          await client.assertVinAllowed(args.vin);
+        }
+        return client.fleetGet("/api/1/dx/charging/sessions", args);
+      }),
   );
 
   server.registerTool("energy_products", { description: "List Tesla energy products on the account." }, async () =>
@@ -370,11 +384,12 @@ export function registerTools(server: McpServer, runtime: Runtime): void {
             typeof args.vehicle === "string" ? args.vehicle : undefined,
           );
           const body = command.toBody(args as Record<string, unknown>);
+          await client.assertVinAllowed(selected.vin);
           const result =
             command.name === "wake_up"
               ? await client.wakeUp(selected.vin)
               : await client.sendCommand(selected.vin, command.apiCommand, body);
-          return jsonResult({ vehicle: selected, result });
+          return jsonResult(await client.restrictToAllowedVehicles({ vehicle: selected, result }));
         } catch (error) {
           return errorResult(error);
         }
@@ -396,8 +411,11 @@ function vehicleGet(
     async ({ vehicle }) => {
       try {
         const selected = await runtime.client.resolveVehicle(vehicle);
+        await runtime.client.assertVinAllowed(selected.vin);
         return jsonResult(
-          await runtime.client.fleetGet(`/api/1/vehicles/${encodeURIComponent(selected.vin)}/${suffix}`),
+          await runtime.client.restrictToAllowedVehicles(
+            await runtime.client.fleetGet(`/api/1/vehicles/${encodeURIComponent(selected.vin)}/${suffix}`),
+          ),
         );
       } catch (error) {
         return errorResult(error);
@@ -419,7 +437,10 @@ function vinQuery(
     async ({ vehicle }) => {
       try {
         const selected = await runtime.client.resolveVehicle(vehicle);
-        return jsonResult(await runtime.client.fleetGet(path, { vin: selected.vin }));
+        await runtime.client.assertVinAllowed(selected.vin);
+        return jsonResult(
+          await runtime.client.restrictToAllowedVehicles(await runtime.client.fleetGet(path, { vin: selected.vin })),
+        );
       } catch (error) {
         return errorResult(error);
       }
@@ -440,8 +461,8 @@ function energyGet(
     async ({ energy_site_id }) => {
       try {
         return jsonResult(
-          await runtime.client.fleetGet(
-            `/api/1/energy_sites/${encodeURIComponent(energy_site_id)}/${suffix}`,
+          await runtime.client.restrictToAllowedVehicles(
+            await runtime.client.fleetGet(`/api/1/energy_sites/${encodeURIComponent(energy_site_id)}/${suffix}`),
           ),
         );
       } catch (error) {
@@ -477,7 +498,9 @@ function energyWrite(
           energy_site_id: string;
           confirm?: boolean;
         };
-        return jsonResult(await runtime.client.energyPost(energy_site_id, action, body));
+        return jsonResult(
+          await runtime.client.restrictToAllowedVehicles(await runtime.client.energyPost(energy_site_id, action, body)),
+        );
       } catch (error) {
         return errorResult(error);
       }

@@ -26,7 +26,7 @@ interface TokenResponse {
 
 export class OAuthClient {
   private cached: TokenSet | undefined;
-  private refreshInFlight: Promise<TokenSet> | undefined;
+  private refreshLock: Promise<void> = Promise.resolve();
 
   constructor(
     private readonly config: AppConfig,
@@ -82,22 +82,24 @@ export class OAuthClient {
   }
 
   async refresh(): Promise<TokenSet> {
-    if (this.refreshInFlight) {
-      return this.refreshInFlight;
-    }
-    this.refreshInFlight = this.refreshOnce().finally(() => {
-      this.refreshInFlight = undefined;
+    return this.withRefreshLock(async () => {
+      const current = await this.currentTokens();
+      if (current && isAccessTokenFresh(current)) {
+        return current;
+      }
+      return this.refreshOnce();
     });
-    return this.refreshInFlight;
   }
 
   async refreshAfterUnauthorized(failedAccessToken: string): Promise<string> {
-    const current = await this.currentTokens();
-    if (current?.access_token && current.access_token !== failedAccessToken) {
-      return current.access_token;
-    }
-    const refreshed = await this.refresh();
-    return refreshed.access_token;
+    const tokens = await this.withRefreshLock(async () => {
+      const current = await this.currentTokens();
+      if (current?.access_token && current.access_token !== failedAccessToken) {
+        return current;
+      }
+      return this.refreshOnce();
+    });
+    return tokens.access_token;
   }
 
   async currentTokens(): Promise<TokenSet | undefined> {
@@ -105,6 +107,9 @@ export class OAuthClient {
       return this.cached;
     }
     const stored = await this.store.load();
+    if (this.cached) {
+      return this.cached;
+    }
     if (stored) {
       this.cached = stored;
       return stored;
@@ -137,6 +142,21 @@ export class OAuthClient {
     });
     const tokens = await this.requestToken(body, false);
     return tokens.access_token;
+  }
+
+  private async withRefreshLock<T>(fn: () => Promise<T>): Promise<T> {
+    let release: () => void = () => undefined;
+    const next = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const previous = this.refreshLock;
+    this.refreshLock = previous.then(() => next);
+    await previous;
+    try {
+      return await fn();
+    } finally {
+      release();
+    }
   }
 
   private async refreshOnce(): Promise<TokenSet> {

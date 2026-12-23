@@ -93,6 +93,16 @@
           "description": "Set to 1 to read CF-Connecting-IP, Fly-Client-IP, or X-Forwarded-For for rate limiting",
           "secret": false,
           "required": false
+        },
+        "MCP_SESSION_IDLE_TTL_MS": {
+          "description": "Idle Streamable HTTP session lifetime in milliseconds before the session is closed",
+          "secret": false,
+          "required": false
+        },
+        "MCP_SESSION_MAX": {
+          "description": "Maximum concurrent Streamable HTTP sessions; idle sessions are evicted first",
+          "secret": false,
+          "required": false
         }
       }
     }

@@ -24,6 +24,10 @@ export function effectiveSafety(config: AppConfig): { readOnly: boolean; allowSe
   };
 }
 
+export function hasVehicleAllowlist(): boolean {
+  return Boolean(getClientContext()?.allowedVehicles?.length);
+}
+
 export function vehicleAllowed(vin: string, displayName: string): boolean {
   const allowed = getClientContext()?.allowedVehicles;
   if (!allowed?.length) {
