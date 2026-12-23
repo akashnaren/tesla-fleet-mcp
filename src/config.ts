@@ -1,4 +1,5 @@
 import { loadMcpClients } from "./auth/mcp-clients.js";
+import { DEFAULT_HTTP_TIMEOUT_MS } from "./http-timeout.js";
 import { AUTH_BASE, fleetApiBaseFor, parseRegion } from "./regions.js";
 import type { AppConfig } from "./types.js";
 
@@ -43,6 +44,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     mcpTrustProxy: envFlag(env.MCP_TRUST_PROXY),
     mcpSessionIdleTtlMs: parsePositiveInt(env.MCP_SESSION_IDLE_TTL_MS, 30 * 60 * 1000),
     mcpSessionMax: parsePositiveInt(env.MCP_SESSION_MAX, 64),
+    httpTimeoutMs: parsePositiveInt(env.TESLA_HTTP_TIMEOUT_MS, DEFAULT_HTTP_TIMEOUT_MS),
     partnerDomain: optional(env.TESLA_PARTNER_DOMAIN),
   };
 }

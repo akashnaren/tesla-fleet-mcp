@@ -100,7 +100,12 @@
           "required": false
         },
         "MCP_SESSION_MAX": {
-          "description": "Maximum concurrent Streamable HTTP sessions; idle sessions are evicted first",
+          "description": "Maximum concurrent Streamable HTTP sessions; a client at the cap can only replace its own idle sessions",
+          "secret": false,
+          "required": false
+        },
+        "TESLA_HTTP_TIMEOUT_MS": {
+          "description": "Timeout in milliseconds for outgoing Tesla Fleet API and OAuth requests",
           "secret": false,
           "required": false
         }

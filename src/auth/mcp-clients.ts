@@ -3,6 +3,21 @@ import { readFileSync } from "node:fs";
 import { AppError, type McpClientProfile } from "../types.js";
 
 const MIN_TOKEN_LENGTH = 16;
+const PROFILE_KEYS = new Set([
+  "id",
+  "label",
+  "token",
+  "default_vehicle",
+  "defaultVehicle",
+  "read_only",
+  "readOnly",
+  "allow_sensitive_commands",
+  "allowSensitiveCommands",
+  "allowed_vehicles",
+  "allowedVehicles",
+  "allow_energy",
+  "allowEnergy",
+]);
 
 interface RawClientProfile {
   id?: unknown;
@@ -16,6 +31,8 @@ interface RawClientProfile {
   allowSensitiveCommands?: unknown;
   allowed_vehicles?: unknown;
   allowedVehicles?: unknown;
+  allow_energy?: unknown;
+  allowEnergy?: unknown;
 }
 
 export function loadMcpClients(env: NodeJS.ProcessEnv = process.env): McpClientProfile[] {
@@ -29,6 +46,7 @@ export function loadMcpClients(env: NodeJS.ProcessEnv = process.env): McpClientP
       readOnly: undefined,
       allowSensitiveCommands: undefined,
       allowedVehicles: undefined,
+      allowEnergy: undefined,
     });
   }
 
@@ -110,6 +128,11 @@ function normalizeProfile(entry: unknown, index: number): McpClientProfile {
     throw new AppError("invalid_mcp_auth_tokens", "Each MCP_AUTH_TOKENS entry must be an object.");
   }
   const raw = entry as RawClientProfile;
+  for (const key of Object.keys(entry as Record<string, unknown>)) {
+    if (!PROFILE_KEYS.has(key)) {
+      throw new AppError("invalid_mcp_auth_tokens", `Unknown MCP client profile key '${key}'.`);
+    }
+  }
   const token = typeof raw.token === "string" ? raw.token.trim() : "";
   if (!token) {
     throw new AppError("invalid_mcp_auth_tokens", "Each MCP_AUTH_TOKENS entry needs a token.");
@@ -122,8 +145,37 @@ function normalizeProfile(entry: unknown, index: number): McpClientProfile {
     defaultVehicle: stringOrUndefined(raw.default_vehicle ?? raw.defaultVehicle),
     readOnly: boolOrUndefined(raw.read_only ?? raw.readOnly),
     allowSensitiveCommands: boolOrUndefined(raw.allow_sensitive_commands ?? raw.allowSensitiveCommands),
-    allowedVehicles: stringArrayOrUndefined(raw.allowed_vehicles ?? raw.allowedVehicles),
+    allowedVehicles: parseAllowedVehicles(raw),
+    allowEnergy: boolOrUndefined(raw.allow_energy ?? raw.allowEnergy),
   };
+}
+
+function parseAllowedVehicles(raw: RawClientProfile): string[] | undefined {
+  const present = Object.prototype.hasOwnProperty.call(raw, "allowed_vehicles")
+    ? raw.allowed_vehicles
+    : Object.prototype.hasOwnProperty.call(raw, "allowedVehicles")
+      ? raw.allowedVehicles
+      : undefined;
+  if (present === undefined) {
+    return undefined;
+  }
+  if (!Array.isArray(present) || present.length === 0) {
+    throw new AppError(
+      "invalid_mcp_auth_tokens",
+      "allowed_vehicles must be a non-empty array of non-empty strings.",
+    );
+  }
+  const items: string[] = [];
+  for (const item of present) {
+    if (typeof item !== "string" || !item.trim()) {
+      throw new AppError(
+        "invalid_mcp_auth_tokens",
+        "allowed_vehicles must be a non-empty array of non-empty strings.",
+      );
+    }
+    items.push(item.trim());
+  }
+  return items;
 }
 
 function readTokensFile(path: string | undefined): string | undefined {
@@ -162,10 +214,3 @@ function boolOrUndefined(value: unknown): boolean | undefined {
   return undefined;
 }
 
-function stringArrayOrUndefined(value: unknown): string[] | undefined {
-  if (!Array.isArray(value)) {
-    return undefined;
-  }
-  const items = value.filter((item): item is string => typeof item === "string" && item.trim().length > 0).map((item) => item.trim());
-  return items.length > 0 ? items : undefined;
-}

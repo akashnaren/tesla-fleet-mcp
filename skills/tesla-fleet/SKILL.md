@@ -16,7 +16,7 @@ Use this skill when the user asks about a Tesla vehicle, charging, Powerwall/ene
 
 ## Vehicle selection
 
-Pass `vehicle` as a VIN, exact display name, or case-insensitive substring such as `2023 Model Y`. If omitted, the current HTTP client's `default_vehicle` is used, then `TESLA_DEFAULT_VEHICLE`. If the selector matches more than one vehicle, stop and ask for a VIN. A per-client `allowed_vehicles` list further restricts every vehicle-scoped tool, including `fleet_status`, charging history, and charging sessions.
+Pass `vehicle` as a VIN, exact display name, or case-insensitive substring such as `2023 Model Y`. If omitted, the current HTTP client's `default_vehicle` is used, then `TESLA_DEFAULT_VEHICLE`. If the selector matches more than one vehicle, stop and ask for a VIN. A per-client `allowed_vehicles` list further restricts every vehicle-scoped tool, including `fleet_status`, charging history, and charging sessions. Energy-site tools stay denied for that client unless the token sets `allow_energy: true`.
 
 ## Safety gates
 

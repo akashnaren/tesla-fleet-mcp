@@ -1,9 +1,9 @@
 import type { OAuthClient } from "../auth/oauth.js";
 import { tokenExpiryIso } from "../auth/token-store.js";
-import { effectiveDefaultVehicle, hasVehicleAllowlist, vehicleAllowed } from "../client-context.js";
+import { assertEnergyAccess, effectiveDefaultVehicle, hasVehicleAllowlist, vehicleAllowed } from "../client-context.js";
 import { configHealth } from "../config.js";
 import { AppError, type AppConfig, type VehicleSummary } from "../types.js";
-import { filterAllowlistedData } from "../vehicle-allowlist.js";
+import { allowlistFromVehicles, filterAllowlistedData, type AllowlistFilterMode } from "../vehicle-allowlist.js";
 import { selectVehicle, toVehicleSummary } from "../vehicle-selector.js";
 import type { TeslaHttp, TeslaResponse } from "./http.js";
 
@@ -23,13 +23,7 @@ export class TeslaClient {
   ) {}
 
   async listVehicles(): Promise<VehicleSummary[]> {
-    const data = await this.fleetGet("/api/1/vehicles");
-    const response = extractResponse(data);
-    const list = Array.isArray(response) ? response : [];
-    return list
-      .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === "object")
-      .map((item) => toVehicleSummary(item))
-      .filter((vehicle) => vehicleAllowed(vehicle.vin, vehicle.display_name));
+    return (await this.fetchVehicleSummaries()).filter((vehicle) => vehicleAllowed(vehicle.vin, vehicle.display_name));
   }
 
   async resolveVehicle(selector?: string): Promise<VehicleSummary> {
@@ -50,24 +44,44 @@ export class TeslaClient {
     }
   }
 
-  async restrictToAllowedVehicles(data: unknown): Promise<unknown> {
+  async restrictToAllowedVehicles(data: unknown, mode: AllowlistFilterMode = "default"): Promise<unknown> {
     if (!hasVehicleAllowlist()) {
       return data;
     }
-    return filterAllowlistedData(data, await this.allowedVinSet());
+    const accountVehicles = await this.fetchVehicleSummaries();
+    const allowedVehicles = accountVehicles.filter((vehicle) => vehicleAllowed(vehicle.vin, vehicle.display_name));
+    return filterAllowlistedData(data, allowlistFromVehicles(allowedVehicles, accountVehicles), mode);
+  }
+
+  private async fetchVehicleSummaries(): Promise<VehicleSummary[]> {
+    const data = await this.fleetGet("/api/1/vehicles");
+    const response = extractResponse(data);
+    const list = Array.isArray(response) ? response : [];
+    return list
+      .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === "object")
+      .map((item) => toVehicleSummary(item));
   }
 
   async assertInvoiceAllowed(invoiceId: string): Promise<void> {
     if (!hasVehicleAllowlist()) {
       return;
     }
-    const history = await this.restrictToAllowedVehicles(await this.fleetGet("/api/1/dx/charging/history"));
-    if (!containsInvoiceId(history, invoiceId)) {
-      throw new AppError(
-        "vehicle_not_allowed",
-        "That charging invoice is not associated with a vehicle allowed for this MCP client.",
-      );
+    const pageSize = 50;
+    const maxPages = 20;
+    for (let pageNo = 1; pageNo <= maxPages; pageNo += 1) {
+      const page = await this.fleetGet("/api/1/dx/charging/history", { pageNo, pageSize });
+      const history = await this.restrictToAllowedVehicles(page, "charging");
+      if (containsInvoiceId(history, invoiceId)) {
+        return;
+      }
+      if (chargingHistoryPageDone(page, pageSize)) {
+        break;
+      }
     }
+    throw new AppError(
+      "vehicle_not_allowed",
+      "That charging invoice is not associated with a vehicle allowed for this MCP client.",
+    );
   }
 
   private async allowedVinSet(): Promise<Set<string>> {
@@ -76,6 +90,7 @@ export class TeslaClient {
   }
 
   async fleetGet(path: string, query?: Record<string, string | number | boolean | undefined>): Promise<unknown> {
+    assertEnergyPathAllowed(path);
     const result = await this.userRequest({
       method: "GET",
       path,
@@ -89,6 +104,7 @@ export class TeslaClient {
     path: string,
     query?: Record<string, string | number | boolean | undefined>,
   ): Promise<TeslaResponse> {
+    assertEnergyPathAllowed(path);
     return this.userRequest({
       method: "GET",
       path,
@@ -99,6 +115,7 @@ export class TeslaClient {
   }
 
   async fleetPost(path: string, body?: unknown): Promise<unknown> {
+    assertEnergyPathAllowed(path);
     const result = await this.userRequest({
       method: "POST",
       path,
@@ -239,6 +256,12 @@ export class TeslaClient {
   }
 }
 
+function assertEnergyPathAllowed(path: string): void {
+  if (path === "/api/1/products" || path.startsWith("/api/1/energy_sites/")) {
+    assertEnergyAccess();
+  }
+}
+
 function extractResponse(data: unknown): unknown {
   if (data && typeof data === "object" && "response" in data) {
     return (data as { response: unknown }).response;
@@ -249,6 +272,45 @@ function extractResponse(data: unknown): unknown {
 function looksLikeSigningRequired(error: AppError): boolean {
   const haystack = `${error.message} ${JSON.stringify(error.details ?? {})}`.toLowerCase();
   return SIGNING_HINTS.some((hint) => haystack.includes(hint));
+}
+
+function chargingHistoryPageDone(page: unknown, pageSize: number): boolean {
+  const rows = chargingHistoryRows(page);
+  if (rows.length === 0 || rows.length < pageSize) {
+    return true;
+  }
+  const total = chargingHistoryTotal(page);
+  return total !== undefined && rows.length >= total;
+}
+
+function chargingHistoryRows(page: unknown): unknown[] {
+  if (!page || typeof page !== "object") {
+    return [];
+  }
+  const record = page as Record<string, unknown>;
+  if (Array.isArray(record.response)) {
+    return record.response;
+  }
+  if (record.response && typeof record.response === "object" && !Array.isArray(record.response)) {
+    const nested = record.response as Record<string, unknown>;
+    if (Array.isArray(nested.data)) {
+      return nested.data;
+    }
+  }
+  return Array.isArray(record.data) ? record.data : [];
+}
+
+function chargingHistoryTotal(page: unknown): number | undefined {
+  if (!page || typeof page !== "object") {
+    return undefined;
+  }
+  const record = page as Record<string, unknown>;
+  for (const key of ["totalResults", "total_results", "total", "count"]) {
+    if (typeof record[key] === "number") {
+      return record[key];
+    }
+  }
+  return undefined;
 }
 
 function containsInvoiceId(data: unknown, invoiceId: string): boolean {

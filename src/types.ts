@@ -26,6 +26,7 @@ export interface McpClientProfile {
   readOnly: boolean | undefined;
   allowSensitiveCommands: boolean | undefined;
   allowedVehicles: string[] | undefined;
+  allowEnergy: boolean | undefined;
 }
 
 export interface AppConfig {
@@ -50,6 +51,7 @@ export interface AppConfig {
   mcpTrustProxy: boolean;
   mcpSessionIdleTtlMs: number;
   mcpSessionMax: number;
+  httpTimeoutMs: number;
   partnerDomain: string | undefined;
 }
 

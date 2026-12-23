@@ -18,6 +18,7 @@ Portable Tesla Fleet API Agent Plugin: MCP server, skill, OAuth helper, and sign
 3. Register the partner account in each region you use.
 4. Pair the virtual key: `https://www.tesla.com/_ak/<domain>`.
 5. Run [tesla-http-proxy](https://github.com/teslamotors/vehicle-command) for Vehicle Command Protocol signing.
+6. Node 20 or newer for the local stdio plugin. Docker images and CI use Node 22 LTS.
 
 Copy `.env.example` to `.env` and fill in secrets. Never commit tokens, client secrets, or private keys.
 
@@ -98,6 +99,9 @@ If the proxy uses a private CA, set `TESLA_PROXY_CA` to the cert file. `mcp.json
 | `TESLA_READ_ONLY=1` | Hard-blocks every write. This is a global ceiling no client token can bypass. |
 | per-token `read_only: true` | Further restricts that client even when the server is writable. |
 | per-token `allow_sensitive_commands` | When set, governs that client's sensitive commands. `false` tightens access; `true` allows sensitive commands for that client even if the global flag is off. |
+| per-token `allow_energy` | Required for a client with `allowed_vehicles` to use energy-site tools. Without it, `energy_products` and every `energy_*` tool is denied. Clients without `allowed_vehicles` keep energy access. |
+| `MCP_SESSION_IDLE_TTL_MS` / `MCP_SESSION_MAX` | Streamable HTTP session idle lifetime and cap. At the cap the server evicts only that client's idle sessions, or returns 503. It never evicts another client's live session. |
+| `TESLA_HTTP_TIMEOUT_MS` | Timeout for outgoing Tesla and OAuth requests. Defaults to 15000. A timed-out refresh releases the refresh lock and leaves the token file unchanged. |
 
 ## Token file persistence
 
@@ -135,7 +139,7 @@ MCP_ALLOWED_ORIGINS=mcp.example.com
 MCP_TRUST_PROXY=1
 ```
 
-`MCP_AUTH_TOKEN` still works as a single-client fallback. Prefer `MCP_AUTH_TOKENS` or `MCP_AUTH_TOKENS_FILE` when more than one person connects. `allowed_vehicles` limits that token to the listed VINs or display names. To load profiles from a file, put JSON at `config/mcp-auth-tokens.json` and set `MCP_AUTH_TOKENS_FILE=/config/mcp-auth-tokens.json`. Compose already mounts `./config` read-only; the entrypoint copies the file into `/data` if the `node` user cannot read the mount.
+`MCP_AUTH_TOKEN` still works as a single-client fallback. Prefer `MCP_AUTH_TOKENS` or `MCP_AUTH_TOKENS_FILE` when more than one person connects. `allowed_vehicles` must be a non-empty array of VINs or display names; a missing, empty, or misspelled profile key refuses startup. A restricted token cannot use energy-site tools unless that profile also sets `allow_energy: true`. Compose passes `MCP_SESSION_IDLE_TTL_MS` and `MCP_SESSION_MAX` through to the container. SIGTERM and SIGINT close the HTTP server, wait for an in-flight token refresh, and flush the token file. To load profiles from a file, put JSON at `config/mcp-auth-tokens.json` and set `MCP_AUTH_TOKENS_FILE=/config/mcp-auth-tokens.json`. Compose already mounts `./config` read-only; the entrypoint copies the file into `/data` if the `node` user cannot read the mount.
 
 4. Start the stack:
 

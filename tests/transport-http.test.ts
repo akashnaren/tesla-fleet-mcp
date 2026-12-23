@@ -441,19 +441,18 @@ describe("streamable HTTP transport", () => {
       expect(expired.status).toBe(401);
 
       const first = await openSession(address.port, ownerToken);
-      const second = await openSession(address.port, otherToken);
-      const evicted = await mcpPost(
-        address.port,
-        ownerToken,
-        { jsonrpc: "2.0", id: 4, method: "tools/list", params: {} },
-        first,
-      );
-      expect(evicted.status).toBe(401);
+      const overflow = await mcpPost(address.port, otherToken, {
+        jsonrpc: "2.0",
+        id: 4,
+        method: "initialize",
+        params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "test", version: "0" } },
+      });
+      expect(overflow.status).toBe(503);
       const kept = await mcpPost(
         address.port,
-        otherToken,
+        ownerToken,
         { jsonrpc: "2.0", id: 5, method: "tools/list", params: {} },
-        second,
+        first,
       );
       expect(kept.status).toBe(200);
     } finally {

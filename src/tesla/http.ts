@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import http from "node:http";
 import https from "node:https";
+import { DEFAULT_HTTP_TIMEOUT_MS, fetchWithTimeout } from "../http-timeout.js";
 import { AppError } from "../types.js";
 import { redactSecrets } from "../redact.js";
 
@@ -29,6 +30,7 @@ export class TeslaHttp {
   constructor(
     private readonly fetchImpl: typeof fetch = fetch,
     private readonly proxyOptions?: { caFile?: string; insecure?: boolean },
+    private readonly timeoutMs = DEFAULT_HTTP_TIMEOUT_MS,
   ) {}
 
   async request(input: TeslaRequest, viaProxy = false): Promise<TeslaResponse> {
@@ -53,7 +55,14 @@ export class TeslaHttp {
 
     const response = viaProxy
       ? await this.proxyFetch(url, init)
-      : await this.fetchImpl(url, init);
+      : await fetchWithTimeout(
+          this.fetchImpl,
+          url,
+          init,
+          this.timeoutMs,
+          "tesla_timeout",
+          `Tesla API request timed out for ${input.method} ${input.path}`,
+        );
 
     const contentType = response.headers.get("content-type") ?? "";
     const headerMap: Record<string, string> = {};
@@ -103,14 +112,28 @@ export class TeslaHttp {
       const url = new URL("/healthz", `${baseUrl}/`);
       const response = viaProxy
         ? await this.proxyFetch(url, { method: "GET" })
-        : await this.fetchImpl(url, { method: "GET" });
+        : await fetchWithTimeout(
+            this.fetchImpl,
+            url,
+            { method: "GET" },
+            this.timeoutMs,
+            "tesla_timeout",
+            "Tesla API health check timed out.",
+          );
       return { ok: response.ok || response.status < 500, status: response.status };
     } catch (error) {
       try {
         const url = new URL("/", `${baseUrl}/`);
         const response = viaProxy
           ? await this.proxyFetch(url, { method: "GET" })
-          : await this.fetchImpl(url, { method: "GET" });
+          : await fetchWithTimeout(
+              this.fetchImpl,
+              url,
+              { method: "GET" },
+              this.timeoutMs,
+              "tesla_timeout",
+              "Tesla API health check timed out.",
+            );
         return { ok: true, status: response.status };
       } catch (inner) {
         return { ok: false, error: inner instanceof Error ? inner.message : String(error) };
@@ -121,9 +144,16 @@ export class TeslaHttp {
   private async proxyFetch(url: URL, init: RequestInit): Promise<Response> {
     await this.ensureProxyAgent();
     if (!this.proxyAgent && url.protocol === "https:") {
-      return this.fetchImpl(url, init);
+      return fetchWithTimeout(
+        this.fetchImpl,
+        url,
+        init,
+        this.timeoutMs,
+        "tesla_timeout",
+        "Tesla proxy request timed out.",
+      );
     }
-    return nodeRequest(url, init, this.proxyAgent);
+    return nodeRequest(url, init, this.proxyAgent, this.timeoutMs);
   }
 
   private async ensureProxyAgent(): Promise<void> {
@@ -150,7 +180,12 @@ export class TeslaHttp {
   }
 }
 
-function nodeRequest(url: URL, init: RequestInit, agent: https.Agent | undefined): Promise<Response> {
+function nodeRequest(
+  url: URL,
+  init: RequestInit,
+  agent: https.Agent | undefined,
+  timeoutMs: number,
+): Promise<Response> {
   const transport = url.protocol === "http:" ? http : https;
   const headers = headersToRecord(init.headers);
   const body = typeof init.body === "string" ? init.body : undefined;
@@ -187,6 +222,10 @@ function nodeRequest(url: URL, init: RequestInit, agent: https.Agent | undefined
       },
     );
     req.on("error", reject);
+    req.setTimeout(timeoutMs, () => {
+      req.destroy();
+      reject(new AppError("tesla_timeout", "Tesla proxy request timed out."));
+    });
     if (body) {
       req.write(body);
     }

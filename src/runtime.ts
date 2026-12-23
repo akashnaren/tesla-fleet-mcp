@@ -9,6 +9,7 @@ export interface Runtime {
   config: AppConfig;
   oauth: OAuthClient;
   client: TeslaClient;
+  store: TokenStore;
 }
 
 export function createRuntime(
@@ -29,10 +30,14 @@ export function createRuntime(
           : undefined,
       );
   const oauth = new OAuthClient(config, store, fetchImpl);
-  const http = new TeslaHttp(fetchImpl, {
-    ...(config.proxyCaFile ? { caFile: config.proxyCaFile } : {}),
-    insecure: config.proxyInsecure,
-  });
+  const http = new TeslaHttp(
+    fetchImpl,
+    {
+      ...(config.proxyCaFile ? { caFile: config.proxyCaFile } : {}),
+      insecure: config.proxyInsecure,
+    },
+    config.httpTimeoutMs,
+  );
   const client = new TeslaClient(config, oauth, http);
-  return { config, oauth, client };
+  return { config, oauth, client, store };
 }

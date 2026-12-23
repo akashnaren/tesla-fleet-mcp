@@ -28,6 +28,23 @@ describe("per-client MCP tokens", () => {
     expect(tokensEqual("family-token-value", "owner-token-value1")).toBe(false);
   });
 
+  it("parses the per-token allow_energy opt-in", () => {
+    const clients = loadMcpClients(
+      testEnv({
+        MCP_AUTH_TOKENS: JSON.stringify([
+          {
+            id: "owner-energy",
+            token: "energy-token-value",
+            allowed_vehicles: ["5YJ3E1EA0MF000001"],
+            allow_energy: true,
+          },
+        ]),
+      }),
+    );
+    expect(clients[0]?.allowEnergy).toBe(true);
+    expect(clients[0]?.allowedVehicles).toEqual(["5YJ3E1EA0MF000001"]);
+  });
+
   it("lets a per-token sensitive flag govern that client without bypassing global read-only", () => {
     const config = loadConfig(testEnv({ TESLA_ALLOW_SENSITIVE_COMMANDS: "0" }));
     const client = {
@@ -37,6 +54,7 @@ describe("per-client MCP tokens", () => {
       readOnly: undefined,
       allowSensitiveCommands: true,
       allowedVehicles: undefined,
+      allowEnergy: undefined,
     };
     expect(runWithClient(client, () => effectiveSafety(config))).toEqual({
       readOnly: false,
@@ -45,5 +63,36 @@ describe("per-client MCP tokens", () => {
 
     const locked = loadConfig(testEnv({ TESLA_READ_ONLY: "1", TESLA_ALLOW_SENSITIVE_COMMANDS: "1" }));
     expect(runWithClient(client, () => effectiveSafety(locked)).readOnly).toBe(true);
+  });
+
+  it("refuses to start when allowed_vehicles is present but invalid", () => {
+    expect(() =>
+      loadMcpClients(
+        testEnv({
+          MCP_AUTH_TOKENS: JSON.stringify([
+            { id: "family-phone", token: "family-token-value", allowed_vehicles: "5YJ3E1EA0MF000001" },
+          ]),
+        }),
+      ),
+    ).toThrow(/allowed_vehicles/);
+    expect(() =>
+      loadMcpClients(
+        testEnv({
+          MCP_AUTH_TOKENS: JSON.stringify([{ id: "family-phone", token: "family-token-value", allowed_vehicles: [""] }]),
+        }),
+      ),
+    ).toThrow(/allowed_vehicles/);
+  });
+
+  it("refuses unknown per-client profile keys", () => {
+    expect(() =>
+      loadMcpClients(
+        testEnv({
+          MCP_AUTH_TOKENS: JSON.stringify([
+            { id: "family-phone", token: "family-token-value", allowed_vehicle: ["5YJ3E1EA0MF000001"] },
+          ]),
+        }),
+      ),
+    ).toThrow(/allowed_vehicle/);
   });
 });

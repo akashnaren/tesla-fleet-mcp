@@ -6,6 +6,7 @@ import type { TokenSet } from "../types.js";
 export interface TokenStore {
   load(): Promise<TokenSet | undefined>;
   save(tokens: TokenSet): Promise<void>;
+  flush?(): Promise<void>;
 }
 
 interface TokensFileShape {
@@ -57,6 +58,10 @@ export class FileTokenStore implements TokenStore {
     const run = this.writeChain.then(() => this.writeAtomic(tokens));
     this.writeChain = run.catch(() => undefined);
     await run;
+  }
+
+  async flush(): Promise<void> {
+    await this.writeChain;
   }
 
   private async writeAtomic(tokens: TokenSet): Promise<void> {

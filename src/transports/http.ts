@@ -180,7 +180,14 @@ async function handle(
     return;
   }
 
-  if (!(await ensureSessionCapacity(sessions, runtime.config.mcpSessionMax, runtime.config.mcpSessionIdleTtlMs))) {
+  if (
+    !(await ensureSessionCapacity(
+      sessions,
+      runtime.config.mcpSessionMax,
+      runtime.config.mcpSessionIdleTtlMs,
+      client.id,
+    ))
+  ) {
     res.writeHead(503, { "content-type": "application/json" });
     res.end(JSON.stringify({ error: "session_limit" }));
     return;
@@ -255,6 +262,7 @@ function configuredClients(runtime: Runtime): McpClientProfile[] {
         readOnly: undefined,
         allowSensitiveCommands: undefined,
         allowedVehicles: undefined,
+        allowEnergy: undefined,
       },
     ];
   }
@@ -448,10 +456,12 @@ async function ensureSessionCapacity(
   sessions: Map<string, SessionRecord>,
   maxSessions: number,
   idleTtlMs: number,
+  clientId: string,
 ): Promise<boolean> {
   await expireIdleSessions(sessions, idleTtlMs);
-  while (sessions.size >= maxSessions) {
-    const evictable = [...sessions.entries()]
+  const ownSessions = () => [...sessions.entries()].filter(([, session]) => session.clientId === clientId);
+  while (ownSessions().length >= maxSessions || sessions.size >= maxSessions) {
+    const evictable = ownSessions()
       .filter(([, session]) => session.inFlight === 0)
       .sort((left, right) => left[1].lastActiveAt - right[1].lastActiveAt)[0];
     if (!evictable) {

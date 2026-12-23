@@ -1,6 +1,6 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import * as z from "zod/v4";
-import { effectiveSafety } from "../client-context.js";
+import { assertEnergyAccess, effectiveSafety } from "../client-context.js";
 import type { Runtime } from "../runtime.js";
 import { assertSafeToExecute, safetyLevelFor } from "../safety.js";
 import { COMMANDS, commandInputSchema } from "./commands.js";
@@ -52,9 +52,17 @@ export const REQUIRED_READ_TOOLS = [
 export function registerTools(server: McpServer, runtime: Runtime): void {
   const { client, config } = runtime;
 
-  const read = async (fn: () => Promise<unknown>) => {
+  const read = async (fn: () => Promise<unknown>, mode: "default" | "charging" | "account" | "products" = "default") => {
     try {
-      return jsonResult(await client.restrictToAllowedVehicles(await fn()));
+      return jsonResult(await client.restrictToAllowedVehicles(await fn(), mode));
+    } catch (error) {
+      return errorResult(error);
+    }
+  };
+
+  const readPassthrough = async (fn: () => Promise<unknown>) => {
+    try {
+      return jsonResult(await fn());
     } catch (error) {
       return errorResult(error);
     }
@@ -168,16 +176,16 @@ export function registerTools(server: McpServer, runtime: Runtime): void {
   vinQuery(server, runtime, "options", "Get vehicle option details.", "/api/1/dx/vehicles/options");
 
   server.registerTool("user_me", { description: "Get the authenticated Tesla user profile." }, async () =>
-    read(async () => client.fleetGet("/api/1/users/me")),
+    read(async () => client.fleetGet("/api/1/users/me"), "account"),
   );
   server.registerTool("user_region", { description: "Get the user's region and Fleet API base URL." }, async () =>
-    read(async () => client.fleetGet("/api/1/users/region")),
+    read(async () => client.fleetGet("/api/1/users/region"), "account"),
   );
   server.registerTool("user_feature_config", { description: "Get user feature flags." }, async () =>
-    read(async () => client.fleetGet("/api/1/users/feature_config")),
+    read(async () => client.fleetGet("/api/1/users/feature_config"), "account"),
   );
   server.registerTool("user_orders", { description: "Get active user orders." }, async () =>
-    read(async () => client.fleetGet("/api/1/users/orders")),
+    read(async () => client.fleetGet("/api/1/users/orders"), "account"),
   );
 
   server.registerTool(
@@ -200,7 +208,7 @@ export function registerTools(server: McpServer, runtime: Runtime): void {
           await client.assertVinAllowed(args.vin);
         }
         return client.fleetGet("/api/1/dx/charging/history", args);
-      }),
+      }, "charging"),
   );
 
   server.registerTool(
@@ -239,11 +247,14 @@ export function registerTools(server: McpServer, runtime: Runtime): void {
           await client.assertVinAllowed(args.vin);
         }
         return client.fleetGet("/api/1/dx/charging/sessions", args);
-      }),
+      }, "charging"),
   );
 
   server.registerTool("energy_products", { description: "List Tesla energy products on the account." }, async () =>
-    read(async () => client.fleetGet("/api/1/products")),
+    read(async () => {
+      assertEnergyAccess();
+      return client.fleetGet("/api/1/products");
+    }, "products"),
   );
 
   energyGet(server, runtime, "energy_live_status", "Get live energy site status.", "live_status");
@@ -263,15 +274,16 @@ export function registerTools(server: McpServer, runtime: Runtime): void {
       },
     },
     async ({ energy_site_id, ...query }) =>
-      read(async () =>
-        client.fleetGet(`/api/1/energy_sites/${encodeURIComponent(energy_site_id)}/calendar_history`, {
+      read(async () => {
+        assertEnergyAccess();
+        return client.fleetGet(`/api/1/energy_sites/${encodeURIComponent(energy_site_id)}/calendar_history`, {
           kind: query.kind ?? "energy",
           start_date: query.start_date,
           end_date: query.end_date,
           period: query.period,
           time_zone: query.time_zone,
-        }),
-      ),
+        });
+      }),
   );
 
   energyWrite(server, runtime, "energy_backup_reserve", "Set backup reserve percent.", "backup", {
@@ -323,12 +335,13 @@ export function registerTools(server: McpServer, runtime: Runtime): void {
       },
     },
     async ({ energy_site_id, ...query }) =>
-      read(async () =>
-        client.fleetGet(`/api/1/energy_sites/${encodeURIComponent(energy_site_id)}/telemetry_history`, {
+      read(async () => {
+        assertEnergyAccess();
+        return client.fleetGet(`/api/1/energy_sites/${encodeURIComponent(energy_site_id)}/telemetry_history`, {
           kind: "charge",
           ...query,
-        }),
-      ),
+        });
+      }),
   );
 
   server.registerTool(
@@ -340,7 +353,7 @@ export function registerTools(server: McpServer, runtime: Runtime): void {
       },
     },
     async ({ domain }) =>
-      read(async () => {
+      readPassthrough(async () => {
         const resolved = domain ?? config.partnerDomain;
         if (!resolved) {
           throw new Error("domain is required. Pass domain or set TESLA_PARTNER_DOMAIN.");
@@ -352,7 +365,7 @@ export function registerTools(server: McpServer, runtime: Runtime): void {
   server.registerTool(
     "partner_telemetry_errors",
     { description: "Get partner-level fleet telemetry errors. Requires a partner token." },
-    async () => read(async () => client.partnerGet("/api/1/partner_accounts/fleet_telemetry_errors")),
+    async () => read(async () => client.partnerGet("/api/1/partner_accounts/fleet_telemetry_errors"), "account"),
   );
 
   server.registerTool(
@@ -361,7 +374,7 @@ export function registerTools(server: McpServer, runtime: Runtime): void {
       description:
         "Report config health, region, proxy reachability, and token expiry. Never returns secrets or tokens.",
     },
-    async () => read(async () => client.status()),
+    async () => readPassthrough(async () => client.status()),
   );
 
   for (const command of COMMANDS) {
@@ -460,6 +473,7 @@ function energyGet(
     { description, inputSchema: { energy_site_id: z.string() } },
     async ({ energy_site_id }) => {
       try {
+        assertEnergyAccess();
         return jsonResult(
           await runtime.client.restrictToAllowedVehicles(
             await runtime.client.fleetGet(`/api/1/energy_sites/${encodeURIComponent(energy_site_id)}/${suffix}`),
@@ -493,6 +507,7 @@ function energyWrite(
     async (args) => {
       try {
         const confirm = typeof args.confirm === "boolean" ? args.confirm : undefined;
+        assertEnergyAccess();
         assertSafeToExecute(effectiveSafety(runtime.config), name, "command", confirm);
         const { energy_site_id, confirm: _confirm, ...body } = args as Record<string, unknown> & {
           energy_site_id: string;

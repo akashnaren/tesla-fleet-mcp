@@ -1,3 +1,4 @@
+import { fetchWithTimeout } from "../http-timeout.js";
 import { AUTHORIZE_URL } from "../regions.js";
 import { redactText } from "../redact.js";
 import { AppError, type AppConfig, type TokenSet } from "../types.js";
@@ -102,6 +103,10 @@ export class OAuthClient {
     return tokens.access_token;
   }
 
+  async waitForIdle(): Promise<void> {
+    await this.refreshLock;
+  }
+
   async currentTokens(): Promise<TokenSet | undefined> {
     if (this.cached) {
       return this.cached;
@@ -190,11 +195,18 @@ export class OAuthClient {
   }
 
   private async requestToken(body: URLSearchParams, requireRefresh = true): Promise<TokenSet> {
-    const response = await this.fetchImpl(`${this.config.authBase}/oauth2/v3/token`, {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body,
-    });
+    const response = await fetchWithTimeout(
+      this.fetchImpl,
+      `${this.config.authBase}/oauth2/v3/token`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body,
+      },
+      this.config.httpTimeoutMs,
+      "oauth_timeout",
+      "Tesla OAuth request timed out.",
+    );
     const payload = (await response.json().catch(() => ({}))) as TokenResponse;
     if (!response.ok || !payload.access_token) {
       throw new AppError(

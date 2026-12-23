@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import type { AppConfig, McpClientProfile } from "./types.js";
+import { AppError, type AppConfig, type McpClientProfile } from "./types.js";
 
 const storage = new AsyncLocalStorage<McpClientProfile>();
 
@@ -26,6 +26,19 @@ export function effectiveSafety(config: AppConfig): { readOnly: boolean; allowSe
 
 export function hasVehicleAllowlist(): boolean {
   return Boolean(getClientContext()?.allowedVehicles?.length);
+}
+
+export function assertEnergyAccess(): void {
+  if (!hasVehicleAllowlist()) {
+    return;
+  }
+  if (getClientContext()?.allowEnergy === true) {
+    return;
+  }
+  throw new AppError(
+    "energy_not_allowed",
+    "Energy site access is denied for this MCP client. Set allow_energy: true on the token to opt in.",
+  );
 }
 
 export function vehicleAllowed(vin: string, displayName: string): boolean {

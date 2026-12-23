@@ -128,6 +128,40 @@ describe("oauth refresh and rotation", () => {
     expect(refreshCalls).toBe(1);
   });
 
+  it("releases the refresh lock after a timed-out rotation and leaves the token file unchanged", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "tesla-timeout-"));
+    const tokensFile = join(dir, "tokens.json");
+    await writeFile(
+      tokensFile,
+      JSON.stringify({
+        access_token: "access-token-old",
+        refresh_token: "refresh-token-original",
+        expires_at: 0,
+        token_type: "Bearer",
+      }),
+    );
+    let refreshCalls = 0;
+    const { fetchImpl } = createMockFetch(async () => {
+      refreshCalls += 1;
+      if (refreshCalls === 1) {
+        await new Promise((resolve) => setTimeout(resolve, 200));
+      }
+      return jsonResponse({
+        access_token: "access-token-value",
+        refresh_token: "refresh-token-rotated",
+        expires_in: 3600,
+        token_type: "Bearer",
+      });
+    });
+    const config = loadConfig(testEnv({ TESLA_TOKENS_FILE: tokensFile, TESLA_HTTP_TIMEOUT_MS: "40" }));
+    const oauth = new OAuthClient(config, new FileTokenStore(tokensFile), fetchImpl);
+    await expect(oauth.refresh()).rejects.toMatchObject({ code: "oauth_timeout" });
+    const unchanged = JSON.parse(await readFile(tokensFile, "utf8")) as { refresh_token: string };
+    expect(unchanged.refresh_token).toBe("refresh-token-original");
+    await expect(oauth.refresh()).resolves.toMatchObject({ refresh_token: "refresh-token-rotated" });
+    expect(refreshCalls).toBe(2);
+  });
+
   it("persists tokens atomically with mode 0600 and falls back when the file is corrupt", async () => {
     const dir = await mkdtemp(join(tmpdir(), "tesla-tokens-"));
     const tokensFile = join(dir, "tokens.json");
