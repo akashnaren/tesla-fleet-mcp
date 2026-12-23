@@ -1,5 +1,5 @@
 import { AppError } from "../types.js";
-import { redactSecrets } from "../redact.js";
+import { redactSecrets, redactText } from "../redact.js";
 
 export function jsonResult(data: unknown): { content: Array<{ type: "text"; text: string }> } {
   return {
@@ -30,7 +30,7 @@ export function errorResult(error: unknown): {
       ],
     };
   }
-  const message = error instanceof Error ? error.message : String(error);
+  const message = redactText(error instanceof Error ? error.message : String(error));
   return {
     isError: true,
     content: [{ type: "text", text: JSON.stringify({ error: "internal_error", message }, null, 2) }],

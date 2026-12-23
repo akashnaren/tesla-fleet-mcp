@@ -21,10 +21,10 @@ Pass `vehicle` as a VIN, exact display name, or case-insensitive substring such 
 ## Safety gates
 
 - Reads never need confirmation.
-- Default `TESLA_SAFE_MODE=standard`: navigation, climate, charging, and other normal commands need `confirm: true`.
-- High-impact tools (`door_unlock`, `actuate_trunk`, `remote_start_drive`, `window_control`, `erase_user_data`) also need `TESLA_ALLOW_SENSITIVE_COMMANDS=1`.
+- Navigation, climate, charging, and other normal commands need `confirm: true`.
+- High-impact tools also need `TESLA_ALLOW_SENSITIVE_COMMANDS=1` plus `confirm: true`. That includes `door_unlock`, `actuate_trunk`, `remote_start_drive`, `window_control`, `erase_user_data`, `trigger_homelink`, PIN-to-drive and valet commands, speed-limit PIN commands, `charge_port_door_open`, `sun_roof_control` with `state: "vent"`, and `set_sentry_mode` with `on: false`.
 - `TESLA_READ_ONLY=1` blocks every write.
-- Ask the user before setting `confirm: true`. Never unlock, open a trunk, start driving, vent windows, or erase user data unless the user explicitly requested that action.
+- Ask the user before setting `confirm: true`. Never unlock, open a trunk, start driving, vent windows, disable Sentry Mode, or erase user data unless the user explicitly requested that action.
 
 ## Tool habits
 

@@ -35,12 +35,10 @@ export class TeslaClient {
   }
 
   async fleetGet(path: string, query?: Record<string, string | number | boolean | undefined>): Promise<unknown> {
-    const token = await this.oauth.getAccessToken();
-    const result = await this.http.request({
+    const result = await this.userRequest({
       method: "GET",
       path,
       query,
-      token,
       baseUrl: this.config.fleetApiBase,
     });
     return result.data;
@@ -50,24 +48,20 @@ export class TeslaClient {
     path: string,
     query?: Record<string, string | number | boolean | undefined>,
   ): Promise<TeslaResponse> {
-    const token = await this.oauth.getAccessToken();
-    return this.http.request({
+    return this.userRequest({
       method: "GET",
       path,
       query,
-      token,
       baseUrl: this.config.fleetApiBase,
       accept: "application/pdf, application/json",
     });
   }
 
   async fleetPost(path: string, body?: unknown): Promise<unknown> {
-    const token = await this.oauth.getAccessToken();
-    const result = await this.http.request({
+    const result = await this.userRequest({
       method: "POST",
       path,
       body: body ?? {},
-      token,
       baseUrl: this.config.fleetApiBase,
     });
     return result.data;
@@ -86,14 +80,12 @@ export class TeslaClient {
   }
 
   async wakeUp(vin: string): Promise<unknown> {
-    const token = await this.oauth.getAccessToken();
     const baseUrl = this.config.proxyUrl ?? this.config.fleetApiBase;
-    const result = await this.http.request(
+    const result = await this.userRequest(
       {
         method: "POST",
         path: `/api/1/vehicles/${encodeURIComponent(vin)}/wake_up`,
         body: {},
-        token,
         baseUrl,
       },
       Boolean(this.config.proxyUrl),
@@ -102,14 +94,12 @@ export class TeslaClient {
   }
 
   async sendCommand(vin: string, command: string, body: Record<string, unknown> = {}): Promise<unknown> {
-    const token = await this.oauth.getAccessToken();
     if (this.config.proxyUrl) {
-      const result = await this.http.request(
+      const result = await this.userRequest(
         {
           method: "POST",
           path: `/api/1/vehicles/${encodeURIComponent(vin)}/command/${command}`,
           body,
-          token,
           baseUrl: this.config.proxyUrl,
         },
         true,
@@ -118,11 +108,10 @@ export class TeslaClient {
     }
 
     try {
-      const result = await this.http.request({
+      const result = await this.userRequest({
         method: "POST",
         path: `/api/1/vehicles/${encodeURIComponent(vin)}/command/${command}`,
         body,
-        token,
         baseUrl: this.config.fleetApiBase,
       });
       return result.data;
@@ -133,6 +122,30 @@ export class TeslaClient {
           `Command '${command}' requires Tesla Vehicle Command Protocol signing. Set TESLA_PROXY_URL to a running tesla-http-proxy that holds your virtual-key private key, then retry.`,
           error.details,
         );
+      }
+      throw error;
+    }
+  }
+
+  private async userRequest(
+    input: {
+      method: "GET" | "POST" | "DELETE";
+      path: string;
+      query?: Record<string, string | number | boolean | undefined>;
+      body?: unknown;
+      baseUrl: string;
+      accept?: string;
+    },
+    viaProxy = false,
+    retried = false,
+  ): Promise<TeslaResponse> {
+    const token = await this.oauth.getAccessToken();
+    try {
+      return await this.http.request({ ...input, token }, viaProxy);
+    } catch (error) {
+      if (!retried && error instanceof AppError && error.details?.status === 401) {
+        await this.oauth.refresh();
+        return this.userRequest(input, viaProxy, true);
       }
       throw error;
     }

@@ -1,4 +1,5 @@
 import { AUTHORIZE_URL } from "../regions.js";
+import { redactText } from "../redact.js";
 import { AppError, type AppConfig, type TokenSet } from "../types.js";
 import { isAccessTokenFresh, type TokenStore } from "./token-store.js";
 
@@ -169,7 +170,9 @@ export class OAuthClient {
     if (!response.ok || !payload.access_token) {
       throw new AppError(
         "oauth_token_failed",
-        payload.error_description || payload.error || `Token request failed with HTTP ${response.status}`,
+        redactText(
+          payload.error_description || payload.error || `Token request failed with HTTP ${response.status}`,
+        ),
       );
     }
     if (requireRefresh && !payload.refresh_token && body.get("grant_type") === "authorization_code") {

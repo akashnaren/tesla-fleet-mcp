@@ -16,6 +16,7 @@ RUN npm ci --omit=dev
 COPY --from=build /app/dist ./dist
 COPY plugin.json mcp.json ./
 COPY skills ./skills
+RUN mkdir -p /data && chown node:node /data
 EXPOSE 3000
 USER node
 CMD ["node", "dist/cli.js"]

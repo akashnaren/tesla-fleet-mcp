@@ -32,14 +32,24 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     proxyCaFile: optional(env.TESLA_PROXY_CA),
     proxyInsecure: envFlag(env.TESLA_PROXY_INSECURE),
     defaultVehicle: optional(env.TESLA_DEFAULT_VEHICLE),
-    safeMode: optional(env.TESLA_SAFE_MODE) ?? "standard",
     readOnly: envFlag(env.TESLA_READ_ONLY),
     allowSensitiveCommands: envFlag(env.TESLA_ALLOW_SENSITIVE_COMMANDS),
     transport,
     port: Number.isFinite(port) && port >= 0 ? port : 3000,
     mcpAuthToken: optional(env.MCP_AUTH_TOKEN),
+    mcpAllowedOrigins: parseAllowedOrigins(env.MCP_ALLOWED_ORIGINS),
     partnerDomain: optional(env.TESLA_PARTNER_DOMAIN),
   };
+}
+
+function parseAllowedOrigins(value: string | undefined): string[] {
+  if (!value?.trim()) {
+    return [];
+  }
+  return value
+    .split(",")
+    .map((item) => item.trim())
+    .filter(Boolean);
 }
 
 export function configHealth(config: AppConfig): Record<string, unknown> {
@@ -53,7 +63,6 @@ export function configHealth(config: AppConfig): Record<string, unknown> {
     proxy_configured: Boolean(config.proxyUrl),
     proxy_url: config.proxyUrl ?? null,
     default_vehicle_configured: Boolean(config.defaultVehicle),
-    safe_mode: config.safeMode,
     read_only: config.readOnly,
     allow_sensitive_commands: config.allowSensitiveCommands,
     transport: config.transport,

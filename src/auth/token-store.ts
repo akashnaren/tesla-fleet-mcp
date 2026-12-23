@@ -1,6 +1,7 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { open, mkdir, readFile, rename, unlink } from "node:fs/promises";
 import { dirname } from "node:path";
-import { AppError, type TokenSet } from "../types.js";
+import { logError } from "../logger.js";
+import type { TokenSet } from "../types.js";
 
 export interface TokenStore {
   load(): Promise<TokenSet | undefined>;
@@ -19,8 +20,18 @@ export class FileTokenStore implements TokenStore {
   constructor(private readonly path: string) {}
 
   async load(): Promise<TokenSet | undefined> {
+    let raw: string;
     try {
-      const raw = await readFile(this.path, "utf8");
+      raw = await readFile(this.path, "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+        return undefined;
+      }
+      logError(`Unable to read TESLA_TOKENS_FILE; falling back to TESLA_REFRESH_TOKEN.`);
+      return undefined;
+    }
+
+    try {
       const parsed = JSON.parse(raw) as TokensFileShape;
       if (!parsed.refresh_token && !parsed.access_token) {
         return undefined;
@@ -34,23 +45,38 @@ export class FileTokenStore implements TokenStore {
         expires_at: expiresAt,
         token_type: parsed.token_type ?? "Bearer",
       };
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-        return undefined;
-      }
-      throw new AppError("tokens_file_unreadable", `Unable to read TESLA_TOKENS_FILE: ${this.path}`);
+    } catch {
+      logError("TESLA_TOKENS_FILE contains corrupt JSON; falling back to TESLA_REFRESH_TOKEN.");
+      return undefined;
     }
   }
 
   async save(tokens: TokenSet): Promise<void> {
     await mkdir(dirname(this.path), { recursive: true });
-    const payload = {
-      access_token: tokens.access_token,
-      refresh_token: tokens.refresh_token,
-      expires_at: tokens.expires_at,
-      token_type: tokens.token_type,
-    };
-    await writeFile(this.path, `${JSON.stringify(payload, null, 2)}\n`, { mode: 0o600 });
+    const payload = `${JSON.stringify(
+      {
+        access_token: tokens.access_token,
+        refresh_token: tokens.refresh_token,
+        expires_at: tokens.expires_at,
+        token_type: tokens.token_type,
+      },
+      null,
+      2,
+    )}\n`;
+    const tempPath = `${this.path}.${process.pid}.${Date.now()}.tmp`;
+    const handle = await open(tempPath, "w", 0o600);
+    try {
+      await handle.writeFile(payload, "utf8");
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+    try {
+      await rename(tempPath, this.path);
+    } catch (error) {
+      await unlink(tempPath).catch(() => undefined);
+      throw error;
+    }
   }
 }
 

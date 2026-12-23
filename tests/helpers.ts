@@ -67,7 +67,6 @@ export function testEnv(overrides: Record<string, string> = {}): NodeJS.ProcessE
     TESLA_REGION: "na",
     TESLA_FLEET_API_BASE: "https://fleet.test",
     TESLA_AUTH_BASE: "https://auth.test",
-    TESLA_SAFE_MODE: "standard",
     ...overrides,
   };
 }

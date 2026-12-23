@@ -37,7 +37,6 @@ services:
       TESLA_PROXY_URL: https://tesla-http-proxy:4443
       TESLA_PROXY_CA: /config/tls-cert.pem
       TESLA_DEFAULT_VEHICLE: ${TESLA_DEFAULT_VEHICLE:-}
-      TESLA_SAFE_MODE: ${TESLA_SAFE_MODE:-standard}
       TESLA_READ_ONLY: ${TESLA_READ_ONLY:-0}
       TESLA_ALLOW_SENSITIVE_COMMANDS: ${TESLA_ALLOW_SENSITIVE_COMMANDS:-0}
     volumes:

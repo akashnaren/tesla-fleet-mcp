@@ -359,7 +359,12 @@ export function registerTools(server: McpServer, runtime: Runtime): void {
       async (args) => {
         try {
           const confirm = typeof args.confirm === "boolean" ? args.confirm : undefined;
-          assertSafeToExecute(config, command.name, safetyLevelFor(command.name, "write"), confirm);
+          assertSafeToExecute(
+            config,
+            command.name,
+            safetyLevelFor(command.name, "write", args as Record<string, unknown>),
+            confirm,
+          );
           const selected = await client.resolveVehicle(
             typeof args.vehicle === "string" ? args.vehicle : undefined,
           );

@@ -1,3 +1,8 @@
+import { execFileSync } from "node:child_process";
+import { mkdtemp, readFile } from "node:fs/promises";
+import { createServer } from "node:https";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { AppError } from "../src/types.js";
 import { createTestRuntime, defaultFleetHandler, jsonResponse } from "./helpers.js";
@@ -59,5 +64,92 @@ describe("fleet client", () => {
     expect(serialized).not.toContain("refresh-token-original");
     expect(serialized).not.toContain("super-secret-client");
     expect(status.config).toMatchObject({ region: "na", has_client_secret: true });
+  });
+
+  it("refreshes once and retries after a Tesla HTTP 401", async () => {
+    let fleetCalls = 0;
+    const { runtime, calls } = createTestRuntime((call) => {
+      if (call.url.startsWith("https://auth.test/oauth2/v3/token")) {
+        const rotated = call.body.includes("refresh-token-original")
+          ? "refresh-token-rotated"
+          : "refresh-token-next";
+        const access = call.body.includes("refresh-token-original")
+          ? "access-token-value"
+          : "access-token-retried";
+        return jsonResponse({
+          access_token: access,
+          refresh_token: rotated,
+          expires_in: 3600,
+          token_type: "Bearer",
+        });
+      }
+      if (call.url.startsWith("https://fleet.test/api/1/vehicles") && call.method === "GET" && !call.url.includes("/api/1/vehicles/")) {
+        fleetCalls += 1;
+        if (fleetCalls === 1) {
+          return jsonResponse({ error: "unauthorized" }, 401);
+        }
+        return defaultFleetHandler(call);
+      }
+      return defaultFleetHandler(call);
+    });
+
+    const vehicles = await runtime.client.listVehicles();
+    expect(vehicles).toHaveLength(2);
+    expect(fleetCalls).toBe(2);
+    expect(calls.filter((call) => call.url.includes("/oauth2/v3/token"))).toHaveLength(2);
+    expect(calls.some((call) => call.authorization === "Bearer access-token-retried")).toBe(true);
+  });
+
+  it("trusts TESLA_PROXY_CA for a private tesla-http-proxy certificate", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "tesla-proxy-"));
+    const keyFile = join(dir, "tls-key.pem");
+    const certFile = join(dir, "tls-cert.pem");
+    execFileSync("openssl", [
+      "req",
+      "-x509",
+      "-nodes",
+      "-newkey",
+      "rsa:2048",
+      "-keyout",
+      keyFile,
+      "-out",
+      certFile,
+      "-days",
+      "1",
+      "-subj",
+      "/CN=localhost",
+      "-addext",
+      "subjectAltName=DNS:localhost,IP:127.0.0.1",
+    ]);
+
+    const proxy = createServer(
+      {
+        key: await readFile(keyFile),
+        cert: await readFile(certFile),
+      },
+      (_req, res) => {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ response: { result: true, reason: "" } }));
+      },
+    );
+    await new Promise<void>((resolve) => proxy.listen(0, "127.0.0.1", () => resolve()));
+    const address = proxy.address();
+    if (!address || typeof address === "string") {
+      throw new Error("proxy failed to bind");
+    }
+
+    try {
+      const trusted = createTestRuntime(defaultFleetHandler, {
+        TESLA_PROXY_URL: `https://127.0.0.1:${address.port}`,
+        TESLA_PROXY_CA: certFile,
+      });
+      await expect(trusted.runtime.client.sendCommand("5YJ3E1EA1KF000001", "door_lock", {})).resolves.toMatchObject({
+        response: { result: true },
+      });
+    } finally {
+      await new Promise<void>((resolve, reject) => {
+        proxy.close((error) => (error ? reject(error) : resolve()));
+      });
+    }
   });
 });

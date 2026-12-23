@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { errorResult } from "../src/mcp/result.js";
 import { containsSecret, redactSecrets } from "../src/redact.js";
 
 describe("secret redaction", () => {
@@ -14,5 +15,26 @@ describe("secret redaction", () => {
       header: "[REDACTED]",
     });
     expect(containsSecret(redacted, ["abc", "def"])).toBe(false);
+  });
+
+  it("redacts password, pin, and code keys", () => {
+    const redacted = redactSecrets({
+      password: "1234",
+      pin: "9999",
+      code: "auth-code",
+      nested: { valet_pin: "0000" },
+    });
+    expect(redacted).toEqual({
+      password: "[REDACTED]",
+      pin: "[REDACTED]",
+      code: "[REDACTED]",
+      nested: { valet_pin: "[REDACTED]" },
+    });
+  });
+
+  it("redacts bearer tokens in non-AppError messages", () => {
+    const result = errorResult(new Error("upstream failed with Bearer leaked-access-token"));
+    expect(result.content[0]?.text).toContain("[REDACTED]");
+    expect(result.content[0]?.text).not.toContain("leaked-access-token");
   });
 });

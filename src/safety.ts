@@ -6,13 +6,34 @@ export const SENSITIVE_COMMANDS = [
   "remote_start_drive",
   "window_control",
   "erase_user_data",
+  "trigger_homelink",
+  "set_pin_to_drive",
+  "reset_pin_to_drive_pin",
+  "clear_pin_to_drive_admin",
+  "set_valet_mode",
+  "reset_valet_pin",
+  "speed_limit_activate",
+  "speed_limit_deactivate",
+  "speed_limit_set_limit",
+  "speed_limit_clear_pin",
+  "charge_port_door_open",
 ] as const;
 
-export function safetyLevelFor(toolName: string, kind: "read" | "write"): SafetyLevel {
+export function safetyLevelFor(
+  toolName: string,
+  kind: "read" | "write",
+  args: Record<string, unknown> = {},
+): SafetyLevel {
   if (kind === "read") {
     return "read";
   }
   if ((SENSITIVE_COMMANDS as readonly string[]).includes(toolName)) {
+    return "sensitive";
+  }
+  if (toolName === "sun_roof_control" && args.state === "vent") {
+    return "sensitive";
+  }
+  if (toolName === "set_sentry_mode" && args.on === false) {
     return "sensitive";
   }
   return "command";

@@ -1,4 +1,4 @@
-import { mkdtemp, readFile } from "node:fs/promises";
+import { mkdtemp, readFile, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -51,5 +51,76 @@ describe("oauth refresh and rotation", () => {
     } catch (error) {
       expect(containsSecret(String(error), ["super-secret-client", "refresh-token-original"])).toBe(false);
     }
+  });
+
+  it("redacts Tesla error_description values that contain bearer tokens", async () => {
+    const { fetchImpl } = createMockFetch(() =>
+      jsonResponse(
+        { error: "invalid_grant", error_description: "rejected Bearer leaked-access-token" },
+        401,
+      ),
+    );
+    const config = loadConfig(testEnv());
+    const oauth = new OAuthClient(config, new FileTokenStore(join(tmpdir(), "missing-tokens.json")), fetchImpl);
+    await expect(oauth.refresh()).rejects.toThrow(/\[REDACTED\]/);
+    try {
+      await oauth.refresh();
+    } catch (error) {
+      expect(String(error)).not.toContain("leaked-access-token");
+    }
+  });
+
+  it("coalesces concurrent refreshes into a single token request", async () => {
+    let release: (() => void) | undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const { fetchImpl, calls } = createMockFetch(async () => {
+      await gate;
+      return jsonResponse({
+        access_token: "access-token-value",
+        refresh_token: "refresh-token-rotated",
+        expires_in: 3600,
+        token_type: "Bearer",
+      });
+    });
+    const dir = await mkdtemp(join(tmpdir(), "tesla-concurrent-"));
+    const config = loadConfig(testEnv({ TESLA_TOKENS_FILE: join(dir, "tokens.json") }));
+    const oauth = new OAuthClient(config, new FileTokenStore(join(dir, "tokens.json")), fetchImpl);
+    const first = oauth.getAccessToken();
+    const second = oauth.getAccessToken();
+    release?.();
+    await expect(Promise.all([first, second])).resolves.toEqual(["access-token-value", "access-token-value"]);
+    expect(calls).toHaveLength(1);
+  });
+
+  it("persists tokens atomically with mode 0600 and falls back when the file is corrupt", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "tesla-tokens-"));
+    const tokensFile = join(dir, "tokens.json");
+    const store = new FileTokenStore(tokensFile);
+    await store.save({
+      access_token: "access-token-value",
+      refresh_token: "refresh-token-rotated",
+      expires_at: Date.now() + 3600_000,
+      token_type: "Bearer",
+    });
+    const saved = JSON.parse(await readFile(tokensFile, "utf8")) as { refresh_token: string };
+    expect(saved.refresh_token).toBe("refresh-token-rotated");
+    expect((await stat(tokensFile)).mode & 0o777).toBe(0o600);
+
+    await writeFile(tokensFile, "{not-json", "utf8");
+    const { fetchImpl, calls } = createMockFetch((call) => {
+      expect(call.body).toContain("refresh_token=refresh-token-original");
+      return jsonResponse({
+        access_token: "access-token-fallback",
+        refresh_token: "refresh-token-rotated",
+        expires_in: 3600,
+        token_type: "Bearer",
+      });
+    });
+    const config = loadConfig(testEnv({ TESLA_TOKENS_FILE: tokensFile }));
+    const oauth = new OAuthClient(config, store, fetchImpl);
+    await expect(oauth.getAccessToken()).resolves.toBe("access-token-fallback");
+    expect(calls).toHaveLength(1);
   });
 });

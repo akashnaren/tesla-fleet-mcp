@@ -1,5 +1,5 @@
 const SECRET_KEY_PATTERN =
-  /(access[_-]?token|refresh[_-]?token|client[_-]?secret|private[_-]?key|authorization|id_token|mcp_auth_token)/i;
+  /(access[_-]?token|refresh[_-]?token|client[_-]?secret|private[_-]?key|authorization|id_token|mcp_auth_token|password|pin|(^|[_-])code$)/i;
 
 const SECRET_VALUE_PATTERN =
   /\b(Bearer\s+[A-Za-z0-9._\-+=/]+|NA_[A-Za-z0-9]+|EU_[A-Za-z0-9]+|CN_[A-Za-z0-9]+)\b/g;

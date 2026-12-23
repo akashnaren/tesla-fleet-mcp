@@ -1,6 +1,8 @@
 # Example Fly.io config for the Tesla Fleet MCP Streamable HTTP server.
 # Set secrets with: fly secrets set TESLA_CLIENT_ID=... TESLA_CLIENT_SECRET=... TESLA_REFRESH_TOKEN=... MCP_AUTH_TOKEN=...
+# Create a volume first: fly volumes create tesla_data --size 1
 # Run tesla-http-proxy as a separate private service and set TESLA_PROXY_URL to its internal URL.
+# Keep a single machine attached to this volume so refresh-token rotation has one writer.
 
 app = "tesla-fleet-mcp"
 primary_region = "iad"
@@ -12,7 +14,12 @@ primary_region = "iad"
   MCP_TRANSPORT = "http"
   PORT = "3000"
   TESLA_REGION = "na"
-  TESLA_SAFE_MODE = "standard"
+  TESLA_TOKENS_FILE = "/data/tokens.json"
+  # MCP_ALLOWED_ORIGINS = "tesla-fleet-mcp.fly.dev"
+
+[mounts]
+  source = "tesla_data"
+  destination = "/data"
 
 [http_service]
   internal_port = 3000

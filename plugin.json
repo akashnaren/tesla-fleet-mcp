@@ -44,13 +44,18 @@
           "secret": false,
           "required": false
         },
-        "TESLA_DEFAULT_VEHICLE": {
-          "description": "Default VIN or display name when a tool omits vehicle",
+        "TESLA_PROXY_CA": {
+          "description": "Path to the tesla-http-proxy TLS certificate or CA file",
           "secret": false,
           "required": false
         },
-        "TESLA_SAFE_MODE": {
-          "description": "Safety mode. Default standard requires confirm: true for commands.",
+        "TESLA_PROXY_INSECURE": {
+          "description": "Set to 1 to skip proxy TLS verification. Prefer TESLA_PROXY_CA.",
+          "secret": false,
+          "required": false
+        },
+        "TESLA_DEFAULT_VEHICLE": {
+          "description": "Default VIN or display name when a tool omits vehicle",
           "secret": false,
           "required": false
         },

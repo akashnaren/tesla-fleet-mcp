@@ -31,12 +31,12 @@ export interface AppConfig {
   proxyCaFile: string | undefined;
   proxyInsecure: boolean;
   defaultVehicle: string | undefined;
-  safeMode: string;
   readOnly: boolean;
   allowSensitiveCommands: boolean;
   transport: "stdio" | "http";
   port: number;
   mcpAuthToken: string | undefined;
+  mcpAllowedOrigins: string[];
   partnerDomain: string | undefined;
 }
 
