@@ -2,11 +2,13 @@ import { mkdtemp, readFile, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { runAuthCli } from "../src/auth/cli.js";
 import { OAuthClient } from "../src/auth/oauth.js";
 import { FileTokenStore, type TokenStore } from "../src/auth/token-store.js";
 import type { TokenSet } from "../src/types.js";
 import { loadConfig } from "../src/config.js";
 import { containsSecret } from "../src/redact.js";
+import { createRuntime } from "../src/runtime.js";
 import { createMockFetch, jsonResponse, testEnv } from "./helpers.js";
 
 describe("oauth refresh and rotation", () => {
@@ -190,6 +192,36 @@ describe("oauth refresh and rotation", () => {
     const oauth = new OAuthClient(config, store, fetchImpl);
     await expect(oauth.getAccessToken()).resolves.toBe("access-token-fallback");
     expect(calls).toHaveLength(1);
+  });
+
+  it("refuses to overwrite an existing token file during auth exchange", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "tesla-tokens-"));
+    const tokensFile = join(dir, "tokens.json");
+    await writeFile(
+      tokensFile,
+      `${JSON.stringify({
+        access_token: "access-token-rotated",
+        refresh_token: "refresh-token-rotated",
+        expires_at: Date.now() + 3600_000,
+        token_type: "Bearer",
+      })}\n`,
+      { mode: 0o600 },
+    );
+
+    const runtime = createRuntime(
+      testEnv({
+        TESLA_TOKENS_FILE: tokensFile,
+        TESLA_CLIENT_ID: "client-id",
+        TESLA_CLIENT_SECRET: "client-secret",
+      }),
+    );
+
+    await expect(
+      runAuthCli(runtime, ["exchange", "--code", "unused-code", "--redirect-uri", "https://localhost/callback"]),
+    ).rejects.toThrow(/already exists/);
+
+    const saved = JSON.parse(await readFile(tokensFile, "utf8")) as { refresh_token: string };
+    expect(saved.refresh_token).toBe("refresh-token-rotated");
   });
 });
 

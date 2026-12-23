@@ -31,7 +31,7 @@ npm run build
 # Print the Tesla authorize URL
 npx tesla-fleet-mcp auth url --redirect-uri https://localhost/callback
 
-# Exchange the callback code; persist rotation to TESLA_TOKENS_FILE
+# Exchange the callback code. Writes TESLA_TOKENS_FILE and does not print the refresh token.
 npx tesla-fleet-mcp auth exchange --code "$CODE" --redirect-uri https://localhost/callback
 
 # Refresh and rotate tokens
@@ -41,7 +41,7 @@ npx tesla-fleet-mcp auth refresh
 npx tesla-fleet-mcp auth pair --domain example.com
 ```
 
-Refresh tokens are single-use. Set `TESLA_TOKENS_FILE` so rotated tokens survive process restarts. Keep one running instance per token file so two processes cannot rotate the same refresh token.
+Refresh tokens are single-use. Set `TESLA_TOKENS_FILE` so rotated tokens survive process restarts. Keep one running instance per token file so two processes cannot rotate the same refresh token. `auth exchange` writes that file and does not print the refresh token. If the file already exists, exchange refuses to overwrite it unless you pass `--replace` for a deliberate new login.
 
 ## Local Cursor / stdio
 
@@ -82,16 +82,45 @@ Generate `tls-cert.pem` with subject alternative names that match every hostname
 
 ```bash
 mkdir -p config
-openssl req -x509 -nodes -newkey rsa:2048 \
-  -keyout config/tls-key.pem -out config/tls-cert.pem -days 365 \
-  -subj "/CN=tesla-http-proxy" \
-  -addext "subjectAltName=DNS:localhost,DNS:tesla-http-proxy,IP:127.0.0.1"
-openssl ecparam -name prime256v1 -genkey -noout -out config/fleet-key.pem
-chmod 600 config/tls-key.pem config/fleet-key.pem
-chmod 644 config/tls-cert.pem
+if [ -e config/tls-key.pem ] || [ -e config/tls-cert.pem ]; then
+  echo "TLS files already exist; refusing to overwrite" >&2
+else
+  ( umask 077
+    openssl req -x509 -nodes -newkey rsa:2048 \
+      -keyout config/tls-key.pem -out config/tls-cert.pem -days 365 \
+      -subj "/CN=tesla-http-proxy" \
+      -addext "subjectAltName=DNS:localhost,DNS:tesla-http-proxy,IP:127.0.0.1"
+  )
+  chmod 644 config/tls-cert.pem
+fi
+
+# Copy the Fleet command private key that matches the public key already hosted for Tesla.
+# Replace the source path with your existing key. Do not generate a new key if that public key is already registered.
+if [ -e config/fleet-key.pem ]; then
+  echo "config/fleet-key.pem already exists; refusing to overwrite" >&2
+else
+  ( umask 077
+    install -m 600 /path/to/existing/fleet-private-key.pem config/fleet-key.pem
+  )
+fi
 ```
 
-Keep the TLS private key and Fleet command private key mode `0600`. Compose copies those keys into the `proxy-config` volume, sets them owned by the proxy image user, and leaves them mode `0600`. MCP mounts only the public proxy certificate.
+Keep the TLS private key and Fleet command private key mode `0600` from creation, including when copying. Compose copies those keys into the `proxy-config` volume, sets them owned by the proxy image user, and leaves them mode `0600`. MCP mounts only the public proxy certificate.
+
+Generate a Fleet command private key only if you do not already have one:
+
+```bash
+if [ -e config/fleet-key.pem ]; then
+  echo "config/fleet-key.pem already exists; refusing to overwrite" >&2
+  exit 1
+fi
+( umask 077
+  openssl ecparam -name prime256v1 -genkey -noout -out config/fleet-key.pem
+)
+openssl ec -in config/fleet-key.pem -pubout -out config/fleet-public-key.pem
+```
+
+A newly generated key will not match a public key already hosted for Tesla. Host `config/fleet-public-key.pem` at `https://<domain>/.well-known/appspecific/com.tesla.3p.public-key.pem` on the domain registered with Tesla, then complete partner registration, before commands will work. Never host the private key.
 
 If the proxy uses a private CA, set `TESLA_PROXY_CA` to the cert file. `mcp.json` passes `TESLA_PROXY_CA` and `TESLA_PROXY_INSECURE` through to the stdio server. Prefer the CA file over `TESLA_PROXY_INSECURE=1`.
 
@@ -140,28 +169,106 @@ git clone https://github.com/akashnaren/tesla-fleet-mcp.git
 cd tesla-fleet-mcp
 ```
 
-2. Generate proxy TLS material with SANs for `tesla-http-proxy`:
+2. Create proxy TLS material with SANs for `tesla-http-proxy`, and install the Fleet command private key. Re-running these commands refuses to overwrite existing files:
 
 ```bash
 mkdir -p config
-openssl req -x509 -nodes -newkey rsa:2048 \
-  -keyout config/tls-key.pem -out config/tls-cert.pem -days 365 \
-  -subj "/CN=tesla-http-proxy" \
-  -addext "subjectAltName=DNS:localhost,DNS:tesla-http-proxy,IP:127.0.0.1"
-openssl ecparam -name prime256v1 -genkey -noout -out config/fleet-key.pem
-chmod 600 config/tls-key.pem config/fleet-key.pem
-chmod 644 config/tls-cert.pem
+if [ -e config/tls-key.pem ] || [ -e config/tls-cert.pem ]; then
+  echo "TLS files already exist; refusing to overwrite" >&2
+else
+  ( umask 077
+    openssl req -x509 -nodes -newkey rsa:2048 \
+      -keyout config/tls-key.pem -out config/tls-cert.pem -days 365 \
+      -subj "/CN=tesla-http-proxy" \
+      -addext "subjectAltName=DNS:localhost,DNS:tesla-http-proxy,IP:127.0.0.1"
+  )
+  chmod 644 config/tls-cert.pem
+fi
+
+# Copy the existing Fleet command private key that matches the public key hosted for Tesla.
+if [ -e config/fleet-key.pem ]; then
+  echo "config/fleet-key.pem already exists; refusing to overwrite" >&2
+else
+  ( umask 077
+    install -m 600 /path/to/existing/fleet-private-key.pem config/fleet-key.pem
+  )
+fi
 ```
 
-Leave the private keys mode `0600`. On `docker compose up`, the `proxy-keys` service copies them into the `proxy-config` volume as mode `0600` owned by the proxy container user. The host user does not need to match that UID. MCP mounts only `config/tls-cert.pem`.
+Leave the private keys mode `0600` from creation, including when copying. On `docker compose up`, the `proxy-keys` service copies them into the `proxy-config` volume as mode `0600` owned by the proxy container user. The host user does not need to match that UID. MCP mounts only `config/tls-cert.pem`.
 
-3. Create `.env` from the example file, then fill in secrets:
+If you have no Fleet command private key yet, generate one only when `config/fleet-key.pem` is absent:
+
+```bash
+if [ -e config/fleet-key.pem ]; then
+  echo "config/fleet-key.pem already exists; refusing to overwrite" >&2
+  exit 1
+fi
+( umask 077
+  openssl ecparam -name prime256v1 -genkey -noout -out config/fleet-key.pem
+)
+openssl ec -in config/fleet-key.pem -pubout -out config/fleet-public-key.pem
+```
+
+A new key will not match a public key already hosted for Tesla. Publish the derived public key at `https://<domain>/.well-known/appspecific/com.tesla.3p.public-key.pem` on the domain registered with Tesla before commands work. Never host `config/fleet-key.pem`.
+
+3. Create `.env` from the example file. Fill in `TESLA_CLIENT_ID`, `TESLA_CLIENT_SECRET`, and MCP bearer tokens. Leave `TESLA_REFRESH_TOKEN` empty. Compose reads the refresh token from the `/data/tokens.json` volume, so nothing is pasted or echoed:
 
 ```bash
 cp .env.example .env
 ```
 
-Obtain `TESLA_REFRESH_TOKEN` with the [OAuth helper CLI](#oauth-helper-cli): print the authorize URL, exchange the callback code, and persist rotation to `TESLA_TOKENS_FILE`. Refresh tokens are single-use.
+Build the MCP image, then run the OAuth helper inside that image so the token file is written directly into the Compose volume:
+
+```bash
+docker compose build mcp
+docker compose run --rm --no-deps mcp node dist/cli.js auth url --redirect-uri https://localhost/callback
+```
+
+Open the printed URL, then exchange the callback code. `auth exchange` writes `/data/tokens.json` in the `tesla-data` volume and does not print the refresh token:
+
+```bash
+docker compose run --rm --no-deps mcp node dist/cli.js auth exchange --code "$CODE" --redirect-uri https://localhost/callback
+```
+
+If you already have a `tokens.json` from an earlier login, import that file instead of exchanging again. Create it mode `0600`, then copy it into the volume only when the volume has no token file:
+
+```bash
+( umask 077; install -m 600 /path/to/existing/tokens.json ./tokens.json )
+docker compose run --rm --no-deps --user 0:0 --entrypoint /bin/sh \
+  -v "$PWD/tokens.json:/import/tokens.json:ro" \
+  mcp /usr/local/bin/docker-import-tokens.sh
+```
+
+The import helper refuses to overwrite an existing `/data/tokens.json`, so a newer rotated token already in the volume is kept. The container entrypoint then makes `/data/tokens.json` owned by `node` and mode `0600` so the server can read it and rewrite it during rotation. Run only one Compose stack per token file. Do not `cat` the token file, and do not put the refresh token in shell history.
+
+If you must keep a refresh token in `.env` instead, write it without printing:
+
+```bash
+python3 - <<'PY'
+from pathlib import Path
+token = Path("tokens.json").read_text()
+# Prefer the volume import above. This fallback copies the refresh token into .env without echoing it.
+import json
+refresh = json.loads(token)["refresh_token"]
+path = Path(".env")
+text = path.read_text()
+lines = []
+replaced = False
+for line in text.splitlines():
+    if line.startswith("TESLA_REFRESH_TOKEN="):
+        lines.append("TESLA_REFRESH_TOKEN=" + refresh)
+        replaced = True
+    else:
+        lines.append(line)
+if not replaced:
+    lines.append("TESLA_REFRESH_TOKEN=" + refresh)
+path.write_text("\n".join(lines) + "\n")
+PY
+chmod 600 .env
+```
+
+That fallback still leaves a copy of the secret in `.env`. Prefer the volume token file. Refresh tokens are single-use.
 
 4. Create per-client tokens of at least 16 characters and optional default vehicles:
 
@@ -173,7 +280,7 @@ openssl rand -hex 24
 # .env
 TESLA_CLIENT_ID=...
 TESLA_CLIENT_SECRET=...
-TESLA_REFRESH_TOKEN=...
+TESLA_REFRESH_TOKEN=
 MCP_AUTH_TOKENS=[{"id":"family-phone","token":"replace-with-16plus-chars","default_vehicle":"YOUR_VIN","allowed_vehicles":["YOUR_VIN"],"read_only":true},{"id":"owner-laptop","token":"replace-with-another-16plus","allow_sensitive_commands":true}]
 MCP_ALLOWED_ORIGINS=localhost,127.0.0.1
 MCP_TRUST_PROXY=1
@@ -187,7 +294,7 @@ MCP_TRUST_PROXY=1
 docker compose up --build -d
 ```
 
-Compose stores rotated Tesla tokens in the named volume `tesla-data` at `/data/tokens.json`, billed-call counts at `/data/usage.json`, and proxy key material in the named volume `proxy-config`. The poller stays off unless `TESLA_POLLER=1`. MCP listens on `127.0.0.1:3000`. The container entrypoint fixes `/data` ownership so named volumes and bind mounts work with `USER node`.
+Compose stores rotated Tesla tokens in the named volume `tesla-data` at `/data/tokens.json`, billed-call counts at `/data/usage.json`, and proxy key material in the named volume `proxy-config`. The poller stays off unless `TESLA_POLLER=1`. MCP listens on `127.0.0.1:3000`. The container entrypoint fixes `/data` ownership and sets `/data/tokens.json` to mode `0600` so the `node` user can read and rotate it. Keep one running stack per token file.
 
 6. Publish HTTPS without requiring Tailscale on family devices.
 

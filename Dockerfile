@@ -18,7 +18,8 @@ COPY --from=build /app/dist ./dist
 COPY plugin.json mcp.json ./
 COPY skills ./skills
 COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
-RUN chmod 755 /usr/local/bin/docker-entrypoint.sh \
+COPY docker-import-tokens.sh /usr/local/bin/docker-import-tokens.sh
+RUN chmod 755 /usr/local/bin/docker-entrypoint.sh /usr/local/bin/docker-import-tokens.sh \
   && mkdir -p /data \
   && chown node:node /data
 EXPOSE 3000

@@ -6,6 +6,7 @@ if [ "$(id -u)" = "0" ]; then
   chown node:node /data || true
   if [ -f /data/tokens.json ]; then
     chown node:node /data/tokens.json || true
+    chmod 600 /data/tokens.json
   fi
   if [ -f /data/usage.json ]; then
     chown node:node /data/usage.json || true

@@ -10,8 +10,8 @@ Use this skill when the user asks about a Tesla vehicle, charging, Powerwall/ene
 ## Setup
 
 1. Confirm `tesla_status` before other calls. It reports region, proxy reachability, and token expiry without printing secrets.
-2. OAuth needs `TESLA_CLIENT_ID`, `TESLA_CLIENT_SECRET`, and a refresh token from `TESLA_REFRESH_TOKEN` or `TESLA_TOKENS_FILE`.
-3. Commands on most 2021+ vehicles need `TESLA_PROXY_URL` pointing at `tesla-http-proxy` and a paired virtual key (`https://www.tesla.com/_ak/<developer-domain>`).
+2. OAuth needs `TESLA_CLIENT_ID`, `TESLA_CLIENT_SECRET`, and a refresh token from `TESLA_REFRESH_TOKEN` or `TESLA_TOKENS_FILE`. Prefer the token file. `auth exchange` writes that file and does not print the refresh token. Do not overwrite an existing token file.
+3. Commands on most 2021+ vehicles need `TESLA_PROXY_URL` pointing at `tesla-http-proxy` and a paired virtual key (`https://www.tesla.com/_ak/<developer-domain>`). Use the existing Fleet command private key that matches the hosted public key. Do not generate a replacement key unless none exists; a new key requires publishing the matching public key first.
 4. If a command fails because signing is required, tell the user to set `TESLA_PROXY_URL`. Do not retry unsigned.
 
 ## Vehicle selection
