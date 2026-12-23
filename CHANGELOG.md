@@ -2,7 +2,7 @@
 
 ## 1.0.0 (upcoming)
 
-Initial private release of the Tesla Fleet MCP Agent Plugin and server.
+Initial public release of the Tesla Fleet MCP Agent Plugin and server.
 
 ### Added
 
