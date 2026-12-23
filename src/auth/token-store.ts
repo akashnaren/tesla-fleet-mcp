@@ -14,8 +14,11 @@ interface TokensFileShape {
   refresh_token?: string;
   expires_at?: number;
   expires_in?: number;
+  obtained_at?: number | string;
   token_type?: string;
 }
+
+const UNIX_MS_THRESHOLD = 1e12;
 
 export class FileTokenStore implements TokenStore {
   private writeChain: Promise<void> = Promise.resolve();
@@ -39,13 +42,10 @@ export class FileTokenStore implements TokenStore {
       if (!parsed.refresh_token && !parsed.access_token) {
         return undefined;
       }
-      const expiresAt =
-        parsed.expires_at ??
-        (parsed.expires_in ? Date.now() + parsed.expires_in * 1000 : 0);
       return {
         access_token: parsed.access_token ?? "",
         refresh_token: parsed.refresh_token ?? "",
-        expires_at: expiresAt,
+        expires_at: resolveExpiresAt(parsed),
         token_type: parsed.token_type ?? "Bearer",
       };
     } catch {
@@ -107,6 +107,71 @@ export class MemoryTokenStore implements TokenStore {
   async save(tokens: TokenSet): Promise<void> {
     this.tokens = tokens;
   }
+}
+
+function resolveExpiresAt(parsed: TokensFileShape): number {
+  if (typeof parsed.expires_at === "number" && Number.isFinite(parsed.expires_at)) {
+    return parsed.expires_at;
+  }
+  const obtainedAtMs = parseObtainedAtMs(parsed.obtained_at);
+  if (
+    obtainedAtMs !== undefined &&
+    typeof parsed.expires_in === "number" &&
+    Number.isFinite(parsed.expires_in)
+  ) {
+    return obtainedAtMs + parsed.expires_in * 1000;
+  }
+  const jwtExpMs = jwtExpiryMs(parsed.access_token);
+  if (jwtExpMs !== undefined) {
+    return jwtExpMs;
+  }
+  return 0;
+}
+
+function parseObtainedAtMs(value: number | string | undefined): number | undefined {
+  if (typeof value === "number" && Number.isFinite(value)) {
+    return unixTimestampToMs(value);
+  }
+  if (typeof value !== "string") {
+    return undefined;
+  }
+  const trimmed = value.trim();
+  if (!trimmed) {
+    return undefined;
+  }
+  if (/^-?\d+(\.\d+)?$/.test(trimmed)) {
+    const numeric = Number(trimmed);
+    if (Number.isFinite(numeric)) {
+      return unixTimestampToMs(numeric);
+    }
+  }
+  const parsed = Date.parse(trimmed);
+  return Number.isNaN(parsed) ? undefined : parsed;
+}
+
+function unixTimestampToMs(value: number): number {
+  return value < UNIX_MS_THRESHOLD ? value * 1000 : value;
+}
+
+function jwtExpiryMs(accessToken: string | undefined): number | undefined {
+  if (!accessToken) {
+    return undefined;
+  }
+  const payloadSegment = accessToken.split(".")[1];
+  if (!payloadSegment) {
+    return undefined;
+  }
+  try {
+    const payload = JSON.parse(Buffer.from(payloadSegment, "base64url").toString("utf8")) as {
+      exp?: unknown;
+    };
+    if (typeof payload.exp === "number" && Number.isFinite(payload.exp)) {
+      return payload.exp * 1000;
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
 }
 
 export function tokenExpiryIso(tokens: TokenSet | undefined): string | null {

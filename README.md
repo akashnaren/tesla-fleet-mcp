@@ -29,10 +29,10 @@ npm install
 npm run build
 
 # Print the Tesla authorize URL
-npx tesla-fleet-mcp auth url --redirect-uri https://localhost/callback
+npx tesla-fleet-mcp auth url --redirect-uri http://localhost:8765/callback
 
 # Exchange the callback code. Writes TESLA_TOKENS_FILE and does not print the refresh token.
-npx tesla-fleet-mcp auth exchange --code "$CODE" --redirect-uri https://localhost/callback
+npx tesla-fleet-mcp auth exchange --code "$CODE" --redirect-uri http://localhost:8765/callback
 
 # Refresh and rotate tokens
 npx tesla-fleet-mcp auth refresh
@@ -40,6 +40,8 @@ npx tesla-fleet-mcp auth refresh
 # Print the virtual-key pairing URL
 npx tesla-fleet-mcp auth pair --domain example.com
 ```
+
+`--redirect-uri` must exactly match a redirect URI registered on the Tesla developer application. Tesla rejects an unregistered value with `The 'redirect_uri' supplied is not registered for this 'client_id'.` The CLI default and the examples above use the loopback URI `http://localhost:8765/callback`. Register that exact URI on the Tesla app before using the default, or pass the callback URI you registered.
 
 Refresh tokens are single-use. Set `TESLA_TOKENS_FILE` so rotated tokens survive process restarts. Keep one running instance per token file so two processes cannot rotate the same refresh token. `auth exchange` writes that file and does not print the refresh token. If the file already exists, exchange refuses to overwrite it unless you pass `--replace` for a deliberate new login.
 
@@ -158,6 +160,8 @@ Fleet Telemetry can later replace the poller as the snapshot source. This releas
 
 Rotated refresh tokens are written to `TESLA_TOKENS_FILE`. The server keeps one in-process refresh lock and writes the token file atomically (`0600`, `fsync`, rename). Mount a durable volume at that path and run **one instance per token file**. Two processes sharing one refresh token will invalidate each other after the first rotation. Multiple MCP clients can share the one running server.
 
+Imported token files may contain Tesla's original `expires_in` and `obtained_at` fields instead of `expires_at`. Load uses `expires_at` when present. Otherwise it computes expiry from `obtained_at` plus `expires_in`. `obtained_at` may be Unix seconds, Unix milliseconds, or an ISO-8601 timestamp. If those fields are missing and the access token is a JWT, the JWT `exp` claim is used. If expiry cannot be determined, the access token is treated as expired and the existing refresh path runs.
+
 ## Raspberry Pi + Docker Compose
 
 This is the primary self-hosting path. The official `tesla/vehicle-command` image publishes `linux/arm64` and `linux/amd64`. Compose keeps MCP on loopback so Tailscale Funnel or Cloudflare Tunnel can publish one public HTTPS URL. External clients only need that URL and their bearer token.
@@ -222,13 +226,13 @@ Build the MCP image, then run the OAuth helper inside that image so the token fi
 
 ```bash
 docker compose build mcp
-docker compose run --rm --no-deps mcp node dist/cli.js auth url --redirect-uri https://localhost/callback
+docker compose run --rm --no-deps mcp node dist/cli.js auth url --redirect-uri http://localhost:8765/callback
 ```
 
 Open the printed URL, then exchange the callback code. `auth exchange` writes `/data/tokens.json` in the `tesla-data` volume and does not print the refresh token:
 
 ```bash
-docker compose run --rm --no-deps mcp node dist/cli.js auth exchange --code "$CODE" --redirect-uri https://localhost/callback
+docker compose run --rm --no-deps mcp node dist/cli.js auth exchange --code "$CODE" --redirect-uri http://localhost:8765/callback
 ```
 
 If you already have a `tokens.json` from an earlier login, import that file instead of exchanging again. Create it mode `0600`, then copy it into the volume only when the volume has no token file:

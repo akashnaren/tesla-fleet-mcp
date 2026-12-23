@@ -6,6 +6,8 @@ import type { Runtime } from "../runtime.js";
 import { AppError } from "../types.js";
 import { DEFAULT_SCOPES } from "./oauth.js";
 
+export const DEFAULT_REDIRECT_URI = "http://localhost:8765/callback";
+
 export async function runAuthCli(runtime: Runtime, argv: string[]): Promise<void> {
   const [subcommand, ...rest] = argv;
   switch (subcommand) {
@@ -32,7 +34,7 @@ export async function runAuthCli(runtime: Runtime, argv: string[]): Promise<void
 }
 
 async function printLogin(runtime: Runtime, args: string[]): Promise<void> {
-  const redirectUri = flag(args, "--redirect-uri") ?? "https://localhost/callback";
+  const redirectUri = flag(args, "--redirect-uri") ?? DEFAULT_REDIRECT_URI;
   const state = randomBytes(16).toString("hex");
   const url = runtime.oauth.authorizeUrl(redirectUri, state, DEFAULT_SCOPES);
   stdout.write(`${url}\n`);
@@ -43,7 +45,7 @@ async function printLogin(runtime: Runtime, args: string[]): Promise<void> {
 async function exchange(runtime: Runtime, args: string[]): Promise<void> {
   await assertTokensFileReplaceAllowed(runtime.config.tokensFile, args.includes("--replace"));
   let code = flag(args, "--code");
-  const redirectUri = flag(args, "--redirect-uri") ?? "https://localhost/callback";
+  const redirectUri = flag(args, "--redirect-uri") ?? DEFAULT_REDIRECT_URI;
   if (!code) {
     const rl = createInterface({ input: stdin, output: stdout });
     code = await rl.question("Authorization code: ");
@@ -93,6 +95,9 @@ Usage:
   tesla-fleet-mcp auth exchange --code CODE [--redirect-uri URI] [--replace]
   tesla-fleet-mcp auth refresh
   tesla-fleet-mcp auth pair --domain example.com
+
+--redirect-uri must exactly match a redirect URI registered on the Tesla developer application.
+The default loopback example is ${DEFAULT_REDIRECT_URI}. Register that URI, or pass the URI you registered.
 
 Never paste tokens into chat logs. Prefer TESLA_TOKENS_FILE for refresh-token rotation.
 auth exchange writes TESLA_TOKENS_FILE and does not print the refresh token.
