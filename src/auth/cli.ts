@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { access } from "node:fs/promises";
 import { createInterface } from "node:readline/promises";
 import { stdin, stdout } from "node:process";
 import type { Runtime } from "../runtime.js";
@@ -40,6 +41,7 @@ async function printLogin(runtime: Runtime, args: string[]): Promise<void> {
 }
 
 async function exchange(runtime: Runtime, args: string[]): Promise<void> {
+  await assertTokensFileReplaceAllowed(runtime.config.tokensFile, args.includes("--replace"));
   let code = flag(args, "--code");
   const redirectUri = flag(args, "--redirect-uri") ?? "https://localhost/callback";
   if (!code) {
@@ -48,7 +50,25 @@ async function exchange(runtime: Runtime, args: string[]): Promise<void> {
     rl.close();
   }
   await runtime.oauth.exchangeAuthorizationCode(code, redirectUri);
-  stdout.write("Tokens saved. Refresh token rotation will persist to TESLA_TOKENS_FILE when configured.\n");
+  stdout.write("Tokens saved to TESLA_TOKENS_FILE when configured. The refresh token is not printed.\n");
+}
+
+async function assertTokensFileReplaceAllowed(tokensFile: string | undefined, replace: boolean): Promise<void> {
+  if (!tokensFile || replace) {
+    return;
+  }
+  try {
+    await access(tokensFile);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      return;
+    }
+    throw error;
+  }
+  throw new AppError(
+    "tokens_file_exists",
+    "TESLA_TOKENS_FILE already exists. Refusing to overwrite a rotated refresh token. Pass --replace only for a deliberate new login.",
+  );
 }
 
 async function refresh(runtime: Runtime): Promise<void> {
@@ -70,11 +90,13 @@ function printHelp(): void {
 
 Usage:
   tesla-fleet-mcp auth url [--redirect-uri URI]
-  tesla-fleet-mcp auth exchange --code CODE [--redirect-uri URI]
+  tesla-fleet-mcp auth exchange --code CODE [--redirect-uri URI] [--replace]
   tesla-fleet-mcp auth refresh
   tesla-fleet-mcp auth pair --domain example.com
 
 Never paste tokens into chat logs. Prefer TESLA_TOKENS_FILE for refresh-token rotation.
+auth exchange writes TESLA_TOKENS_FILE and does not print the refresh token.
+If TESLA_TOKENS_FILE already exists, exchange refuses to overwrite it unless --replace is set.
 `);
 }
 

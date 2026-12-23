@@ -135,7 +135,12 @@
           "required": false
         },
         "TESLA_SNAPSHOT_WEBHOOK_URL": {
-          "description": "Optional operator-only https webhook for changed snapshots. Bypasses per-client allowlists.",
+          "description": "Optional operator-only https webhook for changed snapshots. Sends every vehicle VIN and display name unless TESLA_SNAPSHOT_WEBHOOK_VEHICLES is set. Bypasses per-client allowlists.",
+          "secret": false,
+          "required": false
+        },
+        "TESLA_SNAPSHOT_WEBHOOK_VEHICLES": {
+          "description": "Optional comma-separated VINs or display names included in the snapshot webhook. Invalid values refuse startup.",
           "secret": false,
           "required": false
         }

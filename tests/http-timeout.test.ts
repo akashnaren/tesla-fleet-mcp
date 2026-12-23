@@ -67,7 +67,13 @@ describe("HTTP timeouts cover stalled bodies", () => {
 
   it("times out a stalled webhook body", async () => {
     await expect(
-      postSnapshotWebhook(new URL("https://hooks.example.com/tesla"), { event: "ping" }, stalledBodyFetch(), 40),
+      postSnapshotWebhook(
+        new URL("https://hooks.example.com/tesla"),
+        { event: "ping" },
+        stalledBodyFetch(),
+        40,
+        async () => [{ address: "1.1.1.1" }],
+      ),
     ).rejects.toMatchObject({ code: "webhook_timeout" });
   });
 

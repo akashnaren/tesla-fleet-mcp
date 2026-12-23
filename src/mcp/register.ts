@@ -97,7 +97,7 @@ export function registerTools(server: McpServer, runtime: Runtime): void {
     "get_vehicle_data",
     {
       description:
-        "Fetch live vehicle data only while the car is online. Never wakes the car. After the daily live-read cap, or when the car is asleep or offline, returns the cached snapshot instead. Optional endpoints filter is a semicolon-separated list such as charge_state;climate_state. Location belongs on get_vehicle_location.",
+        "Fetch live vehicle data only while the car is online. Never wakes the car. After the daily live-read cap, or when the car is asleep or offline, returns the cached snapshot instead. Optional endpoints filter is a semicolon-separated list such as charge_state;climate_state. Location and drive_state endpoints are rejected, and location fields are stripped from other live reads. Use get_vehicle_location for live location.",
       inputSchema: {
         vehicle: vehicleField,
         endpoints: z.string().optional().describe("Semicolon-separated vehicle_data endpoints"),
@@ -447,7 +447,7 @@ export function registerTools(server: McpServer, runtime: Runtime): void {
         usage: await runtime.usage.snapshot(),
         poller: {
           enabled: config.pollerEnabled,
-          snapshots: runtime.snapshots.list().length,
+          snapshots: await allowedSnapshotCount(runtime),
         },
       })),
   );
@@ -484,6 +484,17 @@ export function registerTools(server: McpServer, runtime: Runtime): void {
       },
     );
   }
+}
+
+async function allowedSnapshotCount(runtime: Runtime): Promise<number> {
+  const allowed = await runtime.client.listVehicles();
+  return runtime.snapshots
+    .list()
+    .filter(
+      (snapshot) =>
+        allowed.some((vehicle) => vehicle.vin === snapshot.vin) &&
+        vehicleAllowed(snapshot.vin, snapshot.display_name),
+    ).length;
 }
 
 function vehicleGet(
