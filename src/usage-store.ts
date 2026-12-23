@@ -1,0 +1,200 @@
+import { mkdir, open, readFile, rename, unlink } from "node:fs/promises";
+import { dirname } from "node:path";
+import type { BilledCallKind } from "./billed-calls.js";
+import { AppError } from "./types.js";
+
+export interface UsageCounts {
+  live_vehicle_data: number;
+  command: number;
+  wake: number;
+  total: number;
+}
+
+export interface UsageSnapshot {
+  day: string;
+  month: string;
+  day_counts: UsageCounts;
+  month_counts: UsageCounts;
+  live_reads_today: number;
+  live_read_daily_cap: number;
+}
+
+interface UsageFileShape {
+  days?: Record<string, Partial<UsageCounts>>;
+  months?: Record<string, Partial<UsageCounts>>;
+  live_reads?: Record<string, number>;
+}
+
+const EMPTY_COUNTS: UsageCounts = {
+  live_vehicle_data: 0,
+  command: 0,
+  wake: 0,
+  total: 0,
+};
+
+export class UsageStore {
+  private loaded = false;
+  private writeChain: Promise<void> = Promise.resolve();
+  private days = new Map<string, UsageCounts>();
+  private months = new Map<string, UsageCounts>();
+  private liveReads = new Map<string, number>();
+
+  constructor(
+    private readonly path: string | undefined,
+    private readonly liveReadDailyCap: number,
+    private readonly now: () => Date = () => new Date(),
+  ) {}
+
+  async load(): Promise<void> {
+    if (this.loaded) {
+      return;
+    }
+    this.loaded = true;
+    if (!this.path) {
+      return;
+    }
+    try {
+      const parsed = JSON.parse(await readFile(this.path, "utf8")) as UsageFileShape;
+      this.days = countsMap(parsed.days);
+      this.months = countsMap(parsed.months);
+      this.liveReads = numberMap(parsed.live_reads);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+        this.days = new Map();
+        this.months = new Map();
+        this.liveReads = new Map();
+      }
+    }
+  }
+
+  async recordBilled(kind: BilledCallKind): Promise<void> {
+    await this.load();
+    const { day, month } = this.periodKeys();
+    this.days.set(day, addCount(this.days.get(day), kind));
+    this.months.set(month, addCount(this.months.get(month), kind));
+    if (kind === "live_vehicle_data") {
+      this.liveReads.set(day, (this.liveReads.get(day) ?? 0) + 1);
+    }
+    await this.persist();
+  }
+
+  async liveReadsToday(): Promise<number> {
+    await this.load();
+    return this.liveReads.get(this.periodKeys().day) ?? 0;
+  }
+
+  async canMakeLiveRead(): Promise<boolean> {
+    return (await this.liveReadsToday()) < this.liveReadDailyCap;
+  }
+
+  async assertLiveReadAllowed(): Promise<void> {
+    if (!(await this.canMakeLiveRead())) {
+      throw new AppError(
+        "live_read_cap",
+        `Daily on-demand live vehicle_data cap of ${this.liveReadDailyCap} has been reached.`,
+        { live_read_daily_cap: this.liveReadDailyCap, live_reads_today: await this.liveReadsToday() },
+      );
+    }
+  }
+
+  async snapshot(): Promise<UsageSnapshot> {
+    await this.load();
+    const { day, month } = this.periodKeys();
+    return {
+      day,
+      month,
+      day_counts: this.days.get(day) ?? { ...EMPTY_COUNTS },
+      month_counts: this.months.get(month) ?? { ...EMPTY_COUNTS },
+      live_reads_today: this.liveReads.get(day) ?? 0,
+      live_read_daily_cap: this.liveReadDailyCap,
+    };
+  }
+
+  async flush(): Promise<void> {
+    await this.writeChain;
+  }
+
+  private periodKeys(): { day: string; month: string } {
+    const iso = this.now().toISOString();
+    return { day: iso.slice(0, 10), month: iso.slice(0, 7) };
+  }
+
+  private async persist(): Promise<void> {
+    if (!this.path) {
+      return;
+    }
+    const run = this.writeChain.then(() => this.writeAtomic());
+    this.writeChain = run.catch(() => undefined);
+    await run;
+  }
+
+  private async writeAtomic(): Promise<void> {
+    if (!this.path) {
+      return;
+    }
+    await mkdir(dirname(this.path), { recursive: true });
+    const payload = `${JSON.stringify(
+      {
+        days: Object.fromEntries(this.days),
+        months: Object.fromEntries(this.months),
+        live_reads: Object.fromEntries(this.liveReads),
+      },
+      null,
+      2,
+    )}\n`;
+    const tempPath = `${this.path}.${process.pid}.${Date.now()}.tmp`;
+    const handle = await open(tempPath, "w", 0o600);
+    try {
+      await handle.writeFile(payload);
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+    try {
+      await rename(tempPath, this.path);
+    } catch (error) {
+      await unlink(tempPath).catch(() => undefined);
+      throw error;
+    }
+  }
+}
+
+function addCount(current: UsageCounts | undefined, kind: BilledCallKind): UsageCounts {
+  const next = { ...(current ?? EMPTY_COUNTS) };
+  next[kind] += 1;
+  next.total += 1;
+  return next;
+}
+
+function countsMap(input: Record<string, Partial<UsageCounts>> | undefined): Map<string, UsageCounts> {
+  const output = new Map<string, UsageCounts>();
+  if (!input) {
+    return output;
+  }
+  for (const [key, value] of Object.entries(input)) {
+    output.set(key, {
+      live_vehicle_data: numberOrZero(value.live_vehicle_data),
+      command: numberOrZero(value.command),
+      wake: numberOrZero(value.wake),
+      total: numberOrZero(value.total),
+    });
+  }
+  return output;
+}
+
+function numberMap(input: Record<string, number> | undefined): Map<string, number> {
+  const output = new Map<string, number>();
+  if (!input) {
+    return output;
+  }
+  for (const [key, value] of Object.entries(input)) {
+    if (typeof value === "number" && Number.isFinite(value)) {
+      output.set(key, value);
+    }
+  }
+  return output;
+}
+
+function numberOrZero(value: unknown): number {
+  return typeof value === "number" && Number.isFinite(value) ? value : 0;
+}

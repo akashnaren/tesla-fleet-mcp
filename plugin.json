@@ -108,6 +108,36 @@
           "description": "Timeout in milliseconds for outgoing Tesla Fleet API and OAuth requests",
           "secret": false,
           "required": false
+        },
+        "TESLA_POLLER": {
+          "description": "Set to 1 to enable the optional cached-data poller. Off by default. Never wakes a car.",
+          "secret": false,
+          "required": false
+        },
+        "TESLA_POLLER_DAY_INTERVAL_MS": {
+          "description": "Poller interval from 07:00 to 20:00 America/Los_Angeles. Defaults to 900000.",
+          "secret": false,
+          "required": false
+        },
+        "TESLA_POLLER_NIGHT_INTERVAL_MS": {
+          "description": "Poller interval from 20:00 to 07:00 America/Los_Angeles. Defaults to 3600000.",
+          "secret": false,
+          "required": false
+        },
+        "TESLA_LIVE_READ_DAILY_CAP": {
+          "description": "Maximum on-demand live vehicle_data reads per UTC day across all vehicles. Defaults to 20.",
+          "secret": false,
+          "required": false
+        },
+        "TESLA_USAGE_FILE": {
+          "description": "Path to the local billed-call usage file. Defaults beside TESLA_TOKENS_FILE when set.",
+          "secret": false,
+          "required": false
+        },
+        "TESLA_SNAPSHOT_WEBHOOK_URL": {
+          "description": "Optional operator-only https webhook for changed snapshots. Bypasses per-client allowlists.",
+          "secret": false,
+          "required": false
         }
       }
     }

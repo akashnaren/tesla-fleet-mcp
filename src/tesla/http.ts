@@ -100,7 +100,11 @@ export class TeslaHttp {
       throw new AppError(
         "tesla_http_error",
         `Tesla API HTTP ${response.status} for ${input.method} ${input.path}`,
-        { status: response.status, body: redactSecrets(data) as Record<string, unknown> },
+        {
+          status: response.status,
+          body: redactSecrets(data) as Record<string, unknown>,
+          retry_after_ms: retryAfterMs(headerMap["retry-after"]),
+        },
       );
     }
 
@@ -191,6 +195,15 @@ function nodeRequest(
   const body = typeof init.body === "string" ? init.body : undefined;
 
   return new Promise((resolve, reject) => {
+    let settled = false;
+    const fail = (error: unknown) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      clearTimeout(timer);
+      reject(error);
+    };
     const req = transport.request(
       url,
       {
@@ -204,6 +217,11 @@ function nodeRequest(
           chunks.push(chunk);
         });
         res.on("end", () => {
+          if (settled) {
+            return;
+          }
+          settled = true;
+          clearTimeout(timer);
           const responseHeaders = new Headers();
           for (const [key, value] of Object.entries(res.headers)) {
             if (typeof value === "string") {
@@ -219,18 +237,34 @@ function nodeRequest(
             }),
           );
         });
+        res.on("error", fail);
       },
     );
-    req.on("error", reject);
-    req.setTimeout(timeoutMs, () => {
+    const timer = setTimeout(() => {
       req.destroy();
-      reject(new AppError("tesla_timeout", "Tesla proxy request timed out."));
-    });
+      fail(new AppError("tesla_timeout", "Tesla proxy request timed out."));
+    }, timeoutMs);
+    req.on("error", fail);
     if (body) {
       req.write(body);
     }
     req.end();
   });
+}
+
+export function retryAfterMs(value: string | undefined, now = Date.now()): number | undefined {
+  if (!value) {
+    return undefined;
+  }
+  const seconds = Number.parseInt(value, 10);
+  if (Number.isFinite(seconds) && String(seconds) === value.trim()) {
+    return Math.max(0, seconds * 1000);
+  }
+  const dateMs = Date.parse(value);
+  if (Number.isFinite(dateMs)) {
+    return Math.max(0, dateMs - now);
+  }
+  return undefined;
 }
 
 function headersToRecord(headers: RequestInit["headers"]): Record<string, string> {

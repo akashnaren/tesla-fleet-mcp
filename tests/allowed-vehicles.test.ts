@@ -251,6 +251,126 @@ describe("per-client allowed_vehicles", () => {
     }
   });
 
+  it("drops charging and order rows whose bare id matches a vehicle id but are otherwise unattributed", async () => {
+    const { runtime } = createTestRuntime(
+      (call) => {
+        if (call.url.includes("/api/1/dx/charging/history")) {
+          return jsonResponse({
+            response: [
+              { vin: ALLOWED_VIN, sessionId: "history-allowed" },
+              { id: 101, sessionId: "history-bare-id-allowed-car" },
+              { id: 201, sessionId: "history-bare-vehicle-id-allowed-car" },
+            ],
+          });
+        }
+        if (call.url.includes("/api/1/users/orders")) {
+          return jsonResponse({
+            response: [
+              { vin: ALLOWED_VIN, order_id: "order-allowed" },
+              { id: 101, order_id: "order-bare-id-allowed-car" },
+              { id: 201, order_id: "order-bare-vehicle-id-allowed-car" },
+            ],
+          });
+        }
+        return allowlistFleetHandler(call);
+      },
+      restrictedEnv(),
+    );
+    runtime.config.port = 0;
+    const server = await startHttp(runtime);
+    const address = server.address();
+    if (!address || typeof address === "string") {
+      throw new Error("HTTP server failed to bind");
+    }
+    try {
+      const sessionId = await openSession(address.port, FAMILY_TOKEN);
+      const history = await callTool(address.port, sessionId, "charging_history", {});
+      expect(history.isError).not.toBe(true);
+      expect(history.text).toContain("history-allowed");
+      expect(history.text).not.toContain("history-bare-id-allowed-car");
+      expect(history.text).not.toContain("history-bare-vehicle-id-allowed-car");
+
+      const orders = await callTool(address.port, sessionId, "user_orders", {});
+      expect(orders.isError).not.toBe(true);
+      expect(orders.text).toContain("order-allowed");
+      expect(orders.text).not.toContain("order-bare-id-allowed-car");
+      expect(orders.text).not.toContain("order-bare-vehicle-id-allowed-car");
+    } finally {
+      await closeServer(server);
+    }
+  });
+
+  it("keeps the restricted client's own profile while stripping another car's data", async () => {
+    const { runtime } = createTestRuntime(
+      (call) => {
+        if (call.url.includes("/api/1/users/me")) {
+          return jsonResponse({
+            response: {
+              email: "owner@example.com",
+              full_name: "Owner",
+              note: `also mentions ${BLOCKED_VIN}`,
+              other_vehicle: { vin: BLOCKED_VIN, display_name: "Roadster" },
+            },
+          });
+        }
+        if (call.url.includes("/api/1/users/region")) {
+          return jsonResponse({
+            response: {
+              region: "na",
+              fleet_api_base_url: "https://fleet.test",
+              note: `blocked ${BLOCKED_VIN}`,
+            },
+          });
+        }
+        if (call.url.includes("/api/1/users/feature_config")) {
+          return jsonResponse({
+            response: {
+              flags: { signaling: true },
+              note: `blocked ${BLOCKED_VIN}`,
+              vehicles: [
+                { vin: ALLOWED_VIN, name: "feature-allowed" },
+                { vin: BLOCKED_VIN, name: "feature-blocked" },
+              ],
+            },
+          });
+        }
+        return allowlistFleetHandler(call);
+      },
+      restrictedEnv(),
+    );
+    runtime.config.port = 0;
+    const server = await startHttp(runtime);
+    const address = server.address();
+    if (!address || typeof address === "string") {
+      throw new Error("HTTP server failed to bind");
+    }
+    try {
+      const sessionId = await openSession(address.port, FAMILY_TOKEN);
+      const profile = await callTool(address.port, sessionId, "user_me", {});
+      expect(profile.isError).not.toBe(true);
+      expect(profile.text).toContain("owner@example.com");
+      expect(profile.text).toContain("Owner");
+      expect(profile.text).not.toContain(BLOCKED_VIN);
+      expect(profile.text).not.toMatch(/^\{\s*\}$/);
+      expect(profile.text).not.toContain('"response": {}');
+
+      const region = await callTool(address.port, sessionId, "user_region", {});
+      expect(region.isError).not.toBe(true);
+      expect(region.text).toContain("https://fleet.test");
+      expect(region.text).toContain('"region": "na"');
+      expect(region.text).not.toContain(BLOCKED_VIN);
+
+      const features = await callTool(address.port, sessionId, "user_feature_config", {});
+      expect(features.isError).not.toBe(true);
+      expect(features.text).toContain("feature-allowed");
+      expect(features.text).toContain("signaling");
+      expect(features.text).not.toContain("feature-blocked");
+      expect(features.text).not.toContain(BLOCKED_VIN);
+    } finally {
+      await closeServer(server);
+    }
+  });
+
   it("allows a charging invoice found on a later history page", async () => {
     const { runtime } = createTestRuntime(
       (call) => {
@@ -399,6 +519,26 @@ function allowlistFleetHandler(call: MockCall): Response {
     return jsonResponse({ response: { site_name: "home-energy", energy_site_id: 55 } });
   }
   return defaultFleetHandler(call);
+}
+
+function restrictedEnv(): Record<string, string> {
+  return {
+    MCP_TRANSPORT: "http",
+    MCP_AUTH_TOKENS: JSON.stringify([
+      {
+        id: "family-phone",
+        token: FAMILY_TOKEN,
+        default_vehicle: ALLOWED_VIN,
+        allowed_vehicles: [ALLOWED_VIN],
+      },
+    ]),
+  };
+}
+
+async function closeServer(server: { close: (cb: (error?: Error) => void) => void }): Promise<void> {
+  await new Promise<void>((resolve, reject) => {
+    server.close((error) => (error ? reject(error) : resolve()));
+  });
 }
 
 async function openSession(port: number, token: string): Promise<string> {

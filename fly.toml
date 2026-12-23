@@ -15,6 +15,8 @@ primary_region = "iad"
   PORT = "3000"
   TESLA_REGION = "na"
   TESLA_TOKENS_FILE = "/data/tokens.json"
+  TESLA_USAGE_FILE = "/data/usage.json"
+  TESLA_POLLER = "0"
   MCP_TRUST_PROXY = "1"
   # MCP_ALLOWED_ORIGINS = "tesla-fleet-mcp.fly.dev"
 

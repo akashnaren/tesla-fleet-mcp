@@ -1,8 +1,10 @@
 import type { OAuthClient } from "../auth/oauth.js";
 import { tokenExpiryIso } from "../auth/token-store.js";
+import { billedCallKind } from "../billed-calls.js";
 import { assertEnergyAccess, effectiveDefaultVehicle, hasVehicleAllowlist, vehicleAllowed } from "../client-context.js";
 import { configHealth } from "../config.js";
 import { AppError, type AppConfig, type VehicleSummary } from "../types.js";
+import type { UsageStore } from "../usage-store.js";
 import { allowlistFromVehicles, filterAllowlistedData, type AllowlistFilterMode } from "../vehicle-allowlist.js";
 import { selectVehicle, toVehicleSummary } from "../vehicle-selector.js";
 import type { TeslaHttp, TeslaResponse } from "./http.js";
@@ -20,6 +22,7 @@ export class TeslaClient {
     readonly config: AppConfig,
     private readonly oauth: OAuthClient,
     private readonly http: TeslaHttp,
+    private readonly usage?: UsageStore,
   ) {}
 
   async listVehicles(): Promise<VehicleSummary[]> {
@@ -87,6 +90,24 @@ export class TeslaClient {
   private async allowedVinSet(): Promise<Set<string>> {
     const vehicles = await this.listVehicles();
     return new Set(vehicles.map((vehicle) => vehicle.vin.toUpperCase()).filter(Boolean));
+  }
+
+  async getCachedVehicleData(vin: string): Promise<unknown> {
+    try {
+      return await this.fleetGet(`/api/1/vehicles/${encodeURIComponent(vin)}/vehicle_data_cached`);
+    } catch (error) {
+      if (error instanceof AppError && error.details?.status === 404) {
+        throw new AppError("cached_data_missing", "No cached vehicle data is available for this vehicle.", error.details);
+      }
+      if (error instanceof AppError && error.details?.status === 412) {
+        throw new AppError(
+          "cached_data_unsupported",
+          "This vehicle does not support cached vehicle data.",
+          error.details,
+        );
+      }
+      throw error;
+    }
   }
 
   async fleetGet(path: string, query?: Record<string, string | number | boolean | undefined>): Promise<unknown> {
@@ -199,14 +220,30 @@ export class TeslaClient {
   ): Promise<TeslaResponse> {
     const token = await this.oauth.getAccessToken();
     try {
-      return await this.http.request({ ...input, token }, viaProxy);
+      const result = await this.http.request({ ...input, token }, viaProxy);
+      await this.recordBilledIfNeeded(input.path, result.status);
+      return result;
     } catch (error) {
       if (!retried && error instanceof AppError && error.details?.status === 401) {
         await this.oauth.refreshAfterUnauthorized(token);
         return this.userRequest(input, viaProxy, true);
       }
+      if (error instanceof AppError && typeof error.details?.status === "number") {
+        await this.recordBilledIfNeeded(input.path, error.details.status);
+      }
       throw error;
     }
+  }
+
+  private async recordBilledIfNeeded(path: string, status: number): Promise<void> {
+    if (!this.usage || status >= 500) {
+      return;
+    }
+    const kind = billedCallKind(path);
+    if (!kind) {
+      return;
+    }
+    await this.usage.recordBilled(kind);
   }
 
   async energyPost(siteId: string, action: string, body: Record<string, unknown>): Promise<unknown> {

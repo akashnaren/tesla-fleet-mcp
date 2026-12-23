@@ -7,5 +7,6 @@ coverage/
 *.key
 tokens.json
 .tokens.json
+usage.json
 config/*.pem
 .DS_Store

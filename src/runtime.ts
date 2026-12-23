@@ -1,15 +1,22 @@
 import { OAuthClient } from "./auth/oauth.js";
 import { FileTokenStore, MemoryTokenStore, type TokenStore } from "./auth/token-store.js";
 import { loadConfig } from "./config.js";
+import { VehiclePoller } from "./poller.js";
+import { SnapshotStore } from "./snapshot-store.js";
 import { TeslaClient } from "./tesla/client.js";
 import { TeslaHttp } from "./tesla/http.js";
 import type { AppConfig } from "./types.js";
+import { UsageStore } from "./usage-store.js";
 
 export interface Runtime {
   config: AppConfig;
   oauth: OAuthClient;
   client: TeslaClient;
   store: TokenStore;
+  usage: UsageStore;
+  snapshots: SnapshotStore;
+  poller: VehiclePoller;
+  fetchImpl: typeof fetch;
 }
 
 export function createRuntime(
@@ -38,6 +45,18 @@ export function createRuntime(
     },
     config.httpTimeoutMs,
   );
-  const client = new TeslaClient(config, oauth, http);
-  return { config, oauth, client, store };
+  const usage = new UsageStore(config.usageFile, config.liveReadDailyCap);
+  const snapshots = new SnapshotStore();
+  const client = new TeslaClient(config, oauth, http, usage);
+  const runtime = {
+    config,
+    oauth,
+    client,
+    store,
+    usage,
+    snapshots,
+    fetchImpl,
+  } as Runtime;
+  runtime.poller = new VehiclePoller(runtime, fetchImpl);
+  return runtime;
 }

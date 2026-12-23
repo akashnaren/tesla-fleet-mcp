@@ -1,6 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import * as z from "zod/v4";
-import { assertEnergyAccess, effectiveSafety } from "../client-context.js";
+import { assertEnergyAccess, effectiveSafety, vehicleAllowed } from "../client-context.js";
+import { fetchCachedVehicleData, fetchOnDemandVehicleData, fetchVehicleLocation } from "../live-reads.js";
 import type { Runtime } from "../runtime.js";
 import { assertSafeToExecute, safetyLevelFor } from "../safety.js";
 import { COMMANDS, commandInputSchema } from "./commands.js";
@@ -11,6 +12,10 @@ export const REQUIRED_READ_TOOLS = [
   "list_vehicles",
   "get_vehicle",
   "get_vehicle_data",
+  "get_vehicle_data_cached",
+  "get_vehicle_snapshot",
+  "get_vehicle_location",
+  "get_api_usage",
   "fleet_status",
   "mobile_enabled",
   "nearby_charging_sites",
@@ -52,7 +57,10 @@ export const REQUIRED_READ_TOOLS = [
 export function registerTools(server: McpServer, runtime: Runtime): void {
   const { client, config } = runtime;
 
-  const read = async (fn: () => Promise<unknown>, mode: "default" | "charging" | "account" | "products" = "default") => {
+  const read = async (
+    fn: () => Promise<unknown>,
+    mode: "default" | "charging" | "account" | "products" | "profile" = "default",
+  ) => {
     try {
       return jsonResult(await client.restrictToAllowedVehicles(await fn(), mode));
     } catch (error) {
@@ -89,7 +97,7 @@ export function registerTools(server: McpServer, runtime: Runtime): void {
     "get_vehicle_data",
     {
       description:
-        "Fetch live vehicle data. Optional endpoints filter is a semicolon-separated list such as charge_state;climate_state;location_data.",
+        "Fetch live vehicle data only while the car is online. Never wakes the car. After the daily live-read cap, or when the car is asleep or offline, returns the cached snapshot instead. Optional endpoints filter is a semicolon-separated list such as charge_state;climate_state. Location belongs on get_vehicle_location.",
       inputSchema: {
         vehicle: vehicleField,
         endpoints: z.string().optional().describe("Semicolon-separated vehicle_data endpoints"),
@@ -98,10 +106,69 @@ export function registerTools(server: McpServer, runtime: Runtime): void {
     async ({ vehicle, endpoints }) =>
       read(async () => {
         const selected = await client.resolveVehicle(vehicle);
-        return client.fleetGet(`/api/1/vehicles/${encodeURIComponent(selected.vin)}/vehicle_data`, {
-          endpoints,
-        });
+        return fetchOnDemandVehicleData(runtime, selected, endpoints);
       }),
+  );
+
+  server.registerTool(
+    "get_vehicle_data_cached",
+    {
+      description:
+        "Read last-reported cached vehicle data. Works while the car is asleep or offline and never wakes it. Returns each block timestamp. 404 means no cache; 412 means the vehicle does not support cached data. This call is not charged.",
+      inputSchema: { vehicle: vehicleField },
+    },
+    async ({ vehicle }) =>
+      read(async () => {
+        const selected = await client.resolveVehicle(vehicle);
+        return fetchCachedVehicleData(runtime, selected);
+      }),
+  );
+
+  server.registerTool(
+    "get_vehicle_snapshot",
+    {
+      description:
+        "Return the in-process cached snapshot for allowed vehicles, including fetched_at, block timestamps, data age, and a stale flag. Does not call Tesla.",
+      inputSchema: { vehicle: vehicleField },
+    },
+    async ({ vehicle }) =>
+      readPassthrough(async () => {
+        if (vehicle) {
+          const selected = await client.resolveVehicle(vehicle);
+          const snapshot = runtime.snapshots.serve(selected.vin, config);
+          if (!snapshot) {
+            return { snapshot: null, message: "No snapshot yet. Call get_vehicle_data_cached or enable TESLA_POLLER." };
+          }
+          return snapshot;
+        }
+        const allowed = await client.listVehicles();
+        return runtime.snapshots
+          .serveAll(config)
+          .filter((snapshot) => allowed.some((item) => item.vin === snapshot.vin) && vehicleAllowed(snapshot.vin, snapshot.display_name));
+      }),
+  );
+
+  server.registerTool(
+    "get_vehicle_location",
+    {
+      description:
+        "Fetch live location_data. Only works while the car is online and never wakes it. A live location read shows a location-sharing icon on the car. Location is not available from vehicle_data_cached.",
+      inputSchema: { vehicle: vehicleField },
+    },
+    async ({ vehicle }) =>
+      read(async () => {
+        const selected = await client.resolveVehicle(vehicle);
+        return fetchVehicleLocation(runtime, selected);
+      }),
+  );
+
+  server.registerTool(
+    "get_api_usage",
+    {
+      description:
+        "Report locally counted billed Fleet calls for today and this month: live vehicle_data, commands, and wakes. List and vehicle_data_cached reads are not charged and are omitted.",
+    },
+    async () => readPassthrough(async () => runtime.usage.snapshot()),
   );
 
   server.registerTool(
@@ -176,13 +243,13 @@ export function registerTools(server: McpServer, runtime: Runtime): void {
   vinQuery(server, runtime, "options", "Get vehicle option details.", "/api/1/dx/vehicles/options");
 
   server.registerTool("user_me", { description: "Get the authenticated Tesla user profile." }, async () =>
-    read(async () => client.fleetGet("/api/1/users/me"), "account"),
+    read(async () => client.fleetGet("/api/1/users/me"), "profile"),
   );
   server.registerTool("user_region", { description: "Get the user's region and Fleet API base URL." }, async () =>
-    read(async () => client.fleetGet("/api/1/users/region"), "account"),
+    read(async () => client.fleetGet("/api/1/users/region"), "profile"),
   );
   server.registerTool("user_feature_config", { description: "Get user feature flags." }, async () =>
-    read(async () => client.fleetGet("/api/1/users/feature_config"), "account"),
+    read(async () => client.fleetGet("/api/1/users/feature_config"), "profile"),
   );
   server.registerTool("user_orders", { description: "Get active user orders." }, async () =>
     read(async () => client.fleetGet("/api/1/users/orders"), "account"),
@@ -374,7 +441,15 @@ export function registerTools(server: McpServer, runtime: Runtime): void {
       description:
         "Report config health, region, proxy reachability, and token expiry. Never returns secrets or tokens.",
     },
-    async () => readPassthrough(async () => client.status()),
+    async () =>
+      readPassthrough(async () => ({
+        ...(await client.status()),
+        usage: await runtime.usage.snapshot(),
+        poller: {
+          enabled: config.pollerEnabled,
+          snapshots: runtime.snapshots.list().length,
+        },
+      })),
   );
 
   for (const command of COMMANDS) {

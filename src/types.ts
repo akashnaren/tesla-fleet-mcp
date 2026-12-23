@@ -53,6 +53,12 @@ export interface AppConfig {
   mcpSessionMax: number;
   httpTimeoutMs: number;
   partnerDomain: string | undefined;
+  pollerEnabled: boolean;
+  pollerDayIntervalMs: number;
+  pollerNightIntervalMs: number;
+  liveReadDailyCap: number;
+  usageFile: string | undefined;
+  snapshotWebhookUrl: string | undefined;
 }
 
 export interface JsonObject {

@@ -14,7 +14,7 @@ export interface VehicleAllowlist {
   knownIds: Set<string>;
 }
 
-export type AllowlistFilterMode = "default" | "charging" | "account" | "products";
+export type AllowlistFilterMode = "default" | "charging" | "account" | "products" | "profile";
 
 export function isVinShaped(value: string): boolean {
   return VIN_PATTERN.test(value.trim());
@@ -101,10 +101,16 @@ function filterArrayItem(item: unknown, allowlist: VehicleAllowlist, mode: Allow
     return filterValue(item, allowlist, mode, false, undefined);
   }
   const record = item as Record<string, unknown>;
-  if (mode === "products" && isEnergySiteRecord(record) && !hasVehicleIdentity(record, allowlist)) {
+  if (mode === "products" && isEnergySiteRecord(record) && !hasVehicleIdentity(record)) {
     return referencesDisallowedVin(record, allowlist)
       ? DROP
       : filterValue(record, allowlist, "default", false, undefined);
+  }
+  if (mode === "profile") {
+    if (isVehicleRecord(record) && !positivelyMatched(record, allowlist)) {
+      return DROP;
+    }
+    return filterValue(record, allowlist, "profile", false, undefined);
   }
   if ((mode === "charging" || mode === "account") && !positivelyMatched(record, allowlist)) {
     return DROP;
@@ -116,19 +122,48 @@ function filterArrayItem(item: unknown, allowlist: VehicleAllowlist, mode: Allow
 }
 
 function shouldDropRecord(record: Record<string, unknown>, allowlist: VehicleAllowlist, mode: AllowlistFilterMode): boolean {
+  if (mode === "profile") {
+    if (isVehicleRecord(record) && !positivelyMatched(record, allowlist)) {
+      return true;
+    }
+    if (hasVehicleIdentity(record) && !positivelyMatched(record, allowlist)) {
+      return true;
+    }
+    return false;
+  }
   if (referencesDisallowedVin(record, allowlist)) {
     return true;
   }
-  if (mode === "products" && isEnergySiteRecord(record) && !hasVehicleIdentity(record, allowlist)) {
+  if (mode === "products" && isEnergySiteRecord(record) && !hasVehicleIdentity(record)) {
     return false;
   }
-  if (hasVehicleIdentity(record, allowlist) && !positivelyMatched(record, allowlist)) {
+  if (hasVehicleIdentity(record) && !positivelyMatched(record, allowlist)) {
     return true;
   }
-  if (objectLooksLikeUnidentifiedVehicleRecord(record, allowlist) && !positivelyMatched(record, allowlist)) {
+  if (objectLooksLikeUnidentifiedVehicleRecord(record) && !positivelyMatched(record, allowlist)) {
+    return true;
+  }
+  if (isVehicleScopedRecord(record) && !positivelyMatched(record, allowlist)) {
     return true;
   }
   return false;
+}
+
+function isVehicleScopedRecord(record: Record<string, unknown>): boolean {
+  if (isVehicleRecord(record)) {
+    return true;
+  }
+  if (isEnergySiteRecord(record)) {
+    return false;
+  }
+  const keys = Object.keys(record).map((key) => normalizeKey(key));
+  return (
+    keys.includes("sessionid") ||
+    keys.includes("contentid") ||
+    keys.includes("invoiceid") ||
+    keys.includes("orderid") ||
+    keys.includes("chargeid")
+  );
 }
 
 function positivelyMatched(record: Record<string, unknown>, allowlist: VehicleAllowlist): boolean {
@@ -139,7 +174,7 @@ function positivelyMatched(record: Record<string, unknown>, allowlist: VehicleAl
   if (vins.length > 0) {
     return vins.every((vin) => allowlist.vins.has(vin));
   }
-  return recordVehicleIds(record, allowlist).some((id) => allowlist.ids.has(id));
+  return recordVehicleIds(record).some((id) => allowlist.ids.has(id));
 }
 
 function recordVins(record: Record<string, unknown>): string[] {
@@ -152,7 +187,7 @@ function recordVins(record: Record<string, unknown>): string[] {
   return vins;
 }
 
-function recordVehicleIds(record: Record<string, unknown>, allowlist: VehicleAllowlist): string[] {
+function recordVehicleIds(record: Record<string, unknown>): string[] {
   const ids: string[] = [];
   const vehicleRecord = isVehicleRecord(record);
   for (const [key, value] of Object.entries(record)) {
@@ -168,7 +203,7 @@ function recordVehicleIds(record: Record<string, unknown>, allowlist: VehicleAll
       ids.push(normalized);
       continue;
     }
-    if (lowered === "id" && (vehicleRecord || allowlist.knownIds.has(normalized))) {
+    if (lowered === "id" && vehicleRecord) {
       ids.push(normalized);
     }
   }
@@ -179,8 +214,8 @@ function isVehicleRecord(record: Record<string, unknown>): boolean {
   return Object.keys(record).some((key) => VEHICLE_RECORD_KEYS.has(normalizeKey(key)));
 }
 
-function hasVehicleIdentity(record: Record<string, unknown>, allowlist: VehicleAllowlist): boolean {
-  return recordVins(record).length > 0 || recordVehicleIds(record, allowlist).length > 0;
+function hasVehicleIdentity(record: Record<string, unknown>): boolean {
+  return recordVins(record).length > 0 || recordVehicleIds(record).length > 0;
 }
 
 function isEnergySiteRecord(record: Record<string, unknown>): boolean {
@@ -188,8 +223,8 @@ function isEnergySiteRecord(record: Record<string, unknown>): boolean {
   return keys.includes("energysiteid") || keys.includes("resourcetype");
 }
 
-function objectLooksLikeUnidentifiedVehicleRecord(record: Record<string, unknown>, allowlist: VehicleAllowlist): boolean {
-  if (hasVehicleIdentity(record, allowlist)) {
+function objectLooksLikeUnidentifiedVehicleRecord(record: Record<string, unknown>): boolean {
+  if (hasVehicleIdentity(record)) {
     return false;
   }
   const keys = Object.keys(record).map((key) => normalizeKey(key));

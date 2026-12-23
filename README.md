@@ -6,7 +6,7 @@ Portable Tesla Fleet API Agent Plugin: MCP server, skill, OAuth helper, and sign
 
 - Agent Plugin files: `plugin.json`, `mcp.json`, `skills/tesla-fleet/SKILL.md`
 - Env secret names are declared in `plugin.json` under `extensions["org.agent-plugins.env"].variables` because the Agent Plugins 1.0.0 manifest schema is closed and does not allow a top-level `variables` field.
-- MCP tools for vehicles, commands, user, charging, energy, partner, and `tesla_status`
+- MCP tools for vehicles, commands, user, charging, energy, partner, cached snapshots, and `tesla_status`
 - Transports: `MCP_TRANSPORT=stdio` (default) and `MCP_TRANSPORT=http` (Streamable HTTP on `PORT`, default 3000)
 - Safety gates: confirmations, sensitive-command allowlist, and read-only mode
 - Primary self-hosting path: Raspberry Pi + Docker Compose + Tailscale Funnel or Cloudflare Tunnel
@@ -18,7 +18,7 @@ Portable Tesla Fleet API Agent Plugin: MCP server, skill, OAuth helper, and sign
 3. Register the partner account in each region you use.
 4. Pair the virtual key: `https://www.tesla.com/_ak/<domain>`.
 5. Run [tesla-http-proxy](https://github.com/teslamotors/vehicle-command) for Vehicle Command Protocol signing.
-6. Node 20 or newer for the local stdio plugin. Docker images and CI use Node 22 LTS.
+6. Node 20 or newer for the local stdio plugin. Docker images and CI use Node 22 LTS. Node 20 is not in the CI matrix.
 
 Copy `.env.example` to `.env` and fill in secrets. Never commit tokens, client secrets, or private keys.
 
@@ -94,14 +94,31 @@ If the proxy uses a private CA, set `TESLA_PROXY_CA` to the cert file. `mcp.json
 
 | Setting | Effect |
 | --- | --- |
-| default | Reads are free. Commands need `confirm: true`. |
+| default | Reads need no confirmation. Commands need `confirm: true`. |
 | `TESLA_ALLOW_SENSITIVE_COMMANDS=1` | Allows high-impact commands when `confirm: true`: `door_unlock`, `actuate_trunk`, `remote_start_drive`, `window_control`, `erase_user_data`, `trigger_homelink`, `set_pin_to_drive`, `reset_pin_to_drive_pin`, `clear_pin_to_drive_admin`, `set_valet_mode`, `reset_valet_pin`, `speed_limit_activate`, `speed_limit_deactivate`, `speed_limit_set_limit`, `speed_limit_clear_pin`, `charge_port_door_open`, `sun_roof_control` with `state: "vent"`, and `set_sentry_mode` with `on: false`. |
 | `TESLA_READ_ONLY=1` | Hard-blocks every write. This is a global ceiling no client token can bypass. |
 | per-token `read_only: true` | Further restricts that client even when the server is writable. |
 | per-token `allow_sensitive_commands` | When set, governs that client's sensitive commands. `false` tightens access; `true` allows sensitive commands for that client even if the global flag is off. |
 | per-token `allow_energy` | Required for a client with `allowed_vehicles` to use energy-site tools. Without it, `energy_products` and every `energy_*` tool is denied. Clients without `allowed_vehicles` keep energy access. |
 | `MCP_SESSION_IDLE_TTL_MS` / `MCP_SESSION_MAX` | Streamable HTTP session idle lifetime and cap. At the cap the server evicts only that client's idle sessions, or returns 503. It never evicts another client's live session. |
-| `TESLA_HTTP_TIMEOUT_MS` | Timeout for outgoing Tesla and OAuth requests. Defaults to 15000. A timed-out refresh releases the refresh lock and leaves the token file unchanged. |
+| `TESLA_HTTP_TIMEOUT_MS` | Timeout for outgoing Tesla, OAuth, proxy, poller, and webhook requests, including reading the response body. Defaults to 15000. Compose passes this through. A timed-out refresh releases the refresh lock and leaves the token file unchanged. |
+| `TESLA_POLLER` | Optional cached-data poller. Off unless set to `1`. Never calls `wake_up`. |
+
+## Cached snapshots and the optional poller
+
+`GET /api/1/vehicles` and `GET /api/1/vehicles/{vin}/vehicle_data_cached` have no Tesla pricing category and are not charged. Live `vehicle_data`, commands, and wakes are billed. The local usage meter counts only those billed calls, per UTC day and month, and persists them in `TESLA_USAGE_FILE` (or `usage.json` beside `TESLA_TOKENS_FILE`). `get_api_usage` reports the counts. List and cached reads are omitted from that budget.
+
+`get_vehicle_data_cached` reads Tesla's last-reported subset of `charge_state`, `climate_state`, `gui_settings`, and `vehicle_state`. It works while the car is asleep or offline and never wakes the car. Each block timestamp is returned so callers can see data age. HTTP 404 means no cache is stored. HTTP 412 means the vehicle does not support cached data. Location, `drive_state`, and media are not in the cached payload.
+
+The poller stays off by default. When `TESLA_POLLER=1`, it runs inside the MCP process, reuses the existing Tesla client and token store, and never writes the token file itself. Each tick makes one `GET /api/1/vehicles` plus one `vehicle_data_cached` call per vehicle. It never calls `wake_up` and never issues live `vehicle_data`. Default cadence is every 15 minutes from 07:00 to 20:00 America/Los_Angeles and every 60 minutes from 20:00 to 07:00 if the host is up. Override with `TESLA_POLLER_DAY_INTERVAL_MS` and `TESLA_POLLER_NIGHT_INTERVAL_MS`. HTTP 429 backs off using `Retry-After`. Other 4xx responses are not loop-retried. SIGTERM and SIGINT stop the poller before the token file is flushed.
+
+Snapshots are served through MCP, so per-client `allowed_vehicles` still applies. Each snapshot includes `fetched_at`, block timestamps, data age, and a `stale` flag when the snapshot is older than twice the current cadence. `get_vehicle_snapshot` reads the in-process store and does not call Tesla.
+
+On-demand live `vehicle_data` runs only while the car is online and never wakes it. `TESLA_LIVE_READ_DAILY_CAP` defaults to 20 live reads per UTC day across all vehicles and survives restarts. After the cap, or when the car is asleep, `get_vehicle_data` returns the cached snapshot. Location comes only from `get_vehicle_location`, which issues live `vehicle_data` with `location_data` while the car is online. That live location read shows a location-sharing icon on the car.
+
+`TESLA_SNAPSHOT_WEBHOOK_URL` is optional and operator-only. The webhook bypasses per-client allowlists. It posts only when a snapshot changes, includes data age, and never includes tokens. The URL must be https, must not include credentials, must not resolve to loopback or private addresses, redirects are not followed, and the request times out with `TESLA_HTTP_TIMEOUT_MS`.
+
+Fleet Telemetry can later replace the poller as the snapshot source. This release does not implement telemetry streaming.
 
 ## Token file persistence
 
@@ -147,7 +164,7 @@ MCP_TRUST_PROXY=1
 docker compose up --build -d
 ```
 
-Compose stores rotated Tesla tokens in the named volume `tesla-data` at `/data/tokens.json` and reads proxy certs from `./config`. MCP listens on `127.0.0.1:3000`. The container entrypoint fixes `/data` ownership so named volumes and bind mounts work with `USER node`.
+Compose stores rotated Tesla tokens in the named volume `tesla-data` at `/data/tokens.json`, billed-call counts at `/data/usage.json`, and reads proxy certs from `./config`. The poller stays off unless `TESLA_POLLER=1`. MCP listens on `127.0.0.1:3000`. The container entrypoint fixes `/data` ownership so named volumes and bind mounts work with `USER node`.
 
 5. Publish HTTPS without requiring Tailscale on family devices.
 

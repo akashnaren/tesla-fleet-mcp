@@ -1,5 +1,10 @@
+import { dirname, join } from "node:path";
 import { loadMcpClients } from "./auth/mcp-clients.js";
 import { DEFAULT_HTTP_TIMEOUT_MS } from "./http-timeout.js";
+import {
+  DEFAULT_POLLER_DAY_INTERVAL_MS,
+  DEFAULT_POLLER_NIGHT_INTERVAL_MS,
+} from "./poller-schedule.js";
 import { AUTH_BASE, fleetApiBaseFor, parseRegion } from "./regions.js";
 import type { AppConfig } from "./types.js";
 
@@ -46,7 +51,25 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     mcpSessionMax: parsePositiveInt(env.MCP_SESSION_MAX, 64),
     httpTimeoutMs: parsePositiveInt(env.TESLA_HTTP_TIMEOUT_MS, DEFAULT_HTTP_TIMEOUT_MS),
     partnerDomain: optional(env.TESLA_PARTNER_DOMAIN),
+    pollerEnabled: envFlag(env.TESLA_POLLER),
+    pollerDayIntervalMs: parsePositiveInt(env.TESLA_POLLER_DAY_INTERVAL_MS, DEFAULT_POLLER_DAY_INTERVAL_MS),
+    pollerNightIntervalMs: parsePositiveInt(env.TESLA_POLLER_NIGHT_INTERVAL_MS, DEFAULT_POLLER_NIGHT_INTERVAL_MS),
+    liveReadDailyCap: parsePositiveInt(env.TESLA_LIVE_READ_DAILY_CAP, 20),
+    usageFile: usageFileFromEnv(env),
+    snapshotWebhookUrl: optional(env.TESLA_SNAPSHOT_WEBHOOK_URL),
   };
+}
+
+function usageFileFromEnv(env: NodeJS.ProcessEnv): string | undefined {
+  const explicit = optional(env.TESLA_USAGE_FILE);
+  if (explicit) {
+    return explicit;
+  }
+  const tokensFile = optional(env.TESLA_TOKENS_FILE);
+  if (tokensFile) {
+    return join(dirname(tokensFile), "usage.json");
+  }
+  return undefined;
 }
 
 function parsePositiveInt(value: string | undefined, fallback: number): number {
@@ -78,5 +101,10 @@ export function configHealth(config: AppConfig): Record<string, unknown> {
     read_only: config.readOnly,
     allow_sensitive_commands: config.allowSensitiveCommands,
     transport: config.transport,
+    poller_enabled: config.pollerEnabled,
+    poller_day_interval_ms: config.pollerDayIntervalMs,
+    poller_night_interval_ms: config.pollerNightIntervalMs,
+    live_read_daily_cap: config.liveReadDailyCap,
+    snapshot_webhook_configured: Boolean(config.snapshotWebhookUrl),
   };
 }

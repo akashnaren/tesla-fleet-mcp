@@ -5,6 +5,7 @@ import { logError, logInfo } from "./logger.js";
 import { createRuntime, type Runtime } from "./runtime.js";
 import { startHttp } from "./transports/http.js";
 import { startStdio } from "./transports/stdio.js";
+import { assertSafeWebhookUrl } from "./webhook.js";
 
 async function main(): Promise<void> {
   const argv = process.argv.slice(2);
@@ -15,13 +16,20 @@ async function main(): Promise<void> {
     return;
   }
 
+  await runtime.usage.load();
+  if (runtime.config.snapshotWebhookUrl) {
+    await assertSafeWebhookUrl(runtime.config.snapshotWebhookUrl);
+  }
+
   if (runtime.config.transport === "http") {
     const server = await startHttp(runtime);
+    runtime.poller.start();
     installShutdown(runtime, server);
     return;
   }
 
   await startStdio(runtime);
+  runtime.poller.start();
   installShutdown(runtime);
 }
 
@@ -47,6 +55,7 @@ function installShutdown(runtime: Runtime, server?: Server): void {
 }
 
 async function gracefulShutdown(runtime: Runtime, server?: Server): Promise<void> {
+  await runtime.poller.stop();
   if (server) {
     await new Promise<void>((resolve, reject) => {
       server.close((error) => (error ? reject(error) : resolve()));
@@ -54,6 +63,7 @@ async function gracefulShutdown(runtime: Runtime, server?: Server): Promise<void
   }
   await runtime.oauth.waitForIdle();
   await runtime.store.flush?.();
+  await runtime.usage.flush();
 }
 
 main().catch((error: unknown) => {
