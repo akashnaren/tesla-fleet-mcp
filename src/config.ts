@@ -1,0 +1,110 @@
+import { dirname, join } from "node:path";
+import { loadMcpClients } from "./auth/mcp-clients.js";
+import { DEFAULT_HTTP_TIMEOUT_MS } from "./http-timeout.js";
+import {
+  DEFAULT_POLLER_DAY_INTERVAL_MS,
+  DEFAULT_POLLER_NIGHT_INTERVAL_MS,
+} from "./poller-schedule.js";
+import { AUTH_BASE, fleetApiBaseFor, parseRegion } from "./regions.js";
+import type { AppConfig } from "./types.js";
+
+function envFlag(value: string | undefined): boolean {
+  if (!value) {
+    return false;
+  }
+  const normalized = value.trim().toLowerCase();
+  return normalized === "1" || normalized === "true" || normalized === "yes";
+}
+
+function optional(value: string | undefined): string | undefined {
+  const trimmed = value?.trim();
+  return trimmed ? trimmed : undefined;
+}
+
+export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
+  const region = parseRegion(env.TESLA_REGION);
+  const transportRaw = (env.MCP_TRANSPORT ?? "stdio").trim().toLowerCase();
+  const transport = transportRaw === "http" ? "http" : "stdio";
+  const port = Number.parseInt(env.PORT ?? "3000", 10);
+
+  return {
+    clientId: optional(env.TESLA_CLIENT_ID),
+    clientSecret: optional(env.TESLA_CLIENT_SECRET),
+    refreshToken: optional(env.TESLA_REFRESH_TOKEN),
+    tokensFile: optional(env.TESLA_TOKENS_FILE),
+    region,
+    fleetApiBase: fleetApiBaseFor(region, optional(env.TESLA_FLEET_API_BASE)),
+    authBase: (optional(env.TESLA_AUTH_BASE) ?? AUTH_BASE).replace(/\/$/, ""),
+    proxyUrl: optional(env.TESLA_PROXY_URL)?.replace(/\/$/, ""),
+    proxyCaFile: optional(env.TESLA_PROXY_CA),
+    proxyInsecure: envFlag(env.TESLA_PROXY_INSECURE),
+    defaultVehicle: optional(env.TESLA_DEFAULT_VEHICLE),
+    readOnly: envFlag(env.TESLA_READ_ONLY),
+    allowSensitiveCommands: envFlag(env.TESLA_ALLOW_SENSITIVE_COMMANDS),
+    transport,
+    port: Number.isFinite(port) && port >= 0 ? port : 3000,
+    mcpAuthToken: optional(env.MCP_AUTH_TOKEN),
+    mcpAuthTokens: loadMcpClients(env),
+    mcpAllowedOrigins: parseAllowedOrigins(env.MCP_ALLOWED_ORIGINS),
+    mcpTrustProxy: envFlag(env.MCP_TRUST_PROXY),
+    mcpSessionIdleTtlMs: parsePositiveInt(env.MCP_SESSION_IDLE_TTL_MS, 30 * 60 * 1000),
+    mcpSessionMax: parsePositiveInt(env.MCP_SESSION_MAX, 64),
+    httpTimeoutMs: parsePositiveInt(env.TESLA_HTTP_TIMEOUT_MS, DEFAULT_HTTP_TIMEOUT_MS),
+    partnerDomain: optional(env.TESLA_PARTNER_DOMAIN),
+    pollerEnabled: envFlag(env.TESLA_POLLER),
+    pollerDayIntervalMs: parsePositiveInt(env.TESLA_POLLER_DAY_INTERVAL_MS, DEFAULT_POLLER_DAY_INTERVAL_MS),
+    pollerNightIntervalMs: parsePositiveInt(env.TESLA_POLLER_NIGHT_INTERVAL_MS, DEFAULT_POLLER_NIGHT_INTERVAL_MS),
+    liveReadDailyCap: parsePositiveInt(env.TESLA_LIVE_READ_DAILY_CAP, 20),
+    usageFile: usageFileFromEnv(env),
+    snapshotWebhookUrl: optional(env.TESLA_SNAPSHOT_WEBHOOK_URL),
+  };
+}
+
+function usageFileFromEnv(env: NodeJS.ProcessEnv): string | undefined {
+  const explicit = optional(env.TESLA_USAGE_FILE);
+  if (explicit) {
+    return explicit;
+  }
+  const tokensFile = optional(env.TESLA_TOKENS_FILE);
+  if (tokensFile) {
+    return join(dirname(tokensFile), "usage.json");
+  }
+  return undefined;
+}
+
+function parsePositiveInt(value: string | undefined, fallback: number): number {
+  const parsed = Number.parseInt(value ?? "", 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+function parseAllowedOrigins(value: string | undefined): string[] {
+  if (!value?.trim()) {
+    return [];
+  }
+  return value
+    .split(",")
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
+export function configHealth(config: AppConfig): Record<string, unknown> {
+  return {
+    region: config.region,
+    fleet_api_base: config.fleetApiBase,
+    has_client_id: Boolean(config.clientId),
+    has_client_secret: Boolean(config.clientSecret),
+    has_refresh_token: Boolean(config.refreshToken),
+    tokens_file_configured: Boolean(config.tokensFile),
+    proxy_configured: Boolean(config.proxyUrl),
+    proxy_url: config.proxyUrl ?? null,
+    default_vehicle_configured: Boolean(config.defaultVehicle),
+    read_only: config.readOnly,
+    allow_sensitive_commands: config.allowSensitiveCommands,
+    transport: config.transport,
+    poller_enabled: config.pollerEnabled,
+    poller_day_interval_ms: config.pollerDayIntervalMs,
+    poller_night_interval_ms: config.pollerNightIntervalMs,
+    live_read_daily_cap: config.liveReadDailyCap,
+    snapshot_webhook_configured: Boolean(config.snapshotWebhookUrl),
+  };
+}

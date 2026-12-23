@@ -1,0 +1,80 @@
+import { AppError, type AppConfig, type SafetyLevel } from "./types.js";
+
+export const SENSITIVE_COMMANDS = [
+  "door_unlock",
+  "actuate_trunk",
+  "remote_start_drive",
+  "window_control",
+  "erase_user_data",
+  "trigger_homelink",
+  "set_pin_to_drive",
+  "reset_pin_to_drive_pin",
+  "clear_pin_to_drive_admin",
+  "set_valet_mode",
+  "reset_valet_pin",
+  "speed_limit_activate",
+  "speed_limit_deactivate",
+  "speed_limit_set_limit",
+  "speed_limit_clear_pin",
+  "charge_port_door_open",
+] as const;
+
+export function safetyLevelFor(
+  toolName: string,
+  kind: "read" | "write",
+  args: Record<string, unknown> = {},
+): SafetyLevel {
+  if (kind === "read") {
+    return "read";
+  }
+  if ((SENSITIVE_COMMANDS as readonly string[]).includes(toolName)) {
+    return "sensitive";
+  }
+  if (toolName === "sun_roof_control" && args.state === "vent") {
+    return "sensitive";
+  }
+  if (toolName === "set_sentry_mode" && args.on === false) {
+    return "sensitive";
+  }
+  return "command";
+}
+
+export function assertSafeToExecute(
+  config: Pick<AppConfig, "readOnly" | "allowSensitiveCommands">,
+  toolName: string,
+  level: SafetyLevel,
+  confirm: boolean | undefined,
+): void {
+  switch (level) {
+    case "read":
+      return;
+    case "command":
+    case "sensitive":
+      break;
+    default: {
+      const exhaustive: never = level;
+      throw new AppError("invalid_safety_level", `Unhandled safety level: ${String(exhaustive)}`);
+    }
+  }
+
+  if (config.readOnly) {
+    throw new AppError(
+      "read_only",
+      `TESLA_READ_ONLY=1 blocks write tool '${toolName}'. Unset TESLA_READ_ONLY to allow commands.`,
+    );
+  }
+
+  if (level === "sensitive" && !config.allowSensitiveCommands) {
+    throw new AppError(
+      "sensitive_blocked",
+      `High-impact command '${toolName}' requires TESLA_ALLOW_SENSITIVE_COMMANDS=1 and confirm: true.`,
+    );
+  }
+
+  if (confirm !== true) {
+    throw new AppError(
+      "confirm_required",
+      `Command '${toolName}' requires confirm: true. Re-run the tool with confirm set to true after reviewing the action.`,
+    );
+  }
+}

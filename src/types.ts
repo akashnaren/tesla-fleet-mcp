@@ -1,0 +1,78 @@
+export type TeslaRegion = "na" | "eu" | "cn";
+
+export type SafetyLevel = "read" | "command" | "sensitive";
+
+export interface VehicleSummary {
+  id: string;
+  vehicle_id: string;
+  vin: string;
+  display_name: string;
+  state: string;
+  access_type: string | null;
+  api_version: number | null;
+}
+
+export interface TokenSet {
+  access_token: string;
+  refresh_token: string;
+  expires_at: number;
+  token_type: string;
+}
+
+export interface McpClientProfile {
+  id: string;
+  token: string;
+  defaultVehicle: string | undefined;
+  readOnly: boolean | undefined;
+  allowSensitiveCommands: boolean | undefined;
+  allowedVehicles: string[] | undefined;
+  allowEnergy: boolean | undefined;
+}
+
+export interface AppConfig {
+  clientId: string | undefined;
+  clientSecret: string | undefined;
+  refreshToken: string | undefined;
+  tokensFile: string | undefined;
+  region: TeslaRegion;
+  fleetApiBase: string;
+  authBase: string;
+  proxyUrl: string | undefined;
+  proxyCaFile: string | undefined;
+  proxyInsecure: boolean;
+  defaultVehicle: string | undefined;
+  readOnly: boolean;
+  allowSensitiveCommands: boolean;
+  transport: "stdio" | "http";
+  port: number;
+  mcpAuthToken: string | undefined;
+  mcpAuthTokens: McpClientProfile[];
+  mcpAllowedOrigins: string[];
+  mcpTrustProxy: boolean;
+  mcpSessionIdleTtlMs: number;
+  mcpSessionMax: number;
+  httpTimeoutMs: number;
+  partnerDomain: string | undefined;
+  pollerEnabled: boolean;
+  pollerDayIntervalMs: number;
+  pollerNightIntervalMs: number;
+  liveReadDailyCap: number;
+  usageFile: string | undefined;
+  snapshotWebhookUrl: string | undefined;
+}
+
+export interface JsonObject {
+  [key: string]: unknown;
+}
+
+export class AppError extends Error {
+  readonly code: string;
+  readonly details: JsonObject | undefined;
+
+  constructor(code: string, message: string, details?: JsonObject) {
+    super(message);
+    this.name = "AppError";
+    this.code = code;
+    this.details = details;
+  }
+}

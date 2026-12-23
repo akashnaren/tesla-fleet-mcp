@@ -1,0 +1,60 @@
+services:
+  tesla-http-proxy:
+    image: tesla/vehicle-command:latest
+    command:
+      - -tls-key
+      - /config/tls-key.pem
+      - -cert
+      - /config/tls-cert.pem
+      - -key-file
+      - /config/fleet-key.pem
+      - -host
+      - 0.0.0.0
+      - -port
+      - "4443"
+    volumes:
+      - ./config:/config:ro
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+
+  mcp:
+    build: .
+    depends_on:
+      - tesla-http-proxy
+    ports:
+      - "127.0.0.1:3000:3000"
+    environment:
+      MCP_TRANSPORT: http
+      PORT: "3000"
+      MCP_AUTH_TOKEN: ${MCP_AUTH_TOKEN:-}
+      MCP_AUTH_TOKENS: ${MCP_AUTH_TOKENS:-}
+      MCP_AUTH_TOKENS_FILE: ${MCP_AUTH_TOKENS_FILE:-}
+      MCP_ALLOWED_ORIGINS: ${MCP_ALLOWED_ORIGINS:-localhost,127.0.0.1}
+      MCP_TRUST_PROXY: ${MCP_TRUST_PROXY:-0}
+      MCP_SESSION_IDLE_TTL_MS: ${MCP_SESSION_IDLE_TTL_MS:-1800000}
+      MCP_SESSION_MAX: ${MCP_SESSION_MAX:-64}
+      TESLA_HTTP_TIMEOUT_MS: ${TESLA_HTTP_TIMEOUT_MS:-15000}
+      TESLA_CLIENT_ID: ${TESLA_CLIENT_ID}
+      TESLA_CLIENT_SECRET: ${TESLA_CLIENT_SECRET}
+      TESLA_REFRESH_TOKEN: ${TESLA_REFRESH_TOKEN}
+      TESLA_TOKENS_FILE: /data/tokens.json
+      TESLA_REGION: ${TESLA_REGION:-na}
+      TESLA_PROXY_URL: https://tesla-http-proxy:4443
+      TESLA_PROXY_CA: /config/tls-cert.pem
+      TESLA_DEFAULT_VEHICLE: ${TESLA_DEFAULT_VEHICLE:-}
+      TESLA_READ_ONLY: ${TESLA_READ_ONLY:-0}
+      TESLA_ALLOW_SENSITIVE_COMMANDS: ${TESLA_ALLOW_SENSITIVE_COMMANDS:-0}
+      TESLA_POLLER: ${TESLA_POLLER:-0}
+      TESLA_POLLER_DAY_INTERVAL_MS: ${TESLA_POLLER_DAY_INTERVAL_MS:-900000}
+      TESLA_POLLER_NIGHT_INTERVAL_MS: ${TESLA_POLLER_NIGHT_INTERVAL_MS:-3600000}
+      TESLA_LIVE_READ_DAILY_CAP: ${TESLA_LIVE_READ_DAILY_CAP:-20}
+      TESLA_USAGE_FILE: /data/usage.json
+      TESLA_SNAPSHOT_WEBHOOK_URL: ${TESLA_SNAPSHOT_WEBHOOK_URL:-}
+    volumes:
+      - ./config:/config:ro
+      - tesla-data:/data
+    restart: unless-stopped
+
+volumes:
+  tesla-data:
