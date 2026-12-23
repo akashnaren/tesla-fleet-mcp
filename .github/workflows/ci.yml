@@ -18,6 +18,11 @@ jobs:
       - run: npm run typecheck
       - run: npm run lint
       - run: npm test
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install z3-solver
+      - run: npm run verify
       - run: npm run build
       - run: npm run validate:plugin
       - name: Fresh-checkout stdio smoke

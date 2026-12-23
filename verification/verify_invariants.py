@@ -1,0 +1,331 @@
+#!/usr/bin/env python3
+"""SMT checks for safety, auth isolation, and OAuth refresh invariants.
+
+Z3 proves the models in this file, not the TypeScript sources. CI also runs
+exhaustive differential tests that compare the live TypeScript functions to
+these same decision rules and fail on drift.
+"""
+
+from __future__ import annotations
+
+import sys
+
+try:
+    from z3 import (
+        And,
+        Bool,
+        BoolVal,
+        If,
+        Implies,
+        Int,
+        Not,
+        Or,
+        Solver,
+        sat,
+        unsat,
+    )
+except ImportError as error:  # pragma: no cover - operator environment
+    sys.stderr.write("z3-solver is required for npm run verify. Install with: pip install z3-solver\n")
+    raise SystemExit(2) from error
+
+
+PROOFS: list[str] = []
+
+
+def prove_unsat(name: str, solver: Solver) -> None:
+    result = solver.check()
+    if result != unsat:
+        raise AssertionError(f"{name}: expected UNSAT, got {result}")
+    PROOFS.append(f"UNSAT {name}")
+    print(f"UNSAT {name}")
+
+
+def prove_sat(name: str, solver: Solver) -> None:
+    result = solver.check()
+    if result != sat:
+        raise AssertionError(f"{name}: expected SAT, got {result}")
+    PROOFS.append(f"SAT {name}")
+    print(f"SAT {name}")
+
+
+def effective_read_only(global_ro, client_ro_set, client_ro):
+    return Or(global_ro, And(client_ro_set, client_ro))
+
+
+def effective_allow_sensitive(global_sens, client_sens_set, client_sens):
+    # Restrictive merge: a client may disable sensitive commands, never enable them.
+    return And(global_sens, Or(Not(client_sens_set), client_sens))
+
+
+def command_allowed(
+    *,
+    blocked,
+    level_read,
+    level_sensitive,
+    global_ro,
+    client_ro_set,
+    client_ro,
+    global_sens,
+    client_sens_set,
+    client_sens,
+    confirm,
+):
+    read_only = effective_read_only(global_ro, client_ro_set, client_ro)
+    allow_sensitive = effective_allow_sensitive(global_sens, client_sens_set, client_sens)
+    mutating_ok = And(
+        Not(read_only),
+        Or(Not(level_sensitive), allow_sensitive),
+        confirm,
+    )
+    return And(Not(blocked), Or(level_read, mutating_ok))
+
+
+def safety_symbols():
+    return {
+        "blocked": Bool("blocked"),
+        "level_read": Bool("level_read"),
+        "level_sensitive": Bool("level_sensitive"),
+        "global_ro": Bool("global_ro"),
+        "client_ro_set": Bool("client_ro_set"),
+        "client_ro": Bool("client_ro"),
+        "global_sens": Bool("global_sens"),
+        "client_sens_set": Bool("client_sens_set"),
+        "client_sens": Bool("client_sens"),
+        "confirm": Bool("confirm"),
+        "global_blocked": Bool("global_blocked"),
+        "client_blocked": Bool("client_blocked"),
+    }
+
+
+def add_safety_domain(solver: Solver, symbols: dict) -> None:
+    solver.add(Implies(symbols["level_read"], Not(symbols["level_sensitive"])))
+    solver.add(symbols["blocked"] == Or(symbols["global_blocked"], symbols["client_blocked"]))
+
+
+def prove_safety() -> None:
+    symbols = safety_symbols()
+    allowed = command_allowed(**{key: symbols[key] for key in (
+        "blocked",
+        "level_read",
+        "level_sensitive",
+        "global_ro",
+        "client_ro_set",
+        "client_ro",
+        "global_sens",
+        "client_sens_set",
+        "client_sens",
+        "confirm",
+    )})
+
+    blocked = Solver()
+    add_safety_domain(blocked, symbols)
+    blocked.add(symbols["blocked"], allowed)
+    prove_unsat("safety.blocked_never_executes", blocked)
+
+    read_only = Solver()
+    add_safety_domain(read_only, symbols)
+    read_only.add(Not(symbols["level_read"]))
+    read_only.add(effective_read_only(symbols["global_ro"], symbols["client_ro_set"], symbols["client_ro"]))
+    read_only.add(allowed)
+    prove_unsat("safety.read_only_blocks_mutating", read_only)
+
+    sensitive = Solver()
+    add_safety_domain(sensitive, symbols)
+    sensitive.add(symbols["level_sensitive"])
+    sensitive.add(
+        Not(
+            And(
+                effective_allow_sensitive(symbols["global_sens"], symbols["client_sens_set"], symbols["client_sens"]),
+                symbols["confirm"],
+                Not(symbols["blocked"]),
+                Not(effective_read_only(symbols["global_ro"], symbols["client_ro_set"], symbols["client_ro"])),
+            )
+        )
+    )
+    sensitive.add(allowed)
+    prove_unsat("safety.sensitive_requires_allow_and_confirm", sensitive)
+
+    widen_ro = Solver()
+    widen_ro.add(symbols["global_ro"])
+    widen_ro.add(Not(effective_read_only(symbols["global_ro"], symbols["client_ro_set"], symbols["client_ro"])))
+    prove_unsat("safety.client_cannot_widen_read_only", widen_ro)
+
+    widen_sens = Solver()
+    widen_sens.add(Not(symbols["global_sens"]))
+    widen_sens.add(effective_allow_sensitive(symbols["global_sens"], symbols["client_sens_set"], symbols["client_sens"]))
+    prove_unsat("safety.client_cannot_widen_allow_sensitive", widen_sens)
+
+    drop_block = Solver()
+    drop_block.add(symbols["global_blocked"])
+    drop_block.add(Not(symbols["blocked"]))
+    drop_block.add(symbols["blocked"] == Or(symbols["global_blocked"], symbols["client_blocked"]))
+    prove_unsat("safety.client_cannot_remove_global_block", drop_block)
+
+    command_ok = Solver()
+    add_safety_domain(command_ok, symbols)
+    command_ok.add(Not(symbols["blocked"]))
+    command_ok.add(Not(symbols["level_read"]))
+    command_ok.add(Not(symbols["level_sensitive"]))
+    command_ok.add(Not(symbols["global_ro"]))
+    command_ok.add(Not(symbols["client_ro_set"]))
+    command_ok.add(symbols["confirm"])
+    command_ok.add(allowed)
+    prove_sat("safety.ordinary_command_can_execute", command_ok)
+
+    sensitive_ok = Solver()
+    add_safety_domain(sensitive_ok, symbols)
+    sensitive_ok.add(Not(symbols["blocked"]))
+    sensitive_ok.add(symbols["level_sensitive"])
+    sensitive_ok.add(Not(symbols["global_ro"]))
+    sensitive_ok.add(Not(symbols["client_ro_set"]))
+    sensitive_ok.add(symbols["global_sens"])
+    sensitive_ok.add(Not(symbols["client_sens_set"]))
+    sensitive_ok.add(symbols["confirm"])
+    sensitive_ok.add(allowed)
+    prove_sat("safety.sensitive_command_can_execute", sensitive_ok)
+
+    broken = Solver()
+    add_safety_domain(broken, symbols)
+    broken_allowed = Or(allowed, symbols["blocked"])
+    broken.add(symbols["blocked"], broken_allowed)
+    prove_sat("safety.broken_blocked_rule_is_caught", broken)
+
+
+def prove_auth() -> None:
+    token_present = Bool("token_present")
+    token_valid = Bool("token_valid")
+    host_allowed = Bool("host_allowed")
+    origin_present = Bool("origin_present")
+    origin_allowed = Bool("origin_allowed")
+    vin_restricted = Bool("vin_restricted")
+    vin_allowed = Bool("vin_allowed")
+    session_present = Bool("session_present")
+    session_owner_matches = Bool("session_owner_matches")
+
+    authenticated = And(token_present, token_valid)
+    origin_ok = Or(Not(origin_present), origin_allowed)
+    request_ok = And(authenticated, host_allowed, origin_ok)
+    vin_ok = Or(Not(vin_restricted), vin_allowed)
+    session_ok = Or(Not(session_present), session_owner_matches)
+    access = And(request_ok, vin_ok, session_ok)
+
+    missing = Solver()
+    missing.add(Not(token_present), access)
+    prove_unsat("auth.missing_token_denied", missing)
+
+    invalid = Solver()
+    invalid.add(Not(token_valid), access)
+    prove_unsat("auth.invalid_token_denied", invalid)
+
+    bad_host = Solver()
+    bad_host.add(Not(host_allowed), access)
+    prove_unsat("auth.disallowed_host_denied", bad_host)
+
+    bad_origin = Solver()
+    bad_origin.add(origin_present, Not(origin_allowed), access)
+    prove_unsat("auth.disallowed_origin_denied", bad_origin)
+
+    bad_vin = Solver()
+    bad_vin.add(vin_restricted, Not(vin_allowed), access)
+    prove_unsat("auth.disallowed_vin_denied", bad_vin)
+
+    stolen_session = Solver()
+    stolen_session.add(session_present, Not(session_owner_matches), access)
+    prove_unsat("auth.foreign_session_denied", stolen_session)
+
+    allowed = Solver()
+    allowed.add(token_present, token_valid, host_allowed, origin_present, origin_allowed)
+    allowed.add(vin_restricted, vin_allowed, session_present, session_owner_matches, access)
+    prove_sat("auth.valid_request_can_proceed", allowed)
+
+    broken = Solver()
+    broken_access = Or(access, Not(token_present))
+    broken.add(Not(token_present), broken_access)
+    prove_sat("auth.broken_missing_token_rule_is_caught", broken)
+
+
+def prove_oauth() -> None:
+    steps = 5
+    stored = [Int(f"stored_{i}") for i in range(steps + 1)]
+    cached = [Int(f"cached_{i}") for i in range(steps + 1)]
+    inflight = [Bool(f"inflight_{i}") for i in range(steps + 1)]
+    start = [Bool(f"start_{i}") for i in range(steps)]
+    succeed = [Bool(f"succeed_{i}") for i in range(steps)]
+    fail = [Bool(f"fail_{i}") for i in range(steps)]
+    stale_write = [Bool(f"stale_write_{i}") for i in range(steps)]
+
+    def transition_constraints(solver: Solver, allow_fail_wipe: bool = False, allow_overlap: bool = False) -> None:
+        solver.add(stored[0] == 1, cached[0] == 1, inflight[0] == BoolVal(False))
+        for i in range(steps):
+            if not allow_fail_wipe:
+                solver.add(stored[i] >= 1)
+            actions = [start[i], succeed[i], fail[i], stale_write[i]]
+            solver.add(Or(*actions))
+            solver.add(If(start[i], 1, 0) + If(succeed[i], 1, 0) + If(fail[i], 1, 0) + If(stale_write[i], 1, 0) == 1)
+            if not allow_overlap:
+                solver.add(Implies(start[i], Not(inflight[i])))
+            solver.add(Implies(succeed[i], inflight[i]))
+            solver.add(Implies(fail[i], inflight[i]))
+            solver.add(
+                inflight[i + 1]
+                == If(start[i], BoolVal(True), If(Or(succeed[i], fail[i]), BoolVal(False), inflight[i]))
+            )
+            if allow_fail_wipe:
+                solver.add(stored[i + 1] == If(succeed[i], stored[i] + 1, If(fail[i], 0, stored[i])))
+            else:
+                solver.add(stored[i + 1] == If(succeed[i], stored[i] + 1, stored[i]))
+            solver.add(cached[i + 1] == If(succeed[i], stored[i] + 1, cached[i]))
+            solver.add(Implies(stale_write[i], stored[i + 1] == stored[i]))
+            solver.add(Not(And(stale_write[i], stored[i + 1] < stored[i])))
+
+    single_flight = Solver()
+    transition_constraints(single_flight)
+    overlap = Or(*[And(start[i], inflight[i]) for i in range(steps)])
+    single_flight.add(overlap)
+    prove_unsat("oauth.single_flight", single_flight)
+
+    monotonic = Solver()
+    transition_constraints(monotonic)
+    decreased = Or(*[stored[i + 1] < stored[i] for i in range(steps)])
+    monotonic.add(decreased)
+    prove_unsat("oauth.stored_token_monotonic", monotonic)
+
+    fail_keeps = Solver()
+    transition_constraints(fail_keeps)
+    wiped = Or(*[And(fail[i], stored[i + 1] != stored[i]) for i in range(steps)])
+    fail_keeps.add(wiped)
+    prove_unsat("oauth.failed_refresh_keeps_stored_token", fail_keeps)
+
+    stale = Solver()
+    transition_constraints(stale)
+    clobber = Or(*[And(stale_write[i], stored[i + 1] != stored[i]) for i in range(steps)])
+    stale.add(clobber)
+    prove_unsat("oauth.stale_write_cannot_clobber_rotated_token", stale)
+
+    rotate = Solver()
+    transition_constraints(rotate)
+    rotate.add(start[0], succeed[1], stored[2] == 2, cached[2] == 2)
+    prove_sat("oauth.successful_refresh_can_rotate", rotate)
+
+    broken_overlap = Solver()
+    transition_constraints(broken_overlap, allow_overlap=True)
+    broken_overlap.add(start[0], inflight[0] == BoolVal(False))
+    broken_overlap.add(start[1], inflight[1])
+    prove_sat("oauth.broken_overlap_rule_is_caught", broken_overlap)
+
+    broken_wipe = Solver()
+    transition_constraints(broken_wipe, allow_fail_wipe=True)
+    broken_wipe.add(start[0], fail[1], stored[2] == 0)
+    prove_sat("oauth.broken_fail_wipe_rule_is_caught", broken_wipe)
+
+
+def main() -> int:
+    prove_safety()
+    prove_auth()
+    prove_oauth()
+    print(f"verified {len(PROOFS)} checks")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

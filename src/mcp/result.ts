@@ -20,7 +20,7 @@ export function errorResult(error: unknown): {
           text: JSON.stringify(
             redactSecrets({
               error: error.code,
-              message: error.message,
+              message: redactText(error.message),
               details: error.details ?? null,
             }),
             null,

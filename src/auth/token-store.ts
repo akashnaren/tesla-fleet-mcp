@@ -1,4 +1,4 @@
-import { open, mkdir, readFile, rename, unlink } from "node:fs/promises";
+import { chmod, open, mkdir, readFile, rename, unlink } from "node:fs/promises";
 import { dirname } from "node:path";
 import { logError } from "../logger.js";
 import type { TokenSet } from "../types.js";
@@ -86,10 +86,23 @@ export class FileTokenStore implements TokenStore {
     }
     try {
       await rename(tempPath, this.path);
+      await chmod(this.path, 0o600);
+      await syncDirectory(dirname(this.path));
     } catch (error) {
       await unlink(tempPath).catch(() => undefined);
       throw error;
     }
+  }
+}
+
+async function syncDirectory(path: string): Promise<void> {
+  const handle = await open(path, "r");
+  try {
+    await handle.sync();
+  } catch {
+    // Some filesystems reject directory fsync; the file fsync + rename still holds.
+  } finally {
+    await handle.close();
   }
 }
 

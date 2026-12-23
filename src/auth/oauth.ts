@@ -190,8 +190,14 @@ export class OAuthClient {
   }
 
   private async persist(tokens: TokenSet): Promise<void> {
-    this.cached = tokens;
-    await this.store.save(tokens);
+    try {
+      await this.store.save(tokens);
+      this.cached = tokens;
+    } catch (error) {
+      // Tesla already rotated the refresh token; keep it in memory even if disk write failed.
+      this.cached = tokens;
+      throw error;
+    }
   }
 
   private async requestToken(body: URLSearchParams, requireRefresh = true): Promise<TokenSet> {
@@ -214,6 +220,7 @@ export class OAuthClient {
         redactText(
           payload.error_description || payload.error || `Token request failed with HTTP ${response.status}`,
         ),
+        { status: response.status },
       );
     }
     if (requireRefresh && !payload.refresh_token && body.get("grant_type") === "authorization_code") {

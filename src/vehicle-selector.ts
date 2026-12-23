@@ -1,6 +1,18 @@
 import { AppError, type VehicleSummary } from "./types.js";
 
-const VIN_PATTERN = /^[A-HJ-NPR-Z0-9]{17}$/i;
+export const VIN_PATTERN = /^[A-HJ-NPR-Z0-9]{17}$/i;
+
+export function isVin(value: string): boolean {
+  return VIN_PATTERN.test(value.trim());
+}
+
+export function assertVin(value: string, field = "vin"): string {
+  const vin = value.trim().toUpperCase();
+  if (!isVin(vin)) {
+    throw new AppError("invalid_vin", `${field} must be a 17-character VIN.`);
+  }
+  return vin;
+}
 
 export function toVehicleSummary(raw: Record<string, unknown>): VehicleSummary {
   return {

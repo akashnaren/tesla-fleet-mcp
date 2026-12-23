@@ -15,7 +15,7 @@ Reads, ordinary commands, and high-impact commands use three tiers. A denylist c
 | `TESLA_READ_ONLY=1` | Hard-blocks every write. This is a global ceiling no client token can bypass. |
 | `TESLA_BLOCKED_COMMANDS` | Comma-separated MCP tool names. Names are trimmed and lowercased. A listed command is rejected with `command_blocked` even when `TESLA_READ_ONLY=0`, `TESLA_ALLOW_SENSITIVE_COMMANDS=1`, and `confirm: true`. An empty entry in the list refuses startup. |
 | per-token `read_only: true` | Further restricts that client even when the server is writable. |
-| per-token `allow_sensitive_commands` | When set, governs that client's sensitive commands. `false` tightens access; `true` allows sensitive commands for that client even if the global flag is off. |
+| per-token `allow_sensitive_commands` | Can only restrict. `false` blocks sensitive commands for that client. `true` does not enable sensitive commands unless `TESLA_ALLOW_SENSITIVE_COMMANDS=1`. |
 | per-token `blocked_commands` | String array of MCP tool names. Unioned with `TESLA_BLOCKED_COMMANDS`. A client can add restrictions and cannot remove a global block. Invalid values refuse startup. |
 | per-token `allow_energy` | Required for a client with `allowed_vehicles` to use energy-site tools. Without it, `energy_products` and every `energy_*` tool is denied. Clients without `allowed_vehicles` keep energy access. |
 | `MCP_SESSION_IDLE_TTL_MS` / `MCP_SESSION_MAX` | Streamable HTTP session idle lifetime and cap. At the cap the server evicts only that client's idle sessions, or returns 503. It never evicts another client's live session. |

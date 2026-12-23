@@ -3,11 +3,12 @@ import type { Server } from "node:http";
 import { runAuthCli } from "./auth/cli.js";
 import { logError, logInfo } from "./logger.js";
 import { createRuntime, type Runtime } from "./runtime.js";
-import { startHttp } from "./transports/http.js";
+import { closeHttp, startHttp } from "./transports/http.js";
 import { startStdio } from "./transports/stdio.js";
 import { assertSafeWebhookUrl } from "./webhook.js";
 
 async function main(): Promise<void> {
+  installProcessGuards();
   const argv = process.argv.slice(2);
   const runtime = createRuntime();
 
@@ -57,13 +58,21 @@ function installShutdown(runtime: Runtime, server?: Server): void {
 async function gracefulShutdown(runtime: Runtime, server?: Server): Promise<void> {
   await runtime.poller.stop();
   if (server) {
-    await new Promise<void>((resolve, reject) => {
-      server.close((error) => (error ? reject(error) : resolve()));
-    });
+    await closeHttp(server);
   }
   await runtime.oauth.waitForIdle();
   await runtime.store.flush?.();
   await runtime.usage.flush();
+}
+
+function installProcessGuards(): void {
+  process.on("unhandledRejection", (reason: unknown) => {
+    logError(reason instanceof Error ? reason.message : String(reason));
+  });
+  process.on("uncaughtException", (error: Error) => {
+    logError(error.message);
+    process.exit(1);
+  });
 }
 
 main().catch((error: unknown) => {

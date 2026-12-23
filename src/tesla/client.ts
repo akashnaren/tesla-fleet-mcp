@@ -173,6 +173,9 @@ export class TeslaClient {
   }
 
   async sendCommand(vin: string, command: string, body: Record<string, unknown> = {}): Promise<unknown> {
+    if (!/^[a-z0-9_]+$/.test(command)) {
+      throw new AppError("invalid_command", "Command name is invalid.");
+    }
     if (this.config.proxyUrl) {
       const result = await this.userRequest(
         {
@@ -247,6 +250,9 @@ export class TeslaClient {
   }
 
   async energyPost(siteId: string, action: string, body: Record<string, unknown>): Promise<unknown> {
+    if (!/^[a-z0-9_]+$/.test(action)) {
+      throw new AppError("invalid_command", "Energy action is invalid.");
+    }
     return this.fleetPost(`/api/1/energy_sites/${encodeURIComponent(siteId)}/${action}`, body);
   }
 

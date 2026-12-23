@@ -4,6 +4,9 @@ const SECRET_KEY_PATTERN =
 const SECRET_VALUE_PATTERN =
   /\b(Bearer\s+[A-Za-z0-9._\-+=/]+|NA_[A-Za-z0-9]+|EU_[A-Za-z0-9]+|CN_[A-Za-z0-9]+)\b/g;
 
+const SECRET_ASSIGNMENT_PATTERN =
+  /\b(authorization|access[_-]?token|refresh[_-]?token|client[_-]?secret|id_token|mcp_auth_token)\b(\s*[:=]\s*)(["']?)([^&\s"',}]+)\3/gi;
+
 export function redactSecrets(value: unknown): unknown {
   if (typeof value === "string") {
     return value.replace(SECRET_VALUE_PATTERN, "[REDACTED]");
@@ -22,7 +25,7 @@ export function redactSecrets(value: unknown): unknown {
 }
 
 export function redactText(text: string): string {
-  return text.replace(SECRET_VALUE_PATTERN, "[REDACTED]");
+  return text.replace(SECRET_VALUE_PATTERN, "[REDACTED]").replace(SECRET_ASSIGNMENT_PATTERN, "$1$2$3[REDACTED]$3");
 }
 
 export function containsSecret(value: unknown, secrets: readonly string[]): boolean {

@@ -1,4 +1,4 @@
-import { mkdir, open, readFile, rename, unlink } from "node:fs/promises";
+import { chmod, mkdir, open, readFile, rename, unlink } from "node:fs/promises";
 import { dirname } from "node:path";
 import type { BilledCallKind } from "./billed-calls.js";
 import { AppError } from "./types.js";
@@ -73,6 +73,7 @@ export class UsageStore {
     const { day, month } = this.periodKeys();
     this.days.set(day, addCount(this.days.get(day), kind));
     this.months.set(month, addCount(this.months.get(month), kind));
+    this.pruneHistory(day, month);
     await this.persist();
   }
 
@@ -93,6 +94,7 @@ export class UsageStore {
       return false;
     }
     this.liveReads.set(day, current + 1);
+    this.pruneHistory(day, this.periodKeys().month);
     await this.persist();
     return true;
   }
@@ -171,9 +173,31 @@ export class UsageStore {
     }
     try {
       await rename(tempPath, this.path);
+      await chmod(this.path, 0o600);
     } catch (error) {
       await unlink(tempPath).catch(() => undefined);
       throw error;
+    }
+  }
+
+  private pruneHistory(day: string, month: string): void {
+    pruneOlderThan(this.days, day, 40);
+    pruneOlderThan(this.liveReads, day, 40);
+    pruneOlderThan(this.months, month, 14);
+  }
+}
+
+function pruneOlderThan<T>(map: Map<string, T>, current: string, keep: number): void {
+  if (map.size <= keep) {
+    return;
+  }
+  const keys = [...map.keys()].sort();
+  for (const key of keys) {
+    if (map.size <= keep) {
+      return;
+    }
+    if (key !== current) {
+      map.delete(key);
     }
   }
 }

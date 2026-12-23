@@ -17,4 +17,7 @@ Initial public release of the Tesla Fleet MCP Agent Plugin and server.
 - Release packaging writes a self-contained plugin bundle with prebuilt `dist/` and production dependencies.
 - `tesla_status` treats HTTP 403 from `tesla-http-proxy` `/healthz` as TLS reachability and explains that the proxy has no `/healthz` endpoint.
 - Node requirement is 22+, matching CI and the Docker image.
+- HTTP responses send nosniff, no-store, and no-referrer headers. Auth-failure rate-limit buckets are memory-bounded. Read-only Fleet GET calls retry transient 429/502/503/504 and network errors; mutating commands are not auto-retried.
+- Per-client `allow_sensitive_commands` can only restrict. A client token can no longer enable sensitive commands when `TESLA_ALLOW_SENSITIVE_COMMANDS` is off.
+- `npm run verify` runs Z3 invariant checks in CI. Verification dependencies stay out of the production image and plugin tarball.
 - Compose pins `tesla/vehicle-command` to `0.4.1` by digest. The MCP image and Compose service health-check `/healthz`.

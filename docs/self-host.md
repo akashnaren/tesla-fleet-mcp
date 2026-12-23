@@ -88,7 +88,7 @@ openssl rand -hex 24
 TESLA_CLIENT_ID=...
 TESLA_CLIENT_SECRET=...
 TESLA_REFRESH_TOKEN=
-MCP_AUTH_TOKENS=[{"id":"family-phone","token":"replace-with-16plus-chars","default_vehicle":"YOUR_VIN","allowed_vehicles":["YOUR_VIN"],"read_only":true},{"id":"owner-laptop","token":"replace-with-another-16plus","allow_sensitive_commands":true}]
+MCP_AUTH_TOKENS=[{"id":"family-phone","token":"replace-with-16plus-chars","default_vehicle":"YOUR_VIN","allowed_vehicles":["YOUR_VIN"],"read_only":true},{"id":"owner-laptop","token":"replace-with-another-16plus","allow_sensitive_commands":false}]
 MCP_ALLOWED_ORIGINS=localhost,127.0.0.1
 MCP_TRUST_PROXY=1
 ```

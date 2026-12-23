@@ -33,15 +33,34 @@ export interface SnapshotSource {
   list(): VehicleSnapshot[];
 }
 
+const DEFAULT_SNAPSHOT_MAX = 64;
+
 export class SnapshotStore implements SnapshotSource {
   private readonly snapshots = new Map<string, VehicleSnapshot>();
+
+  constructor(private readonly maxEntries = DEFAULT_SNAPSHOT_MAX) {}
 
   async refresh(): Promise<void> {
     // Poller and a future Fleet Telemetry source write through set().
   }
 
   set(snapshot: VehicleSnapshot): void {
-    this.snapshots.set(snapshot.vin.toUpperCase(), snapshot);
+    const key = snapshot.vin.toUpperCase();
+    if (this.snapshots.has(key)) {
+      this.snapshots.delete(key);
+    }
+    this.snapshots.set(key, snapshot);
+    while (this.snapshots.size > this.maxEntries) {
+      const oldest = this.snapshots.keys().next().value;
+      if (oldest === undefined) {
+        return;
+      }
+      this.snapshots.delete(oldest);
+    }
+  }
+
+  size(): number {
+    return this.snapshots.size;
   }
 
   get(vin: string): VehicleSnapshot | undefined {

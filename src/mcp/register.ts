@@ -4,6 +4,8 @@ import { assertEnergyAccess, effectiveSafety, vehicleAllowed } from "../client-c
 import { fetchCachedVehicleData, fetchOnDemandVehicleData, fetchVehicleLocation } from "../live-reads.js";
 import type { Runtime } from "../runtime.js";
 import { assertSafeToExecute, safetyLevelFor } from "../safety.js";
+import { AppError } from "../types.js";
+import { assertVin } from "../vehicle-selector.js";
 import { COMMANDS, commandInputSchema } from "./commands.js";
 import { errorResult, jsonResult } from "./result.js";
 import { confirmField, vehicleField } from "./schemas.js";
@@ -182,7 +184,7 @@ export function registerTools(server: McpServer, runtime: Runtime): void {
     },
     async ({ vehicle, vins }) =>
       read(async () => {
-        const resolved = vins?.length ? vins : [(await client.resolveVehicle(vehicle)).vin];
+        const resolved = vins?.length ? vins.map((vin) => assertVin(vin)) : [(await client.resolveVehicle(vehicle)).vin];
         for (const vin of resolved) {
           await client.assertVinAllowed(vin);
         }
@@ -272,7 +274,9 @@ export function registerTools(server: McpServer, runtime: Runtime): void {
     async (args) =>
       read(async () => {
         if (args.vin) {
-          await client.assertVinAllowed(args.vin);
+          const vin = assertVin(args.vin);
+          await client.assertVinAllowed(vin);
+          return client.fleetGet("/api/1/dx/charging/history", { ...args, vin });
         }
         return client.fleetGet("/api/1/dx/charging/history", args);
       }, "charging"),
@@ -286,6 +290,9 @@ export function registerTools(server: McpServer, runtime: Runtime): void {
     },
     async ({ id }) =>
       read(async () => {
+        if (!id.trim() || /[\\/]/.test(id) || id.includes("..")) {
+          throw new AppError("invalid_invoice_id", "Invoice id is invalid.");
+        }
         await client.assertInvoiceAllowed(id);
         const result = await client.fleetGetBinary(`/api/1/dx/charging/invoice/${encodeURIComponent(id)}`);
         return {
@@ -311,7 +318,9 @@ export function registerTools(server: McpServer, runtime: Runtime): void {
     async (args) =>
       read(async () => {
         if (args.vin) {
-          await client.assertVinAllowed(args.vin);
+          const vin = assertVin(args.vin);
+          await client.assertVinAllowed(vin);
+          return client.fleetGet("/api/1/dx/charging/sessions", { ...args, vin });
         }
         return client.fleetGet("/api/1/dx/charging/sessions", args);
       }, "charging"),
