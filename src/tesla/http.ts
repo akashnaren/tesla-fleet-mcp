@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
-import { Agent, fetch as undiciFetch } from "undici";
+import http from "node:http";
+import https from "node:https";
 import { AppError } from "../types.js";
 import { redactSecrets } from "../redact.js";
 
@@ -22,7 +23,7 @@ export interface TeslaResponse {
 }
 
 export class TeslaHttp {
-  private proxyAgent: Agent | undefined;
+  private proxyAgent: https.Agent | undefined;
   private proxyAgentReady: Promise<void> | undefined;
 
   constructor(
@@ -119,25 +120,10 @@ export class TeslaHttp {
 
   private async proxyFetch(url: URL, init: RequestInit): Promise<Response> {
     await this.ensureProxyAgent();
-    if (this.proxyAgent) {
-      const proxyInit: {
-        method?: string;
-        headers?: RequestInit["headers"];
-        body?: string;
-        dispatcher: Agent;
-      } = { dispatcher: this.proxyAgent };
-      if (init.method) {
-        proxyInit.method = init.method;
-      }
-      if (init.headers) {
-        proxyInit.headers = init.headers;
-      }
-      if (typeof init.body === "string") {
-        proxyInit.body = init.body;
-      }
-      return undiciFetch(url, proxyInit as never) as unknown as Promise<Response>;
+    if (!this.proxyAgent && url.protocol === "https:") {
+      return this.fetchImpl(url, init);
     }
-    return this.fetchImpl(url, init);
+    return nodeRequest(url, init, this.proxyAgent);
   }
 
   private async ensureProxyAgent(): Promise<void> {
@@ -157,11 +143,72 @@ export class TeslaHttp {
       return;
     }
     const ca = caFile ? await readFile(caFile) : undefined;
-    this.proxyAgent = new Agent({
-      connect: {
-        rejectUnauthorized: !insecure,
-        ...(ca ? { ca } : {}),
-      },
+    this.proxyAgent = new https.Agent({
+      rejectUnauthorized: !insecure,
+      ...(ca ? { ca } : {}),
     });
   }
+}
+
+function nodeRequest(url: URL, init: RequestInit, agent: https.Agent | undefined): Promise<Response> {
+  const transport = url.protocol === "http:" ? http : https;
+  const headers = headersToRecord(init.headers);
+  const body = typeof init.body === "string" ? init.body : undefined;
+
+  return new Promise((resolve, reject) => {
+    const req = transport.request(
+      url,
+      {
+        method: init.method ?? "GET",
+        headers,
+        ...(agent && url.protocol === "https:" ? { agent } : {}),
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on("data", (chunk: Buffer) => {
+          chunks.push(chunk);
+        });
+        res.on("end", () => {
+          const responseHeaders = new Headers();
+          for (const [key, value] of Object.entries(res.headers)) {
+            if (typeof value === "string") {
+              responseHeaders.set(key, value);
+            } else if (Array.isArray(value)) {
+              responseHeaders.set(key, value.join(", "));
+            }
+          }
+          resolve(
+            new Response(Buffer.concat(chunks), {
+              status: res.statusCode ?? 500,
+              headers: responseHeaders,
+            }),
+          );
+        });
+      },
+    );
+    req.on("error", reject);
+    if (body) {
+      req.write(body);
+    }
+    req.end();
+  });
+}
+
+function headersToRecord(headers: RequestInit["headers"]): Record<string, string> {
+  if (!headers) {
+    return {};
+  }
+  if (headers instanceof Headers) {
+    return Object.fromEntries(headers.entries());
+  }
+  if (Array.isArray(headers)) {
+    return Object.fromEntries(headers);
+  }
+  const output: Record<string, string> = {};
+  for (const [key, value] of Object.entries(headers)) {
+    if (typeof value === "string") {
+      output[key] = value;
+    }
+  }
+  return output;
 }
