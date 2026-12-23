@@ -49,6 +49,8 @@ export interface AppConfig {
   port: number;
   mcpAuthToken: string | undefined;
   mcpAuthTokens: McpClientProfile[];
+  mcpAuthTokensFile: string | undefined;
+  mcpAuthTokensFromEnv: boolean;
   mcpAllowedOrigins: string[];
   mcpTrustProxy: boolean;
   mcpSessionIdleTtlMs: number;

@@ -35,7 +35,10 @@
     "pack:plugin": "node scripts/pack-plugin.mjs",
     "smoke:stdio": "node scripts/stdio-smoke.mjs",
     "start": "node scripts/start-stdio.mjs",
-    "auth": "node dist/cli.js auth"
+    "auth": "node dist/cli.js auth",
+    "client:add": "node dist/cli.js client add",
+    "client:list": "node dist/cli.js client list",
+    "client:revoke": "node dist/cli.js client revoke"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.3",

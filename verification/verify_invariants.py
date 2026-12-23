@@ -319,10 +319,52 @@ def prove_oauth() -> None:
     prove_sat("oauth.broken_fail_wipe_rule_is_caught", broken_wipe)
 
 
+def prove_workflows() -> None:
+    planned = [Bool(f"planned_{i}") for i in range(4)]
+    allowed = [Bool(f"allowed_{i}") for i in range(4)]
+    executed = [Bool(f"executed_{i}") for i in range(4)]
+
+    def add_atomic_preflight(solver: Solver, broken: bool = False) -> None:
+        preflight_ok = And(*[Or(Not(planned[i]), allowed[i]) for i in range(4)])
+        solver.add(Or(*planned))
+        for i in range(4):
+            if broken:
+                solver.add(Implies(executed[i], planned[i]))
+            else:
+                solver.add(Implies(executed[i], And(planned[i], preflight_ok)))
+            if i > 0:
+                solver.add(Implies(executed[i], executed[i - 1]))
+
+    denied = Solver()
+    add_atomic_preflight(denied)
+    denied.add(planned[2], Not(allowed[2]))
+    denied.add(Or(*executed))
+    prove_unsat("workflow.denied_step_executes_nothing", denied)
+
+    blocked_first = Solver()
+    add_atomic_preflight(blocked_first)
+    blocked_first.add(planned[0], Not(allowed[0]), planned[1], allowed[1])
+    blocked_first.add(executed[1])
+    prove_unsat("workflow.later_step_cannot_run_after_denied_preflight", blocked_first)
+
+    allowed_run = Solver()
+    add_atomic_preflight(allowed_run)
+    allowed_run.add(planned[0], planned[1], planned[2], Not(planned[3]))
+    allowed_run.add(allowed[0], allowed[1], allowed[2])
+    allowed_run.add(executed[0], executed[1], executed[2], Not(executed[3]))
+    prove_sat("workflow.all_allowed_steps_can_execute", allowed_run)
+
+    broken = Solver()
+    add_atomic_preflight(broken, broken=True)
+    broken.add(planned[0], planned[1], Not(allowed[1]), executed[0])
+    prove_sat("workflow.broken_partial_execute_rule_is_caught", broken)
+
+
 def main() -> int:
     prove_safety()
     prove_auth()
     prove_oauth()
+    prove_workflows()
     print(f"verified {len(PROOFS)} checks")
     return 0
 

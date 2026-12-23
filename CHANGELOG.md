@@ -9,6 +9,8 @@ Initial public release of the Tesla Fleet MCP Agent Plugin and server.
 - Agent Plugin manifests, stdio and Streamable HTTP transports, and Fleet API tools with safety gates.
 - OAuth helper CLI, token-file rotation, and official `tesla-http-proxy` command signing.
 - Optional cached-data poller, billed-call meter, and operator snapshot webhook.
+- Zero-wake workflow tools for fleet summary, trip and overnight readiness, charge-time estimates, and API budget, plus pre-flighted `prepare_for_departure` and `secure_vehicle`.
+- `tesla-fleet-mcp client add|list|revoke` for `MCP_AUTH_TOKENS_FILE`.
 - Docker Compose path for Raspberry Pi and other hosts.
 
 ### Changed

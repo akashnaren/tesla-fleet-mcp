@@ -47,6 +47,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     port: Number.isFinite(port) && port >= 0 ? port : 3000,
     mcpAuthToken: optional(env.MCP_AUTH_TOKEN),
     mcpAuthTokens: loadMcpClients(env),
+    mcpAuthTokensFile: optional(env.MCP_AUTH_TOKENS_FILE),
+    mcpAuthTokensFromEnv: Boolean(optional(env.MCP_AUTH_TOKENS)),
     mcpAllowedOrigins: parseAllowedOrigins(env.MCP_ALLOWED_ORIGINS),
     mcpTrustProxy: envFlag(env.MCP_TRUST_PROXY),
     mcpSessionIdleTtlMs: parsePositiveInt(env.MCP_SESSION_IDLE_TTL_MS, 30 * 60 * 1000),

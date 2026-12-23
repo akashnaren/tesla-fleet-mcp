@@ -107,6 +107,39 @@ export function tokensEqual(left: string, right: string): boolean {
   return timingSafeEqual(leftDigest, rightDigest);
 }
 
+export function parseMcpClientsJson(raw: string): McpClientProfile[] {
+  return parseClientProfiles(raw);
+}
+
+export function serializeMcpClientProfiles(clients: McpClientProfile[]): string {
+  const entries = clients.map((client) => {
+    const entry: Record<string, unknown> = {
+      id: client.id,
+      token: client.token,
+    };
+    if (client.defaultVehicle) {
+      entry.default_vehicle = client.defaultVehicle;
+    }
+    if (client.readOnly !== undefined) {
+      entry.read_only = client.readOnly;
+    }
+    if (client.allowSensitiveCommands !== undefined) {
+      entry.allow_sensitive_commands = client.allowSensitiveCommands;
+    }
+    if (client.allowedVehicles) {
+      entry.allowed_vehicles = client.allowedVehicles;
+    }
+    if (client.allowEnergy !== undefined) {
+      entry.allow_energy = client.allowEnergy;
+    }
+    if (client.blockedCommands) {
+      entry.blocked_commands = client.blockedCommands;
+    }
+    return entry;
+  });
+  return `${JSON.stringify(entries, null, 2)}\n`;
+}
+
 function parseClientProfiles(raw: string): McpClientProfile[] {
   let parsed: unknown;
   try {

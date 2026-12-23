@@ -9,6 +9,13 @@ import { assertVin } from "../vehicle-selector.js";
 import { COMMANDS, commandInputSchema } from "./commands.js";
 import { errorResult, jsonResult } from "./result.js";
 import { confirmField, vehicleField } from "./schemas.js";
+import {
+  REQUIRED_WORKFLOW_COMMAND_TOOLS,
+  REQUIRED_WORKFLOW_READ_TOOLS,
+  registerWorkflowTools,
+} from "./workflows.js";
+
+export { REQUIRED_WORKFLOW_COMMAND_TOOLS, REQUIRED_WORKFLOW_READ_TOOLS };
 
 export const REQUIRED_READ_TOOLS = [
   "list_vehicles",
@@ -54,6 +61,7 @@ export const REQUIRED_READ_TOOLS = [
   "partner_public_key",
   "partner_telemetry_errors",
   "tesla_status",
+  ...REQUIRED_WORKFLOW_READ_TOOLS,
 ] as const;
 
 export function registerTools(server: McpServer, runtime: Runtime): void {
@@ -460,6 +468,8 @@ export function registerTools(server: McpServer, runtime: Runtime): void {
         },
       })),
   );
+
+  registerWorkflowTools(server, runtime);
 
   for (const command of COMMANDS) {
     server.registerTool(
