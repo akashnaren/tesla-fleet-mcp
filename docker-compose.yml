@@ -8,6 +8,8 @@ services:
       - ./docker-proxy-keys.sh:/usr/local/bin/docker-proxy-keys.sh:ro
       - proxy-config:/dst
     entrypoint: ["/bin/sh", "/usr/local/bin/docker-proxy-keys.sh"]
+    security_opt:
+      - no-new-privileges:true
 
   tesla-http-proxy:
     image: tesla/vehicle-command:0.4.1@sha256:e8adac679bf5e72790c588e620bb4a7992a8f80d4c3bd98da6d1129f59daf482
@@ -70,6 +72,19 @@ services:
     volumes:
       - ./config/tls-cert.pem:/config/tls-cert.pem:ro
       - tesla-data:/data
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - FOWNER
+      - SETUID
+      - SETGID
+      - DAC_OVERRIDE
     healthcheck:
       test:
         [

@@ -31,6 +31,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "validate:plugin": "node scripts/validate-plugin.mjs",
+    "verify": "python3 verification/verify_invariants.py",
     "pack:plugin": "node scripts/pack-plugin.mjs",
     "smoke:stdio": "node scripts/stdio-smoke.mjs",
     "start": "node scripts/start-stdio.mjs",

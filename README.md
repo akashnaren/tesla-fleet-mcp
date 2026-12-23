@@ -62,7 +62,7 @@ docker compose up --build -d
 Set `MCP_TRANSPORT=http`. Authenticate `/mcp` with a bearer token of at least 16 characters. Share one server with several people by setting `MCP_AUTH_TOKENS` or `MCP_AUTH_TOKENS_FILE`. `MCP_AUTH_TOKEN` remains the single-client fallback.
 
 ```bash
-MCP_AUTH_TOKENS=[{"id":"family-phone","token":"replace-with-16plus-chars","read_only":true},{"id":"owner-laptop","token":"replace-with-another-16plus","allow_sensitive_commands":true}]
+MCP_AUTH_TOKENS=[{"id":"family-phone","token":"replace-with-16plus-chars","read_only":true},{"id":"owner-laptop","token":"replace-with-another-16plus","allow_sensitive_commands":false}]
 ```
 
 ## Repository layout

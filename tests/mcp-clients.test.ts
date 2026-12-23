@@ -45,8 +45,8 @@ describe("per-client MCP tokens", () => {
     expect(clients[0]?.allowedVehicles).toEqual(["5YJ3E1EA0MF000001"]);
   });
 
-  it("lets a per-token sensitive flag govern that client without bypassing global read-only", () => {
-    const config = loadConfig(testEnv({ TESLA_ALLOW_SENSITIVE_COMMANDS: "0" }));
+  it("lets a per-token sensitive flag restrict that client without widening global sensitive access", () => {
+    const closed = loadConfig(testEnv({ TESLA_ALLOW_SENSITIVE_COMMANDS: "0" }));
     const client = {
       id: "owner-laptop",
       token: "owner-token-value1",
@@ -57,11 +57,17 @@ describe("per-client MCP tokens", () => {
       allowEnergy: undefined,
       blockedCommands: undefined,
     };
-    expect(runWithClient(client, () => effectiveSafety(config))).toEqual({
+    expect(runWithClient(client, () => effectiveSafety(closed))).toEqual({
       readOnly: false,
-      allowSensitiveCommands: true,
+      allowSensitiveCommands: false,
       blockedCommands: [],
     });
+
+    const open = loadConfig(testEnv({ TESLA_ALLOW_SENSITIVE_COMMANDS: "1" }));
+    expect(runWithClient(client, () => effectiveSafety(open)).allowSensitiveCommands).toBe(true);
+    expect(
+      runWithClient({ ...client, allowSensitiveCommands: false }, () => effectiveSafety(open)).allowSensitiveCommands,
+    ).toBe(false);
 
     const locked = loadConfig(testEnv({ TESLA_READ_ONLY: "1", TESLA_ALLOW_SENSITIVE_COMMANDS: "1" }));
     expect(runWithClient(client, () => effectiveSafety(locked)).readOnly).toBe(true);

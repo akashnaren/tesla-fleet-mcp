@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { assertHttpAuthConfigured, matchMcpClient } from "../auth/mcp-clients.js";
+import { BoundedFailureLimiter } from "../auth-rate-limit.js";
 import { runWithClient } from "../client-context.js";
 import { logError, logInfo } from "../logger.js";
 import { createMcpServer } from "../mcp/server.js";
@@ -11,12 +12,13 @@ import { AppError, type McpClientProfile } from "../types.js";
 const MAX_BODY_BYTES = 1_000_000;
 const AUTH_FAILURE_LIMIT = 10;
 const AUTH_FAILURE_WINDOW_MS = 60_000;
+const AUTH_FAILURE_MAX_KEYS = 1_024;
 const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "::1", "[::1]"]);
-
-interface FailureBucket {
-  count: number;
-  resetAt: number;
-}
+const SECURITY_HEADERS = {
+  "x-content-type-options": "nosniff",
+  "cache-control": "no-store",
+  "referrer-policy": "no-referrer",
+} as const;
 
 interface SessionRecord {
   clientId: string;
@@ -26,7 +28,13 @@ interface SessionRecord {
   inFlight: number;
 }
 
-const authFailures = new Map<string, FailureBucket>();
+const authFailures = new BoundedFailureLimiter(AUTH_FAILURE_LIMIT, AUTH_FAILURE_WINDOW_MS, AUTH_FAILURE_MAX_KEYS);
+const httpServers = new WeakMap<Server, HttpRuntimeState>();
+
+interface HttpRuntimeState {
+  sessions: Map<string, SessionRecord>;
+  drain: () => Promise<void>;
+}
 
 export async function startHttp(runtime: Runtime): Promise<Server> {
   const clients = configuredClients(runtime);
@@ -34,14 +42,19 @@ export async function startHttp(runtime: Runtime): Promise<Server> {
 
   const sessions = new Map<string, SessionRecord>();
   const server = createServer((req, res) => {
+    applySecurityHeaders(res);
     void handle(runtime, clients, sessions, req, res).catch((error: unknown) => {
       logError(`MCP HTTP error: ${error instanceof Error ? error.message : String(error)}`);
       if (!res.headersSent) {
+        applySecurityHeaders(res);
         res.writeHead(500, { "content-type": "application/json" });
         res.end(JSON.stringify({ error: "internal_error" }));
       }
     });
   });
+  server.keepAliveTimeout = 65_000;
+  server.headersTimeout = 66_000;
+  server.requestTimeout = 120_000;
 
   await new Promise<void>((resolve) => {
     server.listen(runtime.config.port, "0.0.0.0", () => resolve());
@@ -54,14 +67,27 @@ export async function startHttp(runtime: Runtime): Promise<Server> {
     void expireIdleSessions(sessions, runtime.config.mcpSessionIdleTtlMs);
   }, sweepMs);
   sweeper.unref();
-  server.on("close", () => {
+  const drain = async () => {
     clearInterval(sweeper);
-    for (const session of sessions.values()) {
-      void session.close();
-    }
+    const closing = [...sessions.values()].map((session) => session.close());
     sessions.clear();
+    await Promise.allSettled(closing);
+  };
+  httpServers.set(server, { sessions, drain });
+  server.on("close", () => {
+    void drain();
   });
   return server;
+}
+
+export async function closeHttp(server: Server): Promise<void> {
+  const state = httpServers.get(server);
+  await new Promise<void>((resolve, reject) => {
+    server.close((error) => (error ? reject(error) : resolve()));
+  });
+  if (state) {
+    await state.drain();
+  }
 }
 
 async function handle(
@@ -73,7 +99,11 @@ async function handle(
 ): Promise<void> {
   let url: URL;
   try {
-    url = new URL(req.url ?? "/", `http://${req.headers.host ?? "localhost"}`);
+    const hostHeader = headerValue(req.headers.host) ?? "localhost";
+    if (hostHeader.length > 253) {
+      throw new Error("host too long");
+    }
+    url = new URL(req.url ?? "/", `http://${hostHeader}`);
   } catch {
     res.writeHead(400, { "content-type": "application/json" });
     res.end(JSON.stringify({ error: "invalid_request" }));
@@ -271,7 +301,7 @@ function configuredClients(runtime: Runtime): McpClientProfile[] {
 }
 
 function authenticate(req: IncomingMessage, clients: McpClientProfile[]): McpClientProfile | undefined {
-  const header = req.headers.authorization;
+  const header = headerValue(req.headers.authorization);
   if (!header?.startsWith("Bearer ")) {
     return undefined;
   }
@@ -279,7 +309,7 @@ function authenticate(req: IncomingMessage, clients: McpClientProfile[]): McpCli
 }
 
 function hostAllowed(req: IncomingMessage, allowedOrigins: string[]): boolean {
-  const hostHeader = req.headers.host;
+  const hostHeader = headerValue(req.headers.host);
   if (!hostHeader) {
     return false;
   }
@@ -292,9 +322,12 @@ function hostAllowed(req: IncomingMessage, allowedOrigins: string[]): boolean {
     return false;
   }
 
-  const origin = req.headers.origin;
+  const origin = headerValue(req.headers.origin);
   if (!origin) {
     return true;
+  }
+  if (origin.length > 253) {
+    return false;
   }
   try {
     const originHost = hostnameOf(new URL(origin).host);
@@ -350,25 +383,15 @@ function headerValue(value: string | string[] | undefined): string | undefined {
 }
 
 function isRateLimited(ip: string): boolean {
-  const bucket = authFailures.get(ip);
-  if (!bucket) {
-    return false;
-  }
-  if (Date.now() > bucket.resetAt) {
-    authFailures.delete(ip);
-    return false;
-  }
-  return bucket.count >= AUTH_FAILURE_LIMIT;
+  return authFailures.isLimited(ip);
 }
 
 function recordAuthFailure(ip: string): void {
-  const now = Date.now();
-  const bucket = authFailures.get(ip);
-  if (!bucket || now > bucket.resetAt) {
-    authFailures.set(ip, { count: 1, resetAt: now + AUTH_FAILURE_WINDOW_MS });
-    return;
-  }
-  bucket.count += 1;
+  authFailures.record(ip);
+}
+
+export function authRateLimiterSize(): number {
+  return authFailures.size();
 }
 
 async function readJson(req: IncomingMessage): Promise<unknown> {
@@ -378,6 +401,7 @@ async function readJson(req: IncomingMessage): Promise<unknown> {
     const buffer = typeof chunk === "string" ? Buffer.from(chunk) : chunk;
     size += buffer.length;
     if (size > MAX_BODY_BYTES) {
+      req.destroy();
       throw new AppError("payload_too_large", "Request body exceeds 1 MB.");
     }
     chunks.push(buffer);
@@ -398,6 +422,12 @@ async function readJson(req: IncomingMessage): Promise<unknown> {
 
 export function resetAuthRateLimiter(): void {
   authFailures.clear();
+}
+
+function applySecurityHeaders(res: ServerResponse): void {
+  for (const [key, value] of Object.entries(SECURITY_HEADERS)) {
+    res.setHeader(key, value);
+  }
 }
 
 async function closeOwnedSession(

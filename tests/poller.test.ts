@@ -141,9 +141,9 @@ describe("cached poller and billed usage", () => {
       return cachedFleetHandler(call);
     });
     await runtime.poller.tick();
-    expect(cachedHits).toBe(1);
+    expect(cachedHits).toBe(3);
     await runtime.poller.tick();
-    expect(cachedHits).toBe(1);
+    expect(cachedHits).toBe(3);
 
     let notFoundHits = 0;
     const missing = createTestRuntime((call) => {

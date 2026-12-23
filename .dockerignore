@@ -6,3 +6,5 @@ artifacts
 .env
 *.pem
 tokens.json
+verification
+

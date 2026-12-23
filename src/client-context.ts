@@ -24,8 +24,7 @@ export function effectiveSafety(config: AppConfig): {
   const client = getClientContext();
   return {
     readOnly: config.readOnly || client?.readOnly === true,
-    allowSensitiveCommands:
-      client?.allowSensitiveCommands !== undefined ? client.allowSensitiveCommands : config.allowSensitiveCommands,
+    allowSensitiveCommands: config.allowSensitiveCommands && client?.allowSensitiveCommands !== false,
     blockedCommands: unionBlockedCommands(config.blockedCommands, client?.blockedCommands),
   };
 }

@@ -2,8 +2,9 @@ import { readFile } from "node:fs/promises";
 import http from "node:http";
 import https from "node:https";
 import { DEFAULT_HTTP_TIMEOUT_MS, fetchWithTimeout } from "../http-timeout.js";
-import { AppError } from "../types.js";
 import { redactSecrets } from "../redact.js";
+import { GET_RETRY_ATTEMPTS, isTransientHttpStatus, retryDelayMs, sleep } from "../retry.js";
+import { AppError } from "../types.js";
 
 export interface TeslaRequest {
   method: "GET" | "POST" | "DELETE";
@@ -34,6 +35,27 @@ export class TeslaHttp {
   ) {}
 
   async request(input: TeslaRequest, viaProxy = false): Promise<TeslaResponse> {
+    const attempts = input.method === "GET" ? GET_RETRY_ATTEMPTS : 1;
+    let lastError: unknown;
+    for (let attempt = 0; attempt < attempts; attempt += 1) {
+      try {
+        return await this.requestOnce(input, viaProxy);
+      } catch (error) {
+        lastError = error;
+        if (attempt >= attempts - 1 || !isRetryableReadError(error)) {
+          throw mapTransportError(error);
+        }
+        const retryAfterMs =
+          error instanceof AppError && typeof error.details?.retry_after_ms === "number"
+            ? error.details.retry_after_ms
+            : undefined;
+        await sleep(retryDelayMs(attempt, retryAfterMs));
+      }
+    }
+    throw mapTransportError(lastError);
+  }
+
+  private async requestOnce(input: TeslaRequest, viaProxy: boolean): Promise<TeslaResponse> {
     const url = new URL(input.path, `${input.baseUrl}/`);
     if (input.query) {
       for (const [key, value] of Object.entries(input.query)) {
@@ -266,6 +288,39 @@ export function retryAfterMs(value: string | undefined, now = Date.now()): numbe
     return Math.max(0, dateMs - now);
   }
   return undefined;
+}
+
+function isRetryableReadError(error: unknown): boolean {
+  if (error instanceof AppError) {
+    if (error.code === "tesla_timeout") {
+      return false;
+    }
+    const status = error.details?.status;
+    return typeof status === "number" && isTransientHttpStatus(status);
+  }
+  return isNetworkError(error);
+}
+
+function isNetworkError(error: unknown): boolean {
+  if (!error || typeof error !== "object") {
+    return false;
+  }
+  const code = "code" in error ? String((error as { code?: unknown }).code ?? "") : "";
+  if (["ECONNRESET", "ECONNREFUSED", "ETIMEDOUT", "ENOTFOUND", "EAI_AGAIN", "EPIPE", "UND_ERR_CONNECT_TIMEOUT"].includes(code)) {
+    return true;
+  }
+  const message = error instanceof Error ? error.message.toLowerCase() : "";
+  return message.includes("fetch failed") || message.includes("network") || message.includes("socket");
+}
+
+function mapTransportError(error: unknown): unknown {
+  if (error instanceof AppError) {
+    return error;
+  }
+  if (isNetworkError(error)) {
+    return new AppError("tesla_unreachable", "Tesla API or command proxy is unreachable.");
+  }
+  return error;
 }
 
 function headersToRecord(headers: RequestInit["headers"]): Record<string, string> {
