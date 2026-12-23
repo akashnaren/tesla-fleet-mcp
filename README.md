@@ -86,10 +86,12 @@ openssl req -x509 -nodes -newkey rsa:2048 \
   -keyout config/tls-key.pem -out config/tls-cert.pem -days 365 \
   -subj "/CN=tesla-http-proxy" \
   -addext "subjectAltName=DNS:localhost,DNS:tesla-http-proxy,IP:127.0.0.1"
-chmod 644 config/tls-cert.pem config/tls-key.pem config/fleet-key.pem
+openssl ecparam -name prime256v1 -genkey -noout -out config/fleet-key.pem
+chmod 600 config/tls-key.pem config/fleet-key.pem
+chmod 644 config/tls-cert.pem
 ```
 
-The official `tesla/vehicle-command` proxy image runs as a non-root user. OpenSSL writes private keys as `0600`, so make the cert and key files readable by that container user.
+Keep the TLS private key and Fleet command private key mode `0600`. Compose copies those keys into the `proxy-config` volume, sets them owned by the proxy image user, and leaves them mode `0600`. MCP mounts only the public proxy certificate.
 
 If the proxy uses a private CA, set `TESLA_PROXY_CA` to the cert file. `mcp.json` passes `TESLA_PROXY_CA` and `TESLA_PROXY_INSECURE` through to the stdio server. Prefer the CA file over `TESLA_PROXY_INSECURE=1`.
 
@@ -146,11 +148,12 @@ openssl req -x509 -nodes -newkey rsa:2048 \
   -keyout config/tls-key.pem -out config/tls-cert.pem -days 365 \
   -subj "/CN=tesla-http-proxy" \
   -addext "subjectAltName=DNS:localhost,DNS:tesla-http-proxy,IP:127.0.0.1"
-# also place the Fleet command private key at config/fleet-key.pem
-chmod 644 config/tls-cert.pem config/tls-key.pem config/fleet-key.pem
+openssl ecparam -name prime256v1 -genkey -noout -out config/fleet-key.pem
+chmod 600 config/tls-key.pem config/fleet-key.pem
+chmod 644 config/tls-cert.pem
 ```
 
-The proxy container runs as a non-root user and cannot read OpenSSL's default `0600` key files.
+Leave the private keys mode `0600`. On `docker compose up`, the `proxy-keys` service copies them into the `proxy-config` volume as mode `0600` owned by the proxy container user. The host user does not need to match that UID. MCP mounts only `config/tls-cert.pem`.
 
 3. Create `.env` from the example file, then fill in secrets:
 
@@ -176,7 +179,7 @@ MCP_ALLOWED_ORIGINS=localhost,127.0.0.1
 MCP_TRUST_PROXY=1
 ```
 
-`MCP_AUTH_TOKEN` still works as a single-client fallback. Prefer `MCP_AUTH_TOKENS` or `MCP_AUTH_TOKENS_FILE` when more than one person connects. `allowed_vehicles` must be a non-empty array of VINs or display names; a missing, empty, or misspelled profile key refuses startup. A restricted token cannot use energy-site tools unless that profile also sets `allow_energy: true`. Compose passes `MCP_SESSION_IDLE_TTL_MS` and `MCP_SESSION_MAX` through to the container. SIGTERM and SIGINT close the HTTP server, wait for an in-flight token refresh, and flush the token file. To load profiles from a file, put JSON at `config/mcp-auth-tokens.json` and set `MCP_AUTH_TOKENS_FILE=/config/mcp-auth-tokens.json`. Compose already mounts `./config` read-only; the entrypoint copies the file into `/data` if the `node` user cannot read the mount.
+`MCP_AUTH_TOKEN` still works as a single-client fallback. Prefer `MCP_AUTH_TOKENS` or `MCP_AUTH_TOKENS_FILE` when more than one person connects. `allowed_vehicles` must be a non-empty array of VINs or display names; a missing, empty, or misspelled profile key refuses startup. A restricted token cannot use energy-site tools unless that profile also sets `allow_energy: true`. Compose passes `MCP_SESSION_IDLE_TTL_MS` and `MCP_SESSION_MAX` through to the container. SIGTERM and SIGINT close the HTTP server, wait for an in-flight token refresh, and flush the token file. To load profiles from a file, put JSON at `config/mcp-auth-tokens.json`, add a read-only bind mount of that file to `/config/mcp-auth-tokens.json`, and set `MCP_AUTH_TOKENS_FILE=/config/mcp-auth-tokens.json`. The entrypoint copies the file into `/data` if the `node` user cannot read the mount.
 
 5. Start the stack:
 
@@ -184,7 +187,7 @@ MCP_TRUST_PROXY=1
 docker compose up --build -d
 ```
 
-Compose stores rotated Tesla tokens in the named volume `tesla-data` at `/data/tokens.json`, billed-call counts at `/data/usage.json`, and reads proxy certs from `./config`. The poller stays off unless `TESLA_POLLER=1`. MCP listens on `127.0.0.1:3000`. The container entrypoint fixes `/data` ownership so named volumes and bind mounts work with `USER node`.
+Compose stores rotated Tesla tokens in the named volume `tesla-data` at `/data/tokens.json`, billed-call counts at `/data/usage.json`, and proxy key material in the named volume `proxy-config`. The poller stays off unless `TESLA_POLLER=1`. MCP listens on `127.0.0.1:3000`. The container entrypoint fixes `/data` ownership so named volumes and bind mounts work with `USER node`.
 
 6. Publish HTTPS without requiring Tailscale on family devices.
 
@@ -276,7 +279,7 @@ If a tool call omits `vehicle`, that client's `default_vehicle` is used, then `T
 
 ## Docker
 
-The same Compose file works on amd64 hosts. Place proxy certs and the fleet private key in `./config`, then `docker compose up --build`. Health is at `/healthz`. Send `Authorization: Bearer <token>`. Tokens must be at least 16 characters.
+The same Compose file works on amd64 hosts. Place the proxy certificate and mode `0600` private keys in `./config`, then `docker compose up --build`. Health is at `/healthz`. Send `Authorization: Bearer <token>`. Tokens must be at least 16 characters.
 
 ## Fly.io
 

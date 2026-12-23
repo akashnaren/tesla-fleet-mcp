@@ -1,6 +1,19 @@
 services:
+  proxy-keys:
+    image: alpine:3.20
+    user: "0:0"
+    restart: "no"
+    volumes:
+      - ./config:/src:ro
+      - ./docker-proxy-keys.sh:/usr/local/bin/docker-proxy-keys.sh:ro
+      - proxy-config:/dst
+    entrypoint: ["/bin/sh", "/usr/local/bin/docker-proxy-keys.sh"]
+
   tesla-http-proxy:
     image: tesla/vehicle-command:latest
+    depends_on:
+      proxy-keys:
+        condition: service_completed_successfully
     command:
       - -tls-key
       - /config/tls-key.pem
@@ -13,7 +26,7 @@ services:
       - -port
       - "4443"
     volumes:
-      - ./config:/config:ro
+      - proxy-config:/config:ro
     security_opt:
       - no-new-privileges:true
     restart: unless-stopped
@@ -21,7 +34,8 @@ services:
   mcp:
     build: .
     depends_on:
-      - tesla-http-proxy
+      tesla-http-proxy:
+        condition: service_started
     ports:
       - "127.0.0.1:3000:3000"
     environment:
@@ -53,9 +67,10 @@ services:
       TESLA_SNAPSHOT_WEBHOOK_URL: ${TESLA_SNAPSHOT_WEBHOOK_URL:-}
       TESLA_SNAPSHOT_WEBHOOK_VEHICLES: ${TESLA_SNAPSHOT_WEBHOOK_VEHICLES:-}
     volumes:
-      - ./config:/config:ro
+      - ./config/tls-cert.pem:/config/tls-cert.pem:ro
       - tesla-data:/data
     restart: unless-stopped
 
 volumes:
   tesla-data:
+  proxy-config:
