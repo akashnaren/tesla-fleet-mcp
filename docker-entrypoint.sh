@@ -7,6 +7,9 @@ if [ "$(id -u)" = "0" ]; then
   if [ -f /data/tokens.json ]; then
     chown node:node /data/tokens.json || true
   fi
+  if [ -f /data/usage.json ]; then
+    chown node:node /data/usage.json || true
+  fi
   if [ -n "${MCP_AUTH_TOKENS_FILE:-}" ] && [ -f "$MCP_AUTH_TOKENS_FILE" ]; then
     if ! su-exec node test -r "$MCP_AUTH_TOKENS_FILE"; then
       cp "$MCP_AUTH_TOKENS_FILE" /data/mcp-auth-tokens.json

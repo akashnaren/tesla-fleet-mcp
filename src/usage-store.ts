@@ -35,6 +35,7 @@ const EMPTY_COUNTS: UsageCounts = {
 export class UsageStore {
   private loaded = false;
   private writeChain: Promise<void> = Promise.resolve();
+  private liveReadChain: Promise<void> = Promise.resolve();
   private days = new Map<string, UsageCounts>();
   private months = new Map<string, UsageCounts>();
   private liveReads = new Map<string, number>();
@@ -72,10 +73,28 @@ export class UsageStore {
     const { day, month } = this.periodKeys();
     this.days.set(day, addCount(this.days.get(day), kind));
     this.months.set(month, addCount(this.months.get(month), kind));
-    if (kind === "live_vehicle_data") {
-      this.liveReads.set(day, (this.liveReads.get(day) ?? 0) + 1);
-    }
     await this.persist();
+  }
+
+  async tryReserveLiveRead(): Promise<boolean> {
+    const run = this.liveReadChain.then(() => this.reserveLiveReadOnce());
+    this.liveReadChain = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+
+  private async reserveLiveReadOnce(): Promise<boolean> {
+    await this.load();
+    const day = this.periodKeys().day;
+    const current = this.liveReads.get(day) ?? 0;
+    if (current >= this.liveReadDailyCap) {
+      return false;
+    }
+    this.liveReads.set(day, current + 1);
+    await this.persist();
+    return true;
   }
 
   async liveReadsToday(): Promise<number> {

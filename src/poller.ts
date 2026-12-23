@@ -154,7 +154,10 @@ export class VehiclePoller {
     if (!webhookUrl) {
       return;
     }
-    const served = this.runtime.snapshots.serveAll(this.runtime.config, this.now());
+    const served = filterWebhookSnapshots(
+      this.runtime.snapshots.serveAll(this.runtime.config, this.now()),
+      this.runtime.config.snapshotWebhookVehicles,
+    );
     const fingerprint = served.map((snapshot) => snapshotFingerprint(snapshot)).join("|");
     if (!fingerprint || fingerprint === this.lastWebhookFingerprint) {
       return;
@@ -163,6 +166,21 @@ export class VehiclePoller {
     await postSnapshotWebhook(url, webhookPayload(served, this.now()), this.fetchImpl, this.runtime.config.httpTimeoutMs);
     this.lastWebhookFingerprint = fingerprint;
   }
+}
+
+export function filterWebhookSnapshots(
+  snapshots: ServedSnapshot[],
+  filter: string[] | undefined,
+): ServedSnapshot[] {
+  if (!filter) {
+    return snapshots;
+  }
+  return snapshots.filter((snapshot) =>
+    filter.some((entry) => {
+      const value = entry.trim();
+      return value.toUpperCase() === snapshot.vin.toUpperCase() || value.toLowerCase() === snapshot.display_name.toLowerCase();
+    }),
+  );
 }
 
 function webhookPayload(snapshots: ServedSnapshot[], now: Date): Record<string, unknown> {

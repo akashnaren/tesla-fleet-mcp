@@ -1,3 +1,4 @@
+import { assertVehicleDataEndpointsSafe, stripVehicleLocation } from "./location-guard.js";
 import type { Runtime } from "./runtime.js";
 import { serveSnapshot, snapshotFromCachedResponse } from "./snapshot-store.js";
 import { AppError, type VehicleSummary } from "./types.js";
@@ -7,15 +8,17 @@ export async function fetchOnDemandVehicleData(
   vehicle: VehicleSummary,
   endpoints?: string,
 ): Promise<unknown> {
+  assertVehicleDataEndpointsSafe(endpoints);
   if (vehicle.state !== "online") {
     return cachedFallback(runtime, vehicle, "offline");
   }
-  if (!(await runtime.usage.canMakeLiveRead())) {
+  if (!(await runtime.usage.tryReserveLiveRead())) {
     return cachedFallback(runtime, vehicle, "daily_cap");
   }
-  return runtime.client.fleetGet(`/api/1/vehicles/${encodeURIComponent(vehicle.vin)}/vehicle_data`, {
+  const data = await runtime.client.fleetGet(`/api/1/vehicles/${encodeURIComponent(vehicle.vin)}/vehicle_data`, {
     endpoints,
   });
+  return stripVehicleLocation(data);
 }
 
 export async function fetchVehicleLocation(runtime: Runtime, vehicle: VehicleSummary): Promise<unknown> {
@@ -25,7 +28,7 @@ export async function fetchVehicleLocation(runtime: Runtime, vehicle: VehicleSum
       "Location is only available from a live vehicle_data read while the car is online. The poller never wakes a car.",
     );
   }
-  if (!(await runtime.usage.canMakeLiveRead())) {
+  if (!(await runtime.usage.tryReserveLiveRead())) {
     throw new AppError(
       "live_read_cap",
       "Daily on-demand live vehicle_data cap has been reached. Location is not present in cached snapshots.",
@@ -48,7 +51,7 @@ export async function fetchCachedVehicleData(runtime: Runtime, vehicle: VehicleS
   runtime.snapshots.set(snapshot);
   return {
     ...serveSnapshot(snapshot, runtime.config, new Date()),
-    raw: data,
+    raw: stripVehicleLocation(data),
   };
 }
 
@@ -69,6 +72,6 @@ async function cachedFallback(
   return {
     source: "vehicle_data_cached",
     live_skipped_reason: reason,
-    snapshot: cached,
+    snapshot: stripVehicleLocation(cached),
   };
 }

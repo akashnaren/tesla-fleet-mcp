@@ -30,6 +30,7 @@ Pass `vehicle` as a VIN, exact display name, or case-insensitive substring such 
 
 - Start with `list_vehicles`, `get_vehicle_snapshot`, or `get_vehicle_data_cached`. Avoid polling live `vehicle_data`.
 - `get_vehicle_data_cached` works while the car is asleep or offline and never wakes it. Location is not in that cache.
-- Use `get_vehicle_data` or `get_vehicle_location` only when the car is online. A live `location_data` read shows a location-sharing icon on the car.
+- Use `get_vehicle_data` only when the car is online, and pass endpoints such as `charge_state;climate_state`. Do not request `location_data` or `drive_state` through `get_vehicle_data`.
+- Use `get_vehicle_location` for live location, and only when the car is online. A live `location_data` read shows a location-sharing icon on the car.
 - Use `wake_up` only when the user explicitly wants the car awake for a command. The poller never wakes a car.
 - Never echo tokens, client secrets, or private keys.

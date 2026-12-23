@@ -6,7 +6,7 @@ import {
   DEFAULT_POLLER_NIGHT_INTERVAL_MS,
 } from "./poller-schedule.js";
 import { AUTH_BASE, fleetApiBaseFor, parseRegion } from "./regions.js";
-import type { AppConfig } from "./types.js";
+import { AppError, type AppConfig } from "./types.js";
 
 function envFlag(value: string | undefined): boolean {
   if (!value) {
@@ -57,7 +57,26 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     liveReadDailyCap: parsePositiveInt(env.TESLA_LIVE_READ_DAILY_CAP, 20),
     usageFile: usageFileFromEnv(env),
     snapshotWebhookUrl: optional(env.TESLA_SNAPSHOT_WEBHOOK_URL),
+    snapshotWebhookVehicles: parseWebhookVehicles(env.TESLA_SNAPSHOT_WEBHOOK_VEHICLES),
   };
+}
+
+export function parseWebhookVehicles(value: string | undefined): string[] | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  const trimmed = value.trim();
+  if (!trimmed) {
+    return undefined;
+  }
+  const entries = trimmed.split(",").map((item) => item.trim());
+  if (entries.length === 0 || entries.some((item) => item.length === 0)) {
+    throw new AppError(
+      "webhook_vehicles_invalid",
+      "TESLA_SNAPSHOT_WEBHOOK_VEHICLES must be a comma-separated list of VINs or display names.",
+    );
+  }
+  return entries;
 }
 
 function usageFileFromEnv(env: NodeJS.ProcessEnv): string | undefined {
@@ -106,5 +125,6 @@ export function configHealth(config: AppConfig): Record<string, unknown> {
     poller_night_interval_ms: config.pollerNightIntervalMs,
     live_read_daily_cap: config.liveReadDailyCap,
     snapshot_webhook_configured: Boolean(config.snapshotWebhookUrl),
+    snapshot_webhook_vehicle_filter: config.snapshotWebhookVehicles ?? null,
   };
 }

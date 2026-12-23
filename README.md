@@ -86,7 +86,10 @@ openssl req -x509 -nodes -newkey rsa:2048 \
   -keyout config/tls-key.pem -out config/tls-cert.pem -days 365 \
   -subj "/CN=tesla-http-proxy" \
   -addext "subjectAltName=DNS:localhost,DNS:tesla-http-proxy,IP:127.0.0.1"
+chmod 644 config/tls-cert.pem config/tls-key.pem config/fleet-key.pem
 ```
+
+The official `tesla/vehicle-command` proxy image runs as a non-root user. OpenSSL writes private keys as `0600`, so make the cert and key files readable by that container user.
 
 If the proxy uses a private CA, set `TESLA_PROXY_CA` to the cert file. `mcp.json` passes `TESLA_PROXY_CA` and `TESLA_PROXY_INSECURE` through to the stdio server. Prefer the CA file over `TESLA_PROXY_INSECURE=1`.
 
@@ -114,9 +117,9 @@ The poller stays off by default. When `TESLA_POLLER=1`, it runs inside the MCP p
 
 Snapshots are served through MCP, so per-client `allowed_vehicles` still applies. Each snapshot includes `fetched_at`, block timestamps, data age, and a `stale` flag when the snapshot is older than twice the current cadence. `get_vehicle_snapshot` reads the in-process store and does not call Tesla.
 
-On-demand live `vehicle_data` runs only while the car is online and never wakes it. `TESLA_LIVE_READ_DAILY_CAP` defaults to 20 live reads per UTC day across all vehicles and survives restarts. After the cap, or when the car is asleep, `get_vehicle_data` returns the cached snapshot. Location comes only from `get_vehicle_location`, which issues live `vehicle_data` with `location_data` while the car is online. That live location read shows a location-sharing icon on the car.
+On-demand live `vehicle_data` runs only while the car is online and never wakes it. `TESLA_LIVE_READ_DAILY_CAP` defaults to 20 live reads per UTC day across all vehicles and survives restarts. Simultaneous live reads reserve a slot before the Tesla call, so they cannot exceed the cap. After the cap, or when the car is asleep, `get_vehicle_data` returns the cached snapshot. `get_vehicle_data` rejects `location_data`, `drive_state`, and other location endpoint spellings, and it strips location fields from default or full live reads. Location comes only from `get_vehicle_location`, which issues live `vehicle_data` with `location_data` while the car is online. That live location read shows a location-sharing icon on the car and counts toward the daily cap.
 
-`TESLA_SNAPSHOT_WEBHOOK_URL` is optional and operator-only. The webhook bypasses per-client allowlists. It posts only when a snapshot changes, includes data age, and never includes tokens. The URL must be https, must not include credentials, must not resolve to loopback or private addresses, redirects are not followed, and the request times out with `TESLA_HTTP_TIMEOUT_MS`.
+`TESLA_SNAPSHOT_WEBHOOK_URL` is optional and operator-only. The webhook bypasses per-client allowlists and sends every vehicle's VIN and display name, plus snapshot age and charge/lock fields. It never includes tokens. Set `TESLA_SNAPSHOT_WEBHOOK_VEHICLES` to a comma-separated list of VINs or display names to limit which cars are included. An empty entry or otherwise invalid filter refuses startup. It posts only when a matching snapshot changes. The URL must be https, must not include credentials, and must not resolve to loopback, private, or IPv4-mapped private addresses. The DNS lookup used for that check is pinned to the address the webhook actually connects to, TLS still verifies the original hostname, redirects are not followed, and the request times out with `TESLA_HTTP_TIMEOUT_MS`.
 
 Fleet Telemetry can later replace the poller as the snapshot source. This release does not implement telemetry streaming.
 
@@ -128,7 +131,13 @@ Rotated refresh tokens are written to `TESLA_TOKENS_FILE`. The server keeps one 
 
 This is the primary self-hosting path. The official `tesla/vehicle-command` image publishes `linux/arm64` and `linux/amd64`. Compose keeps MCP on loopback so Tailscale Funnel or Cloudflare Tunnel can publish one public HTTPS URL. External clients only need that URL and their bearer token.
 
-1. Install Docker on the Pi (ARM64) and clone this repo.
+1. Install Docker on the Pi (ARM64). While this repository is private, cloning requires GitHub access to `akashnaren/tesla-fleet-mcp`. Sign in with a GitHub account that can read the repo, then clone it:
+
+```bash
+git clone https://github.com/akashnaren/tesla-fleet-mcp.git
+cd tesla-fleet-mcp
+```
+
 2. Generate proxy TLS material with SANs for `tesla-http-proxy`:
 
 ```bash
@@ -138,9 +147,20 @@ openssl req -x509 -nodes -newkey rsa:2048 \
   -subj "/CN=tesla-http-proxy" \
   -addext "subjectAltName=DNS:localhost,DNS:tesla-http-proxy,IP:127.0.0.1"
 # also place the Fleet command private key at config/fleet-key.pem
+chmod 644 config/tls-cert.pem config/tls-key.pem config/fleet-key.pem
 ```
 
-3. Create per-client tokens of at least 16 characters and optional default vehicles:
+The proxy container runs as a non-root user and cannot read OpenSSL's default `0600` key files.
+
+3. Create `.env` from the example file, then fill in secrets:
+
+```bash
+cp .env.example .env
+```
+
+Obtain `TESLA_REFRESH_TOKEN` with the [OAuth helper CLI](#oauth-helper-cli): print the authorize URL, exchange the callback code, and persist rotation to `TESLA_TOKENS_FILE`. Refresh tokens are single-use.
+
+4. Create per-client tokens of at least 16 characters and optional default vehicles:
 
 ```bash
 openssl rand -hex 24
@@ -151,14 +171,14 @@ openssl rand -hex 24
 TESLA_CLIENT_ID=...
 TESLA_CLIENT_SECRET=...
 TESLA_REFRESH_TOKEN=...
-MCP_AUTH_TOKENS=[{"id":"family-phone","token":"replace-with-16plus-chars","default_vehicle":"5YJ3E1EA0MF000001","allowed_vehicles":["5YJ3E1EA0MF000001"],"read_only":true},{"id":"owner-laptop","token":"replace-with-another-16plus","allow_sensitive_commands":true}]
-MCP_ALLOWED_ORIGINS=mcp.example.com
+MCP_AUTH_TOKENS=[{"id":"family-phone","token":"replace-with-16plus-chars","default_vehicle":"YOUR_VIN","allowed_vehicles":["YOUR_VIN"],"read_only":true},{"id":"owner-laptop","token":"replace-with-another-16plus","allow_sensitive_commands":true}]
+MCP_ALLOWED_ORIGINS=localhost,127.0.0.1
 MCP_TRUST_PROXY=1
 ```
 
 `MCP_AUTH_TOKEN` still works as a single-client fallback. Prefer `MCP_AUTH_TOKENS` or `MCP_AUTH_TOKENS_FILE` when more than one person connects. `allowed_vehicles` must be a non-empty array of VINs or display names; a missing, empty, or misspelled profile key refuses startup. A restricted token cannot use energy-site tools unless that profile also sets `allow_energy: true`. Compose passes `MCP_SESSION_IDLE_TTL_MS` and `MCP_SESSION_MAX` through to the container. SIGTERM and SIGINT close the HTTP server, wait for an in-flight token refresh, and flush the token file. To load profiles from a file, put JSON at `config/mcp-auth-tokens.json` and set `MCP_AUTH_TOKENS_FILE=/config/mcp-auth-tokens.json`. Compose already mounts `./config` read-only; the entrypoint copies the file into `/data` if the `node` user cannot read the mount.
 
-4. Start the stack:
+5. Start the stack:
 
 ```bash
 docker compose up --build -d
@@ -166,23 +186,78 @@ docker compose up --build -d
 
 Compose stores rotated Tesla tokens in the named volume `tesla-data` at `/data/tokens.json`, billed-call counts at `/data/usage.json`, and reads proxy certs from `./config`. The poller stays off unless `TESLA_POLLER=1`. MCP listens on `127.0.0.1:3000`. The container entrypoint fixes `/data` ownership so named volumes and bind mounts work with `USER node`.
 
-5. Publish HTTPS without requiring Tailscale on family devices.
+6. Publish HTTPS without requiring Tailscale on family devices.
 
 Tailscale Funnel:
 
+Install Tailscale on the Pi, then sign in:
+
 ```bash
-tailscale funnel 3000
+curl -fsSL https://tailscale.com/install.sh | sh
+sudo tailscale up
 ```
 
-Cloudflare Tunnel:
+`sudo tailscale up` prints a URL. Open it and authenticate the device to your tailnet. In the [Tailscale admin console](https://login.tailscale.com/admin/dns), open DNS, enable MagicDNS if needed, and under HTTPS Certificates select Enable HTTPS. Funnel also needs the `funnel` node attribute; running `tailscale funnel` can add it after you approve the prompt. Then publish local port 3000:
+
+```bash
+sudo tailscale funnel --bg 3000
+sudo tailscale funnel status
+```
+
+Funnel prints a public URL such as `https://<machine-name>.<tailnet>.ts.net`. That `*.ts.net` hostname is the public hostname. Funnel listens on ports 443, 8443, and 10000 and proxies to local port 3000.
+
+Cloudflare Tunnel, named tunnel with a stable hostname:
+
+Install `cloudflared` on Raspberry Pi OS / Debian:
+
+```bash
+sudo mkdir -p --mode=0755 /usr/share/keyrings
+curl -fsSL https://pkg.cloudflare.com/cloudflare-main.gpg | sudo tee /usr/share/keyrings/cloudflare-main.gpg >/dev/null
+echo "deb [signed-by=/usr/share/keyrings/cloudflare-main.gpg] https://pkg.cloudflare.com/cloudflared any main" | sudo tee /etc/apt/sources.list.d/cloudflared.list
+sudo apt-get update && sudo apt-get install cloudflared
+```
+
+The domain must already be on Cloudflare. Then create a named tunnel:
+
+```bash
+cloudflared tunnel login
+cloudflared tunnel create tesla-fleet-mcp
+```
+
+Write `~/.cloudflared/config.yml` with the tunnel UUID and credentials path from the create output:
+
+```yaml
+tunnel: <Tunnel-UUID>
+credentials-file: /home/<user>/.cloudflared/<Tunnel-UUID>.json
+
+ingress:
+  - hostname: mcp.example.com
+    service: http://127.0.0.1:3000
+  - service: http_status:404
+```
+
+Route DNS and run the tunnel:
+
+```bash
+cloudflared tunnel route dns tesla-fleet-mcp mcp.example.com
+cloudflared tunnel run tesla-fleet-mcp
+```
+
+A Quick Tunnel is only for a short test:
 
 ```bash
 cloudflared tunnel --url http://127.0.0.1:3000
 ```
 
-Point `MCP_ALLOWED_ORIGINS` at the public hostname, for example `mcp.example.com`. Set `MCP_TRUST_PROXY=1` so rate limiting can use `CF-Connecting-IP`, `Fly-Client-IP`, or `X-Forwarded-For`. Leave it unset to use the socket address.
+That command prints a temporary `*.trycloudflare.com` URL. The hostname changes every time the Quick Tunnel restarts. Use a named tunnel for a stable hostname.
 
-6. Connect an external MCP client with only the public URL and bearer token:
+After you know the real public hostname, set `MCP_ALLOWED_ORIGINS` in `.env` to that hostname, for example `device.tailnet.ts.net` or `mcp.example.com`. Set `MCP_TRUST_PROXY=1` so rate limiting can use `CF-Connecting-IP`, `Fly-Client-IP`, or `X-Forwarded-For`. Leave it unset to use the socket address. Restart Compose so the container picks up the new origin:
+
+```bash
+docker compose up -d
+```
+
+7. Connect an external MCP client with only the public URL and bearer token:
 
 ```json
 {
@@ -239,4 +314,4 @@ npm run build
 npm run validate:plugin
 ```
 
-`tesla_status` reports configuration health, region, proxy reachability, and token expiry. It never prints secrets or tokens.
+`tesla_status` reports configuration health, region, proxy reachability, and token expiry. It never prints secrets or tokens. A restricted client sees only the count of snapshots for vehicles it is allowed to see.
