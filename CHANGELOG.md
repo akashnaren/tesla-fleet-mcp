@@ -15,6 +15,11 @@ Initial public release of the Tesla Fleet MCP Agent Plugin and server.
 
 ### Changed
 
+- Snapshots older than `TESLA_FRESH_MAX_AGE_MS` (default 2 minutes) are refreshed from `vehicle_data_cached` without waking the car.
+- `get_vehicle_data_cached` no longer returns a duplicate `raw` payload. Tool results use compact JSON.
+- Unknown `TESLA_BLOCKED_COMMANDS` or per-client `blocked_commands` names refuse startup.
+- Failed live `vehicle_data` calls refund the reserved daily-cap slot. Tesla HTTP 408 is reported as `vehicle_offline`.
+- Safety, snapshot, OAuth, and proxy notes now live in `README.md` and `docs/self-host.md`.
 - Fresh checkouts can start the stdio plugin through `scripts/start-stdio.mjs`. `npm ci` runs `prepare` and builds `dist/cli.js`. The launcher rebuilds when `dist/` is missing and prints an actionable error when `node_modules` is missing.
 - Release packaging writes a self-contained plugin bundle with prebuilt `dist/` and production dependencies.
 - `tesla_status` treats HTTP 403 from `tesla-http-proxy` `/healthz` as TLS reachability and explains that the proxy has no `/healthz` endpoint.

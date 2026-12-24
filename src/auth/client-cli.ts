@@ -1,4 +1,5 @@
 import { stdout } from "node:process";
+import { assertKnownBlockedCommands } from "../mcp/tool-catalog.js";
 import { parseBlockedCommandList } from "../safety.js";
 import { AppError, type McpClientProfile } from "../types.js";
 import { assertVin } from "../vehicle-selector.js";
@@ -47,7 +48,9 @@ async function addClient(args: string[], env: NodeJS.ProcessEnv): Promise<void> 
     allowSensitiveCommands: args.includes("--allow-sensitive") ? true : undefined,
     allowedVehicles,
     allowEnergy: undefined,
-    blockedCommands: blocked ? parseBlockedCommandList(blocked, "--block") : undefined,
+    blockedCommands: blocked
+      ? assertKnownBlockedCommands(parseBlockedCommandList(blocked, "--block"), "--block")
+      : undefined,
   };
 
   await updateMcpClientsFile(path, (clients) => {

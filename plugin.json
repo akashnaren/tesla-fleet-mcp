@@ -134,6 +134,16 @@
           "secret": false,
           "required": false
         },
+        "TESLA_FRESH_MAX_AGE_MS": {
+          "description": "Maximum snapshot age in milliseconds before a cached read is refreshed. Defaults to 120000.",
+          "secret": false,
+          "required": false
+        },
+        "TESLA_VEHICLE_LIST_TTL_MS": {
+          "description": "Short TTL for GET /api/1/vehicles caching. Defaults to 45000. Invalidated on wake and commands.",
+          "secret": false,
+          "required": false
+        },
         "TESLA_USAGE_FILE": {
           "description": "Path to the local billed-call usage file. Defaults beside TESLA_TOKENS_FILE when set.",
           "secret": false,

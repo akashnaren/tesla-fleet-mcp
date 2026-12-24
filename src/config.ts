@@ -1,6 +1,8 @@
 import { dirname, join } from "node:path";
 import { loadMcpClients } from "./auth/mcp-clients.js";
+import { DEFAULT_FRESH_MAX_AGE_MS, DEFAULT_VEHICLE_LIST_TTL_MS } from "./freshness.js";
 import { DEFAULT_HTTP_TIMEOUT_MS } from "./http-timeout.js";
+import { assertKnownBlockedCommands } from "./mcp/tool-catalog.js";
 import {
   DEFAULT_POLLER_DAY_INTERVAL_MS,
   DEFAULT_POLLER_NIGHT_INTERVAL_MS,
@@ -42,7 +44,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     defaultVehicle: optional(env.TESLA_DEFAULT_VEHICLE),
     readOnly: envFlag(env.TESLA_READ_ONLY),
     allowSensitiveCommands: envFlag(env.TESLA_ALLOW_SENSITIVE_COMMANDS),
-    blockedCommands: parseBlockedCommandList(env.TESLA_BLOCKED_COMMANDS, "TESLA_BLOCKED_COMMANDS"),
+    blockedCommands: assertKnownBlockedCommands(
+      parseBlockedCommandList(env.TESLA_BLOCKED_COMMANDS, "TESLA_BLOCKED_COMMANDS"),
+      "TESLA_BLOCKED_COMMANDS",
+    ),
     transport,
     port: Number.isFinite(port) && port >= 0 ? port : 3000,
     mcpAuthToken: optional(env.MCP_AUTH_TOKEN),
@@ -59,6 +64,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     pollerDayIntervalMs: parsePositiveInt(env.TESLA_POLLER_DAY_INTERVAL_MS, DEFAULT_POLLER_DAY_INTERVAL_MS),
     pollerNightIntervalMs: parsePositiveInt(env.TESLA_POLLER_NIGHT_INTERVAL_MS, DEFAULT_POLLER_NIGHT_INTERVAL_MS),
     liveReadDailyCap: parsePositiveInt(env.TESLA_LIVE_READ_DAILY_CAP, 20),
+    freshMaxAgeMs: parsePositiveInt(env.TESLA_FRESH_MAX_AGE_MS, DEFAULT_FRESH_MAX_AGE_MS),
+    vehicleListTtlMs: parsePositiveInt(env.TESLA_VEHICLE_LIST_TTL_MS, DEFAULT_VEHICLE_LIST_TTL_MS),
     usageFile: usageFileFromEnv(env),
     snapshotWebhookUrl: optional(env.TESLA_SNAPSHOT_WEBHOOK_URL),
     snapshotWebhookVehicles: parseWebhookVehicles(env.TESLA_SNAPSHOT_WEBHOOK_VEHICLES),
@@ -129,6 +136,8 @@ export function configHealth(config: AppConfig): Record<string, unknown> {
     poller_day_interval_ms: config.pollerDayIntervalMs,
     poller_night_interval_ms: config.pollerNightIntervalMs,
     live_read_daily_cap: config.liveReadDailyCap,
+    fresh_max_age_ms: config.freshMaxAgeMs,
+    vehicle_list_ttl_ms: config.vehicleListTtlMs,
     snapshot_webhook_configured: Boolean(config.snapshotWebhookUrl),
     snapshot_webhook_vehicle_filter: config.snapshotWebhookVehicles ?? null,
   };

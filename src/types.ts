@@ -61,12 +61,14 @@ export interface AppConfig {
   pollerDayIntervalMs: number;
   pollerNightIntervalMs: number;
   liveReadDailyCap: number;
+  freshMaxAgeMs: number;
+  vehicleListTtlMs: number;
   usageFile: string | undefined;
   snapshotWebhookUrl: string | undefined;
   snapshotWebhookVehicles: string[] | undefined;
 }
 
-export interface JsonObject {
+interface JsonObject {
   [key: string]: unknown;
 }
 

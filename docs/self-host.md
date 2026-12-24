@@ -1,3 +1,99 @@
+## OAuth helper
+
+The helper CLI prints the Tesla authorize URL, exchanges a callback code, refreshes tokens, and prints the virtual-key pairing URL.
+
+```bash
+npm ci
+
+# Print the Tesla authorize URL
+npx tesla-fleet-mcp auth url --redirect-uri http://localhost:8765/callback
+
+# Exchange the callback code. Writes TESLA_TOKENS_FILE and does not print the refresh token.
+npx tesla-fleet-mcp auth exchange --code "$CODE" --redirect-uri http://localhost:8765/callback
+
+# Refresh and rotate tokens
+npx tesla-fleet-mcp auth refresh
+
+# Print the virtual-key pairing URL
+npx tesla-fleet-mcp auth pair --domain example.com
+```
+
+`--redirect-uri` must exactly match a redirect URI registered on the Tesla developer application. Tesla rejects an unregistered value with `The 'redirect_uri' supplied is not registered for this 'client_id'.` The CLI default and the examples above use the loopback URI `http://localhost:8765/callback`. Register that exact URI on the Tesla app before using the default, or pass the callback URI you registered.
+
+Refresh tokens are single-use. Set `TESLA_TOKENS_FILE` so rotated tokens survive process restarts. Keep one running instance per token file so two processes cannot rotate the same refresh token. `auth exchange` writes that file and does not print the refresh token. If the file already exists, exchange refuses to overwrite it unless you pass `--replace` for a deliberate new login.
+
+## Token file persistence
+
+Rotated refresh tokens are written to `TESLA_TOKENS_FILE`. The server keeps one in-process refresh lock and writes the token file atomically (`0600`, `fsync`, rename). Mount a durable volume at that path and run **one instance per token file**. Two processes sharing one refresh token will invalidate each other after the first rotation. Multiple MCP clients can share the one running server.
+
+Imported token files may contain Tesla's original `expires_in` and `obtained_at` fields instead of `expires_at`. Load uses `expires_at` when present. Otherwise it computes expiry from `obtained_at` plus `expires_in`. `obtained_at` may be Unix seconds, Unix milliseconds, or an ISO-8601 timestamp. If those fields are missing and the access token is a JWT, the JWT `exp` claim is used. If expiry cannot be determined, the access token is treated as expired and the existing refresh path runs.
+
+## Regions
+
+- `na`: `https://fleet-api.prd.na.vn.cloud.tesla.com`
+- `eu`: `https://fleet-api.prd.eu.vn.cloud.tesla.com`
+- `cn`: `https://fleet-api.prd.cn.vn.cloud.tesla.cn`
+
+Token refresh uses `https://fleet-auth.prd.vn.cloud.tesla.com/oauth2/v3/token`.
+
+## Vehicle commands and tesla-http-proxy
+
+Reads go to the regional Fleet API. Commands go to `TESLA_PROXY_URL` when it is set. If a command requires signing and the proxy is missing, the tool returns a clear `proxy_required` error.
+
+Start the official [tesla-http-proxy](https://github.com/teslamotors/vehicle-command):
+
+```bash
+tesla-http-proxy -tls-key tls-key.pem -cert tls-cert.pem -key-file fleet-key.pem -port 4443
+```
+
+Generate `tls-cert.pem` with subject alternative names that match every hostname clients will use, including Docker Compose service DNS:
+
+```bash
+mkdir -p config
+if [ -e config/tls-key.pem ] || [ -e config/tls-cert.pem ]; then
+  echo "TLS files already exist; refusing to overwrite" >&2
+else
+  ( umask 077
+    openssl req -x509 -nodes -newkey rsa:2048 \
+      -keyout config/tls-key.pem -out config/tls-cert.pem -days 365 \
+      -subj "/CN=tesla-http-proxy" \
+      -addext "subjectAltName=DNS:localhost,DNS:tesla-http-proxy,IP:127.0.0.1"
+  )
+  chmod 644 config/tls-cert.pem
+fi
+
+# Copy the Fleet command private key that matches the public key already hosted for Tesla.
+# Replace the source path with your existing key. Do not generate a new key if that public key is already registered.
+if [ -e config/fleet-key.pem ]; then
+  echo "config/fleet-key.pem already exists; refusing to overwrite" >&2
+else
+  ( umask 077
+    install -m 600 /path/to/existing/fleet-private-key.pem config/fleet-key.pem
+  )
+fi
+```
+
+Keep the TLS private key and Fleet command private key mode `0600` from creation, including when copying. Compose copies those keys into the `proxy-config` volume, sets them owned by the proxy image user, and leaves them mode `0600`. MCP mounts only the public proxy certificate.
+
+Generate a Fleet command private key only if you do not already have one:
+
+```bash
+if [ -e config/fleet-key.pem ]; then
+  echo "config/fleet-key.pem already exists; refusing to overwrite" >&2
+  exit 1
+fi
+( umask 077
+  openssl ecparam -name prime256v1 -genkey -noout -out config/fleet-key.pem
+)
+openssl ec -in config/fleet-key.pem -pubout -out config/fleet-public-key.pem
+```
+
+A newly generated key will not match a public key already hosted for Tesla. Host `config/fleet-public-key.pem` at `https://<domain>/.well-known/appspecific/com.tesla.3p.public-key.pem` on the domain registered with Tesla, then complete partner registration, before commands will work. Never host the private key.
+
+If the proxy uses a private CA, set `TESLA_PROXY_CA` to the cert file. `mcp.json` passes `TESLA_PROXY_CA` and `TESLA_PROXY_INSECURE` through to the stdio server. Prefer the CA file over `TESLA_PROXY_INSECURE=1`.
+
+`tesla-http-proxy` has no `/healthz` endpoint. When that check returns HTTP 403, `tesla_status` sets `proxy_reachable: true` and explains that the 403 confirms TLS reachability.
+
 # Self-hosted Streamable HTTP
 
 The primary self-hosting path is Raspberry Pi, Docker Compose, and Tailscale Funnel or Cloudflare Tunnel. The same Compose file works on amd64 hosts. Fly.io and Railway are also supported. Compose keeps MCP on loopback so a tunnel can publish one public HTTPS URL. External clients only need that URL and their bearer token.
@@ -15,7 +111,7 @@ git clone https://github.com/akashnaren/tesla-fleet-mcp.git
 cd tesla-fleet-mcp
 ```
 
-2. Create proxy TLS material with SANs for `tesla-http-proxy`, and install the Fleet command private key. See [proxy.md](proxy.md). Re-running those commands refuses to overwrite existing files.
+2. Create proxy TLS material with SANs for `tesla-http-proxy`, and install the Fleet command private key. See the proxy section below. Re-running those commands refuses to overwrite existing files.
 
 Leave the private keys mode `0600` from creation, including when copying. On `docker compose up`, the `proxy-keys` service copies them into the `proxy-config` volume as mode `0600` owned by the proxy container user. The host user does not need to match that UID. MCP mounts only `config/tls-cert.pem`.
 

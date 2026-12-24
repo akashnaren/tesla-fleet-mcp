@@ -15,7 +15,3 @@ export function billedCallKind(path: string): BilledCallKind | undefined {
   }
   return undefined;
 }
-
-export function isUnchargedFleetPath(path: string): boolean {
-  return path === "/api/1/vehicles" || path.endsWith("/vehicle_data_cached");
-}

@@ -357,7 +357,7 @@ describe("per-client allowed_vehicles", () => {
       const region = await callTool(address.port, sessionId, "user_region", {});
       expect(region.isError).not.toBe(true);
       expect(region.text).toContain("https://fleet.test");
-      expect(region.text).toContain('"region": "na"');
+      expect(region.text).toMatch(/"region":\s*"na"/);
       expect(region.text).not.toContain(BLOCKED_VIN);
 
       const features = await callTool(address.port, sessionId, "user_feature_config", {});

@@ -1,8 +1,8 @@
 import { AppError, type VehicleSummary } from "./types.js";
 
-export const VIN_PATTERN = /^[A-HJ-NPR-Z0-9]{17}$/i;
+const VIN_PATTERN = /^[A-HJ-NPR-Z0-9]{17}$/i;
 
-export function isVin(value: string): boolean {
+function isVin(value: string): boolean {
   return VIN_PATTERN.test(value.trim());
 }
 

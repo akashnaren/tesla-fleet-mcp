@@ -8,7 +8,7 @@ const VEHICLE_ARRAY_KEYS = new Set(["vehicles", "vehiclelist"]);
 const TOTAL_KEYS = new Set(["count", "total", "totalresults", "totalcount", "sessions"]);
 const DROP = Symbol("drop");
 
-export interface VehicleAllowlist {
+interface VehicleAllowlist {
   vins: Set<string>;
   ids: Set<string>;
   knownIds: Set<string>;
@@ -16,7 +16,7 @@ export interface VehicleAllowlist {
 
 export type AllowlistFilterMode = "default" | "charging" | "account" | "products" | "profile";
 
-export function isVinShaped(value: string): boolean {
+function isVinShaped(value: string): boolean {
   return VIN_PATTERN.test(value.trim());
 }
 

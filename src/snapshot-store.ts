@@ -1,9 +1,7 @@
 import { pollerIntervalMs, snapshotIsStale } from "./poller-schedule.js";
 import type { AppConfig, VehicleSummary } from "./types.js";
 
-export const CACHED_BLOCKS = ["charge_state", "climate_state", "gui_settings", "vehicle_state"] as const;
-
-export type CachedBlockName = (typeof CACHED_BLOCKS)[number];
+type CachedBlockName = "charge_state" | "climate_state" | "gui_settings" | "vehicle_state";
 
 export interface VehicleSnapshot {
   vin: string;
@@ -27,22 +25,12 @@ export interface ServedSnapshot extends VehicleSnapshot {
   cadence_ms: number;
 }
 
-export interface SnapshotSource {
-  refresh(): Promise<void>;
-  get(vin: string): VehicleSnapshot | undefined;
-  list(): VehicleSnapshot[];
-}
-
 const DEFAULT_SNAPSHOT_MAX = 64;
 
-export class SnapshotStore implements SnapshotSource {
+export class SnapshotStore {
   private readonly snapshots = new Map<string, VehicleSnapshot>();
 
   constructor(private readonly maxEntries = DEFAULT_SNAPSHOT_MAX) {}
-
-  async refresh(): Promise<void> {
-    // Poller and a future Fleet Telemetry source write through set().
-  }
 
   set(snapshot: VehicleSnapshot): void {
     const key = snapshot.vin.toUpperCase();

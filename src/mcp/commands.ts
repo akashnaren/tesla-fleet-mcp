@@ -1,5 +1,22 @@
 import * as z from "zod/v4";
-import { confirmField, vehicleField } from "./schemas.js";
+import {
+  autoSeatPositionField,
+  cabinTempCField,
+  confirmField,
+  latField,
+  lonField,
+  offsetSecField,
+  optionalLatField,
+  optionalLonField,
+  pinField,
+  scheduleMinutesField,
+  seatCoolerPositionField,
+  seatHeaterPositionField,
+  speedLimitMphField,
+  steeringWheelHeatLevelField,
+  vehicleField,
+  verifyField,
+} from "./schemas.js";
 
 export interface CommandDefinition {
   name: string;
@@ -51,9 +68,9 @@ export const COMMANDS: CommandDefinition[] = [
     apiCommand: "navigation_gps_request",
     description: "Start navigation to GPS coordinates.",
     extraSchema: {
-      lat: z.number(),
-      lon: z.number(),
-      order: z.number().int().optional().describe("0 replace, 1 prepend, 2 append"),
+      lat: latField,
+      lon: lonField,
+      order: z.number().int().min(0).max(2).optional().describe("0 replace, 1 prepend, 2 append"),
     },
     toBody: passthrough(["lat", "lon", "order"]),
   },
@@ -63,7 +80,7 @@ export const COMMANDS: CommandDefinition[] = [
     description: "Start navigation to a Supercharger by ID.",
     extraSchema: {
       id: z.number().int(),
-      order: z.number().int().optional(),
+      order: z.number().int().min(0).max(2).optional(),
     },
     toBody: passthrough(["id", "order"]),
   },
@@ -95,7 +112,7 @@ export const COMMANDS: CommandDefinition[] = [
     name: "set_temps",
     apiCommand: "set_temps",
     description: "Set driver and passenger cabin temperatures in Celsius.",
-    extraSchema: { driver_temp: z.number(), passenger_temp: z.number() },
+    extraSchema: { driver_temp: cabinTempCField, passenger_temp: cabinTempCField },
     toBody: passthrough(["driver_temp", "passenger_temp"]),
   },
   {
@@ -134,7 +151,7 @@ export const COMMANDS: CommandDefinition[] = [
     apiCommand: "remote_seat_heater_request",
     description: "Set seat heater level. Requires climate or preconditioning to be on.",
     extraSchema: {
-      seat_position: z.number().int().describe("Seat index used by Tesla, typically 0-5"),
+      seat_position: seatHeaterPositionField.describe("Seat index used by Tesla, 0-5"),
       level: z.number().int().min(0).max(3),
     },
     toBody: (args) => ({ heater: args.seat_position, level: args.level }),
@@ -144,7 +161,7 @@ export const COMMANDS: CommandDefinition[] = [
     apiCommand: "remote_seat_cooler_request",
     description: "Set front seat cooling level.",
     extraSchema: {
-      seat_position: z.number().int(),
+      seat_position: seatCoolerPositionField,
       seat_cooler_level: z.number().int().min(0).max(3),
     },
     toBody: passthrough(["seat_position", "seat_cooler_level"]),
@@ -154,7 +171,7 @@ export const COMMANDS: CommandDefinition[] = [
     apiCommand: "remote_auto_seat_climate_request",
     description: "Enable or disable automatic front seat climate.",
     extraSchema: {
-      auto_seat_position: z.number().int(),
+      auto_seat_position: autoSeatPositionField,
       auto_climate_on: z.boolean(),
     },
     toBody: passthrough(["auto_seat_position", "auto_climate_on"]),
@@ -170,7 +187,7 @@ export const COMMANDS: CommandDefinition[] = [
     name: "remote_steering_wheel_heat_level",
     apiCommand: "remote_steering_wheel_heat_level_request",
     description: "Set steering wheel heat level: 0 off, 1 low, 3 high.",
-    extraSchema: { level: z.number().int() },
+    extraSchema: { level: steeringWheelHeatLevelField },
     toBody: passthrough(["level"]),
   },
   {
@@ -204,7 +221,7 @@ export const COMMANDS: CommandDefinition[] = [
     name: "set_scheduled_charging",
     apiCommand: "set_scheduled_charging",
     description: "Legacy scheduled charging. Prefer add_charge_schedule on firmware 2024.26+.",
-    extraSchema: { enable: z.boolean(), time: z.number().int().describe("Minutes after midnight") },
+    extraSchema: { enable: z.boolean(), time: scheduleMinutesField.describe("Minutes after midnight, 0..1439") },
     toBody: passthrough(["enable", "time"]),
   },
   {
@@ -213,12 +230,12 @@ export const COMMANDS: CommandDefinition[] = [
     description: "Legacy scheduled departure. Prefer add_precondition_schedule on firmware 2024.26+.",
     extraSchema: {
       enable: z.boolean().optional(),
-      departure_time: z.number().int().optional(),
+      departure_time: scheduleMinutesField.optional(),
       preconditioning_enabled: z.boolean().optional(),
       preconditioning_weekdays_only: z.boolean().optional(),
       off_peak_charging_enabled: z.boolean().optional(),
       off_peak_charging_weekdays_only: z.boolean().optional(),
-      end_off_peak_time: z.number().int().optional(),
+      end_off_peak_time: scheduleMinutesField.optional(),
     },
     toBody: passthrough([
       "enable",
@@ -237,10 +254,10 @@ export const COMMANDS: CommandDefinition[] = [
     extraSchema: {
       days_of_week: z.string().describe('Day names such as "All", "Weekdays", or "Mon,Wed"'),
       enabled: z.boolean(),
-      lat: z.number(),
-      lon: z.number(),
-      start_time: z.number().int().optional(),
-      end_time: z.number().int().optional(),
+      lat: latField,
+      lon: lonField,
+      start_time: scheduleMinutesField.optional(),
+      end_time: scheduleMinutesField.optional(),
       one_time: z.boolean().optional(),
       id: z.number().int().optional(),
       name: z.string().optional(),
@@ -271,9 +288,9 @@ export const COMMANDS: CommandDefinition[] = [
     extraSchema: {
       days_of_week: z.string(),
       enabled: z.boolean(),
-      lat: z.number(),
-      lon: z.number(),
-      precondition_time: z.number().int(),
+      lat: latField,
+      lon: lonField,
+      precondition_time: scheduleMinutesField,
       id: z.number().int().optional(),
       one_time: z.boolean().optional(),
       name: z.string().optional(),
@@ -302,7 +319,10 @@ export const COMMANDS: CommandDefinition[] = [
     name: "actuate_trunk",
     apiCommand: "actuate_trunk",
     description: "Open or close the front or rear trunk. High-impact command.",
-    extraSchema: { which_trunk: z.enum(["front", "rear"]) },
+    extraSchema: {
+      which_trunk: z.enum(["front", "rear"]),
+      intent: z.enum(["open", "close"]).optional().describe("Optional open/close intent. Refuses a blind toggle when latch state is known."),
+    },
     toBody: passthrough(["which_trunk"]),
   },
   {
@@ -311,8 +331,8 @@ export const COMMANDS: CommandDefinition[] = [
     description: "Vent or close windows. High-impact command. Closing may require lat/lon.",
     extraSchema: {
       command: z.enum(["vent", "close"]),
-      lat: z.number().optional(),
-      lon: z.number().optional(),
+      lat: optionalLatField,
+      lon: optionalLonField,
     },
     toBody: passthrough(["command", "lat", "lon"]),
   },
@@ -336,7 +356,7 @@ export const COMMANDS: CommandDefinition[] = [
     name: "set_valet_mode",
     apiCommand: "set_valet_mode",
     description: "Enable or disable Valet Mode. Password is a four-digit PIN when enabling.",
-    extraSchema: { on: z.boolean(), password: z.string().optional() },
+    extraSchema: { on: z.boolean(), password: pinField.optional() },
     toBody: passthrough(["on", "password"]),
   },
   cmd("reset_valet_pin", "Reset the Valet Mode PIN. Valet Mode must be disabled."),
@@ -344,28 +364,28 @@ export const COMMANDS: CommandDefinition[] = [
     name: "speed_limit_activate",
     apiCommand: "speed_limit_activate",
     description: "Activate Speed Limit Mode with a four-digit PIN.",
-    extraSchema: { pin: z.string() },
+    extraSchema: { pin: pinField },
     toBody: passthrough(["pin"]),
   },
   {
     name: "speed_limit_deactivate",
     apiCommand: "speed_limit_deactivate",
     description: "Deactivate Speed Limit Mode with the current PIN.",
-    extraSchema: { pin: z.string() },
+    extraSchema: { pin: pinField },
     toBody: passthrough(["pin"]),
   },
   {
     name: "speed_limit_set_limit",
     apiCommand: "speed_limit_set_limit",
     description: "Set Speed Limit Mode maximum speed in MPH.",
-    extraSchema: { limit_mph: z.number() },
+    extraSchema: { limit_mph: speedLimitMphField },
     toBody: passthrough(["limit_mph"]),
   },
   {
     name: "speed_limit_clear_pin",
     apiCommand: "speed_limit_clear_pin",
     description: "Clear Speed Limit Mode PIN.",
-    extraSchema: { pin: z.string() },
+    extraSchema: { pin: pinField },
     toBody: passthrough(["pin"]),
   },
   {
@@ -379,7 +399,7 @@ export const COMMANDS: CommandDefinition[] = [
     name: "trigger_homelink",
     apiCommand: "trigger_homelink",
     description: "Trigger HomeLink near the given coordinates.",
-    extraSchema: { lat: z.number().optional(), lon: z.number().optional(), token: z.string().optional() },
+    extraSchema: { lat: optionalLatField, lon: optionalLonField, token: z.string().optional() },
     toBody: passthrough(["lat", "lon", "token"]),
   },
   cmd("remote_start_drive", "Remote start the vehicle for driving. High-impact command."),
@@ -394,7 +414,7 @@ export const COMMANDS: CommandDefinition[] = [
     name: "schedule_software_update",
     apiCommand: "schedule_software_update",
     description: "Schedule a software update after offset_sec seconds.",
-    extraSchema: { offset_sec: z.number().int() },
+    extraSchema: { offset_sec: offsetSecField },
     toBody: passthrough(["offset_sec"]),
   },
   cmd("cancel_software_update", "Cancel a pending software update countdown."),
@@ -409,7 +429,7 @@ export const COMMANDS: CommandDefinition[] = [
     name: "set_pin_to_drive",
     apiCommand: "set_pin_to_drive",
     description: "Enable or disable PIN to Drive. Requires Vehicle Command Protocol.",
-    extraSchema: { on: z.boolean(), password: z.string() },
+    extraSchema: { on: z.boolean(), password: pinField },
     toBody: passthrough(["on", "password"]),
   },
   cmd("reset_pin_to_drive_pin", "Reset PIN to Drive. Requires Vehicle Command Protocol."),
@@ -417,7 +437,7 @@ export const COMMANDS: CommandDefinition[] = [
     name: "clear_pin_to_drive_admin",
     apiCommand: "clear_pin_to_drive_admin",
     description: "Admin-clear PIN to Drive on firmware 2023.44+.",
-    extraSchema: { pin: z.string().optional() },
+    extraSchema: { pin: pinField.optional() },
     toBody: passthrough(["pin"]),
   },
   {
@@ -447,6 +467,7 @@ export function commandInputSchema(command: CommandDefinition): z.ZodRawShape {
   return {
     vehicle: vehicleField,
     confirm: confirmField,
+    verify: verifyField,
     ...command.extraSchema,
   };
 }
