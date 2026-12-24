@@ -1,7 +1,7 @@
 export const GET_RETRY_ATTEMPTS = 3;
-export const GET_RETRY_BASE_MS = 200;
-export const GET_RETRY_CAP_MS = 2_000;
-export const GET_RETRY_AFTER_CAP_MS = 5_000;
+const GET_RETRY_BASE_MS = 200;
+const GET_RETRY_CAP_MS = 2_000;
+const GET_RETRY_AFTER_CAP_MS = 5_000;
 
 const TRANSIENT_STATUSES = new Set([429, 502, 503, 504]);
 

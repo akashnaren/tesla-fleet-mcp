@@ -1,6 +1,6 @@
 import { AppError, type TeslaRegion } from "./types.js";
 
-export const FLEET_API_BASES: Record<TeslaRegion, string> = {
+const FLEET_API_BASES: Record<TeslaRegion, string> = {
   na: "https://fleet-api.prd.na.vn.cloud.tesla.com",
   eu: "https://fleet-api.prd.eu.vn.cloud.tesla.com",
   cn: "https://fleet-api.prd.cn.vn.cloud.tesla.cn",

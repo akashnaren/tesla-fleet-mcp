@@ -6,29 +6,35 @@ A Tesla Fleet API Agent Plugin and MCP server that reads vehicle data and sends 
 
 The server speaks MCP over stdio or Streamable HTTP. Reads go to the regional Tesla Fleet API. Commands that need Vehicle Command Protocol signing go to `tesla-http-proxy` at `TESLA_PROXY_URL`. If a signed command is required and the proxy is missing, the tool returns `proxy_required`.
 
-Cached reads use Tesla's last-reported `vehicle_data_cached` payload and never wake the car. Live `vehicle_data` runs only while the car is online, never wakes it, and is capped per UTC day. Location is available only through `get_vehicle_location`. Details are in [docs/snapshots.md](docs/snapshots.md).
+Cached reads use Tesla's last-reported `vehicle_data_cached` payload and never wake the car. A snapshot counts as fresh only when its age is at most `TESLA_FRESH_MAX_AGE_MS` (default `120000`, 2 minutes). Stale snapshots are refreshed with free `vehicle_data_cached`, or with live `vehicle_data` when the car is already online and the daily cap allows it. The server never wakes a car automatically or on a schedule. Location is available only through `get_vehicle_location`.
+
+`GET /api/1/vehicles` and `vehicle_data_cached` are not billed. Live `vehicle_data`, commands, and wakes are billed. `TESLA_LIVE_READ_DAILY_CAP` defaults to 20 live reads per UTC day. Failed live reads refund the reserved cap slot. The optional poller stays off unless `TESLA_POLLER=1` and never calls `wake_up`.
 
 | Read | Source | Wakes the car | Billed by Tesla |
 | --- | --- | --- | --- |
-| `get_vehicle_data_cached`, `get_vehicle_snapshot` | Last cached subset | No | No |
+| `get_vehicle_data_cached`, `get_vehicle_snapshot` | Last cached subset, refreshed when older than 2 minutes | No | No |
 | `get_vehicle_data` | Live `vehicle_data` while online | No | Yes |
 | `get_vehicle_location` | Live `vehicle_data` with `location_data` | No | Yes |
 
+## Safety tiers
+
+The coded tool metadata table is the source of truth for tier, sensitivity, wake, billing, proxy, and MCP annotations. `TESLA_BLOCKED_COMMANDS` and per-client `blocked_commands` must name registered tools; unknown names refuse startup.
+
 | Tier | Tools | Gate |
 | --- | --- | --- |
-| `read` | Vehicle, account, charging, energy, status, and zero-wake workflow reads (`fleet_summary`, `check_trip_readiness`, `check_overnight_readiness`, `estimate_charge_time`, `get_api_budget_report`) | No confirmation |
-| `command` | Ordinary writes such as climate, charging, navigation, `prepare_for_departure`, and `secure_vehicle` | `confirm: true` |
-| `sensitive` | High-impact writes such as `door_unlock`, `actuate_trunk`, and `remote_start_drive` | `TESLA_ALLOW_SENSITIVE_COMMANDS=1` and `confirm: true` |
+| `read` | `list_vehicles`, `get_vehicle`, `get_vehicle_data`, `get_vehicle_data_cached`, `get_vehicle_snapshot`, `get_vehicle_location`, `get_api_usage`, `fleet_status`, `mobile_enabled`, `nearby_charging_sites`, `recent_alerts`, `release_notes`, `service_data`, `share_invites`, `vehicle_specs`, `warranty_details`, `drivers`, `fleet_telemetry_config_get`, `fleet_telemetry_errors`, `eligible_subscriptions`, `eligible_upgrades`, `options`, `user_me`, `user_region`, `user_feature_config`, `user_orders`, `charging_history`, `charging_invoice`, `charging_sessions`, `energy_products`, `energy_live_status`, `energy_site_info`, `energy_calendar_history`, `energy_charge_history`, `partner_public_key`, `partner_telemetry_errors`, `tesla_status`, `fleet_summary`, `check_trip_readiness`, `check_overnight_readiness`, `estimate_charge_time`, `get_api_budget_report` | No confirmation |
+| `command` | `energy_backup_reserve`, `energy_operation_mode`, `energy_storm_mode`, `energy_time_of_use_settings`, `energy_off_grid_vehicle_charging_reserve`, `energy_grid_import_export`, `prepare_for_departure`, `secure_vehicle`, `wake_up`, `navigation_request`, `navigation_gps_request`, `navigation_sc_request`, `navigation_waypoints_request`, `media_toggle_playback`, `media_next_track`, `media_prev_track`, `media_next_fav`, `media_prev_fav`, `media_volume_down`, `adjust_volume`, `auto_conditioning_start`, `auto_conditioning_stop`, `set_temps`, `set_preconditioning_max`, `set_cabin_overheat_protection`, `set_cop_temp`, `set_climate_keeper_mode`, `remote_seat_heater_request`, `remote_seat_cooler_request`, `remote_auto_seat_climate_request`, `remote_steering_wheel_heater_request`, `remote_steering_wheel_heat_level`, `set_bioweapon_mode`, `charge_start`, `charge_stop`, `charge_port_door_close`, `set_charge_limit`, `set_charging_amps`, `charge_standard`, `charge_max_range`, `set_scheduled_charging`, `set_scheduled_departure`, `add_charge_schedule`, `remove_charge_schedule`, `add_precondition_schedule`, `remove_precondition_schedule`, `door_lock`, `sun_roof_control`, `flash_lights`, `honk_horn`, `set_sentry_mode`, `guest_mode`, `remote_boombox`, `schedule_software_update`, `cancel_software_update`, `set_vehicle_name`, `upcoming_calendar_entries` | `confirm: true` |
+| `sensitive` | `charge_port_door_open`, `door_unlock`, `actuate_trunk`, `window_control`, `set_valet_mode`, `reset_valet_pin`, `speed_limit_activate`, `speed_limit_deactivate`, `speed_limit_set_limit`, `speed_limit_clear_pin`, `trigger_homelink`, `remote_start_drive`, `set_pin_to_drive`, `reset_pin_to_drive_pin`, `clear_pin_to_drive_admin`, `erase_user_data` | `TESLA_ALLOW_SENSITIVE_COMMANDS=1` and `confirm: true` |
 
-Workflow reads never wake the car. Compound writes pre-flight every underlying command with the same gates as the individual tools, then stop on the first car-side failure. Pre-flight is atomic; execution is not.
+`sun_roof_control` with `state: "vent"` and `set_sentry_mode` with `on: false` are also sensitive. Workflow reads never wake the car. Compound writes pre-flight every underlying command with the same gates as the individual tools, then stop on the first car-side failure. Pre-flight is atomic; execution is not.
 
-`TESLA_READ_ONLY=1` hard-blocks every write. `TESLA_BLOCKED_COMMANDS` is a comma-separated list of MCP tool names that stay blocked even when sensitive commands and `confirm: true` are allowed. Per-client `blocked_commands` on `MCP_AUTH_TOKENS` entries is unioned with that global list. See [docs/safety.md](docs/safety.md).
+`TESLA_READ_ONLY=1` hard-blocks every write. `TESLA_BLOCKED_COMMANDS` is a comma-separated list of MCP tool names that stay blocked even when sensitive commands and `confirm: true` are allowed. Per-client `blocked_commands` on `MCP_AUTH_TOKENS` entries is unioned with that global list. Per-client `allow_sensitive_commands` can only restrict. Ask the operator before setting `confirm: true`.
 
 ## Quick start
 
 Node 22 or newer is required. Copy `.env.example` to `.env` and fill in secrets. Never commit tokens, client secrets, or private keys.
 
-A Tesla developer application, hosted public key, partner registration, and virtual-key pairing are required before commands work. Pairing and proxy setup are in [docs/oauth.md](docs/oauth.md) and [docs/proxy.md](docs/proxy.md).
+A Tesla developer application, hosted public key, partner registration, and virtual-key pairing are required before commands work. Pairing and proxy setup are in [docs/self-host.md](docs/self-host.md).
 
 ### Local stdio plugin
 
@@ -73,7 +79,7 @@ MCP_AUTH_TOKENS=[{"id":"family-phone","token":"replace-with-16plus-chars","read_
 | --- | --- |
 | [`src/`](src/) | MCP server, Fleet API client, OAuth helper, safety gates, and transports |
 | [`scripts/`](scripts/) | Stdio launcher, plugin validation, and plugin packaging |
-| [`docs/`](docs/) | [OAuth](docs/oauth.md), [proxy](docs/proxy.md), [safety](docs/safety.md), [snapshots](docs/snapshots.md), and [self-hosting](docs/self-host.md) |
+| [`docs/self-host.md`](docs/self-host.md) | OAuth helper, `tesla-http-proxy`, and self-hosting |
 | [`docker-compose.yml`](docker-compose.yml) | MCP, `tesla-http-proxy`, and key-setup services |
 | [`Dockerfile`](Dockerfile) | Streamable HTTP image used by Compose, Fly.io, and Railway |
 | [`fly.toml`](fly.toml) | Fly.io volume and HTTP service config |

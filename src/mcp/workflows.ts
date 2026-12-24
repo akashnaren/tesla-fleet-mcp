@@ -2,7 +2,8 @@ import * as z from "zod/v4";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { DEFAULT_MONTHLY_CREDIT_USD, estimateUsageUsd, FLEET_API_PRICES_USD, roundUsd } from "../api-pricing.js";
 import { effectiveSafety } from "../client-context.js";
-import { fetchCachedVehicleData } from "../live-reads.js";
+import { snapshotIsFresh } from "../freshness.js";
+import { ensureFreshSnapshot, fetchVehicleLocation } from "../live-reads.js";
 import type { Runtime } from "../runtime.js";
 import { assertSafeToExecute, safetyLevelFor } from "../safety.js";
 import type { ServedSnapshot } from "../snapshot-store.js";
@@ -16,20 +17,14 @@ import {
 } from "./cached-fields.js";
 import { COMMANDS } from "./commands.js";
 import { errorResult, jsonResult } from "./result.js";
-import { confirmField, vehicleField } from "./schemas.js";
+import { confirmField, latField, lonField, optionalLatField, optionalLonField, vehicleField } from "./schemas.js";
+import { REQUIRED_WORKFLOW_COMMAND_TOOLS, REQUIRED_WORKFLOW_READ_TOOLS } from "./tool-catalog.js";
+import { metadataFor } from "./tool-metadata.js";
 
-export const REQUIRED_WORKFLOW_READ_TOOLS = [
-  "fleet_summary",
-  "check_trip_readiness",
-  "check_overnight_readiness",
-  "estimate_charge_time",
-  "get_api_budget_report",
-] as const;
+export { REQUIRED_WORKFLOW_COMMAND_TOOLS, REQUIRED_WORKFLOW_READ_TOOLS };
 
-export const REQUIRED_WORKFLOW_COMMAND_TOOLS = ["prepare_for_departure", "secure_vehicle"] as const;
-
-export const DEFAULT_AC_CHARGER_KW = 11.5;
-export const TYPICAL_AC_CHARGER_KW = 7.6;
+const DEFAULT_AC_CHARGER_KW = 11.5;
+const TYPICAL_AC_CHARGER_KW = 7.6;
 
 const vinField = z
   .string()
@@ -60,18 +55,15 @@ interface StepResult {
 export function registerWorkflowTools(server: McpServer, runtime: Runtime): void {
   server.registerTool(
     "fleet_summary",
-    {
-      description:
-        "Zero-wake fleet digest. Lists allowed vehicles, reads free vehicle_data_cached for each, and returns compact charge, lock, climate, and software fields plus local billed-call usage. Never wakes a car or issues live vehicle_data. Missing or stale cache fields are reported as unknown, never as ready.",
-    },
+    { description: metadataFor("fleet_summary").description, annotations: metadataFor("fleet_summary").annotations },
     async () => runTool(() => fleetSummary(runtime)),
   );
 
   server.registerTool(
     "check_trip_readiness",
     {
-      description:
-        "Zero-wake trip check from cached range and battery. Never treats missing or stale cache as ready. Does not wake the car or issue live vehicle_data.",
+      description: metadataFor("check_trip_readiness").description,
+      annotations: metadataFor("check_trip_readiness").annotations,
       inputSchema: {
         vin: vinField,
         vehicle: vehicleField,
@@ -87,8 +79,8 @@ export function registerWorkflowTools(server: McpServer, runtime: Runtime): void
   server.registerTool(
     "check_overnight_readiness",
     {
-      description:
-        "Zero-wake overnight security and charge audit from cached snapshots. If vin is omitted, audits every vehicle allowed for this client. Missing or stale cache is not ready.",
+      description: metadataFor("check_overnight_readiness").description,
+      annotations: metadataFor("check_overnight_readiness").annotations,
       inputSchema: {
         vin: vinField,
         vehicle: vehicleField,
@@ -100,8 +92,8 @@ export function registerWorkflowTools(server: McpServer, runtime: Runtime): void
   server.registerTool(
     "estimate_charge_time",
     {
-      description:
-        "Zero-wake charge-time estimate from cached SOC, charge limit, and charger power. Default AC power 11.5 kW is an estimate, not a Tesla billing figure.",
+      description: metadataFor("estimate_charge_time").description,
+      annotations: metadataFor("estimate_charge_time").annotations,
       inputSchema: {
         vin: vinField,
         vehicle: vehicleField,
@@ -115,8 +107,8 @@ export function registerWorkflowTools(server: McpServer, runtime: Runtime): void
   server.registerTool(
     "get_api_budget_report",
     {
-      description:
-        "Zero-wake local billed-call budget. Uses Tesla published rates: $0.02/wake, $0.002/live vehicle_data, $0.001/command, and a $10 default monthly credit. List and cached reads are omitted.",
+      description: metadataFor("get_api_budget_report").description,
+      annotations: metadataFor("get_api_budget_report").annotations,
       inputSchema: {
         monthly_credit_usd: z.number().positive().optional().describe("Defaults to 10."),
       },
@@ -127,13 +119,13 @@ export function registerWorkflowTools(server: McpServer, runtime: Runtime): void
   server.registerTool(
     "prepare_for_departure",
     {
-      description:
-        "Compound departure workflow. Pre-flights every planned command with the same safety gates as the individual tools before any command runs. dry_run returns the plan only. Atomic means pre-flight only: a later step can still fail at the car after earlier ones ran. Stops on first failure, reports which steps ran, and never auto-retries. Does not wake unless wake_if_asleep is true.",
+      description: metadataFor("prepare_for_departure").description,
+      annotations: metadataFor("prepare_for_departure").annotations,
       inputSchema: {
         vin: vinField,
         vehicle: vehicleField,
         destination: z
-          .union([z.string(), z.object({ lat: z.number(), lon: z.number() })])
+          .union([z.string(), z.object({ lat: latField, lon: lonField })])
           .optional()
           .describe("Address string uses navigation_request. {lat, lon} uses navigation_gps_request."),
         precondition_climate: z.boolean().optional(),
@@ -151,13 +143,15 @@ export function registerWorkflowTools(server: McpServer, runtime: Runtime): void
   server.registerTool(
     "secure_vehicle",
     {
-      description:
-        "Compound overnight secure workflow: door_lock, optional window_control close, optional set_sentry_mode on. Pre-flights every planned command before any runs. dry_run returns the plan only. Atomic means pre-flight only: a later step can still fail at the car. Stops on first failure and never auto-retries. window_control is sensitive. Does not wake unless wake_if_asleep is true.",
+      description: metadataFor("secure_vehicle").description,
+      annotations: metadataFor("secure_vehicle").annotations,
       inputSchema: {
         vin: vinField,
         vehicle: vehicleField,
         close_windows: z.boolean().optional().describe("Defaults to true."),
         enable_sentry: z.boolean().optional().describe("Defaults to false."),
+        lat: optionalLatField,
+        lon: optionalLonField,
         wake_if_asleep: z.boolean().optional(),
         dry_run: z.boolean().optional(),
         confirm: confirmField,
@@ -264,11 +258,12 @@ export async function checkOvernightReadiness(
   const vehicles = selector
     ? [await runtime.client.resolveVehicle(selector)]
     : await runtime.client.listVehicles();
-  const results = [];
-  for (const vehicle of vehicles) {
-    await runtime.client.assertVinAllowed(vehicle.vin);
-    results.push(overnightVehicle(await loadCachedView(runtime, vehicle)));
-  }
+  const results = await Promise.all(
+    vehicles.map(async (vehicle) => {
+      await runtime.client.assertVinAllowed(vehicle.vin);
+      return overnightVehicle(await loadCachedView(runtime, vehicle));
+    }),
+  );
   return {
     all_ready: results.length > 0 && results.every((item) => item.ready),
     vehicles: results,
@@ -437,7 +432,12 @@ export function planSecureSteps(vehicle: VehicleSummary, args: Record<string, un
   }
   steps.push({ name: "door_lock", args: {} });
   if (args.close_windows !== false) {
-    steps.push({ name: "window_control", args: { command: "close" } });
+    const windowArgs: Record<string, unknown> = { command: "close" };
+    if (typeof args.lat === "number" && typeof args.lon === "number") {
+      windowArgs.lat = args.lat;
+      windowArgs.lon = args.lon;
+    }
+    steps.push({ name: "window_control", args: windowArgs });
   }
   if (args.enable_sentry === true) {
     steps.push({ name: "set_sentry_mode", args: { on: true } });
@@ -525,7 +525,8 @@ async function runCompoundWorkflow(
   const executed: StepResult[] = [];
   for (const step of input.steps) {
     try {
-      const result = await executeStep(runtime, input.vehicle.vin, step);
+      const prepared = await withWindowCoordinates(runtime, input.vehicle, step);
+      const result = await executeStep(runtime, input.vehicle.vin, prepared);
       executed.push({ name: step.name, ok: true, result });
     } catch (error) {
       const appError = error instanceof AppError ? error : new AppError("command_failed", error instanceof Error ? error.message : String(error));
@@ -581,13 +582,44 @@ async function loadSelectedView(runtime: Runtime, selector: string | undefined):
   return loadCachedView(runtime, vehicle);
 }
 
+async function withWindowCoordinates(
+  runtime: Runtime,
+  vehicle: VehicleSummary,
+  step: PlannedStep,
+): Promise<PlannedStep> {
+  if (step.name !== "window_control" || step.args.command !== "close") {
+    return step;
+  }
+  if (typeof step.args.lat === "number" && typeof step.args.lon === "number") {
+    return step;
+  }
+  if (vehicle.state !== "online") {
+    return step;
+  }
+  try {
+    const location = (await fetchVehicleLocation(runtime, vehicle)) as {
+      data?: { response?: { drive_state?: { latitude?: number; longitude?: number }; latitude?: number; longitude?: number } };
+    };
+    const drive = location.data?.response?.drive_state;
+    const lat = drive?.latitude ?? location.data?.response?.latitude;
+    const lon = drive?.longitude ?? location.data?.response?.longitude;
+    if (typeof lat === "number" && typeof lon === "number") {
+      return { name: step.name, args: { ...step.args, lat, lon } };
+    }
+  } catch {
+    return step;
+  }
+  return step;
+}
+
 async function loadCachedView(runtime: Runtime, vehicle: VehicleSummary): Promise<CachedVehicleView> {
   try {
-    const cached = (await fetchCachedVehicleData(runtime, vehicle)) as ServedSnapshot & { raw?: unknown };
-    const snapshot = runtime.snapshots.serve(vehicle.vin, runtime.config) ?? cached;
-    const ageSeconds = snapshotAgeSeconds(snapshot.fetched_at, snapshot.block_timestamps, new Date());
+    const snapshot = await ensureFreshSnapshot(runtime, vehicle, { allowLive: false });
+    const now = new Date();
+    const ageSeconds = snapshotAgeSeconds(snapshot.fetched_at, snapshot.block_timestamps, now);
     const stale =
-      snapshot.stale || (ageSeconds !== null && ageSeconds * 1000 > snapshot.cadence_ms * 2);
+      !snapshotIsFresh(snapshot.fetched_at, runtime.config, now) ||
+      (ageSeconds !== null && ageSeconds * 1000 > runtime.config.freshMaxAgeMs);
     return {
       vehicle,
       snapshot,

@@ -1,4 +1,4 @@
-export interface FailureBucket {
+interface FailureBucket {
   count: number;
   resetAt: number;
 }

@@ -25,12 +25,20 @@ export class TeslaClient {
     private readonly usage?: UsageStore,
   ) {}
 
-  async listVehicles(): Promise<VehicleSummary[]> {
-    return (await this.fetchVehicleSummaries()).filter((vehicle) => vehicleAllowed(vehicle.vin, vehicle.display_name));
+  private listCache: { at: number; vehicles: VehicleSummary[] } | undefined;
+
+  invalidateVehicleList(): void {
+    this.listCache = undefined;
   }
 
-  async resolveVehicle(selector?: string): Promise<VehicleSummary> {
-    const vehicles = await this.listVehicles();
+  async listVehicles(options: { fresh?: boolean } = {}): Promise<VehicleSummary[]> {
+    return (await this.fetchVehicleSummaries(options)).filter((vehicle) =>
+      vehicleAllowed(vehicle.vin, vehicle.display_name),
+    );
+  }
+
+  async resolveVehicle(selector?: string, options: { fresh?: boolean } = {}): Promise<VehicleSummary> {
+    const vehicles = await this.listVehicles(options);
     return selectVehicle(vehicles, selector, effectiveDefaultVehicle(this.config));
   }
 
@@ -56,7 +64,21 @@ export class TeslaClient {
     return filterAllowlistedData(data, allowlistFromVehicles(allowedVehicles, accountVehicles), mode);
   }
 
-  private async fetchVehicleSummaries(): Promise<VehicleSummary[]> {
+  private async fetchVehicleSummaries(options: { fresh?: boolean } = {}): Promise<VehicleSummary[]> {
+    const now = Date.now();
+    if (
+      !options.fresh &&
+      this.listCache &&
+      now - this.listCache.at <= this.config.vehicleListTtlMs
+    ) {
+      return this.listCache.vehicles;
+    }
+    const vehicles = await this.loadVehicleSummaries();
+    this.listCache = { at: Date.now(), vehicles };
+    return vehicles;
+  }
+
+  private async loadVehicleSummaries(): Promise<VehicleSummary[]> {
     const data = await this.fleetGet("/api/1/vehicles");
     const response = extractResponse(data);
     const list = Array.isArray(response) ? response : [];
@@ -169,6 +191,7 @@ export class TeslaClient {
       },
       Boolean(this.config.proxyUrl),
     );
+    this.invalidateVehicleList();
     return result.data;
   }
 
@@ -186,6 +209,7 @@ export class TeslaClient {
         },
         true,
       );
+      this.invalidateVehicleList();
       return result.data;
     }
 
@@ -196,6 +220,7 @@ export class TeslaClient {
         body,
         baseUrl: this.config.fleetApiBase,
       });
+      this.invalidateVehicleList();
       return result.data;
     } catch (error) {
       if (error instanceof AppError && looksLikeSigningRequired(error)) {
@@ -233,6 +258,13 @@ export class TeslaClient {
       }
       if (error instanceof AppError && typeof error.details?.status === "number") {
         await this.recordBilledIfNeeded(input.path, error.details.status);
+        if (error.details.status === 408) {
+          throw new AppError(
+            "vehicle_offline",
+            "The vehicle is offline or asleep. This server never wakes a car automatically.",
+            error.details,
+          );
+        }
       }
       throw error;
     }

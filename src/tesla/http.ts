@@ -275,7 +275,7 @@ function nodeRequest(
   });
 }
 
-export function retryAfterMs(value: string | undefined, now = Date.now()): number | undefined {
+function retryAfterMs(value: string | undefined, now = Date.now()): number | undefined {
   if (!value) {
     return undefined;
   }

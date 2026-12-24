@@ -1,5 +1,6 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { assertKnownBlockedCommands } from "../mcp/tool-catalog.js";
 import { parseBlockedCommandArray } from "../safety.js";
 import { AppError, type McpClientProfile } from "../types.js";
 
@@ -199,7 +200,7 @@ function parseClientBlockedCommands(raw: RawClientProfile): string[] | undefined
   if (present === undefined) {
     return undefined;
   }
-  return parseBlockedCommandArray(present, "blocked_commands");
+  return assertKnownBlockedCommands(parseBlockedCommandArray(present, "blocked_commands"), "blocked_commands");
 }
 
 function parseAllowedVehicles(raw: RawClientProfile): string[] | undefined {

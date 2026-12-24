@@ -6,9 +6,9 @@ import { AppError } from "./types.js";
 
 const BLOCKED_HOSTS = new Set(["localhost", "metadata.google.internal", "metadata"]);
 
-export type DnsLookup = (hostname: string) => Promise<Array<{ address: string }>>;
+type DnsLookup = (hostname: string) => Promise<Array<{ address: string }>>;
 
-export interface PinnedWebhookTarget {
+interface PinnedWebhookTarget {
   url: URL;
   hostname: string;
   address: string;

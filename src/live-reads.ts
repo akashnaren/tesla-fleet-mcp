@@ -1,6 +1,7 @@
+import { snapshotIsFresh } from "./freshness.js";
 import { assertVehicleDataEndpointsSafe, stripVehicleLocation } from "./location-guard.js";
 import type { Runtime } from "./runtime.js";
-import { serveSnapshot, snapshotFromCachedResponse } from "./snapshot-store.js";
+import { serveSnapshot, snapshotFromCachedResponse, type ServedSnapshot } from "./snapshot-store.js";
 import { AppError, type VehicleSummary } from "./types.js";
 
 export async function fetchOnDemandVehicleData(
@@ -15,10 +16,15 @@ export async function fetchOnDemandVehicleData(
   if (!(await runtime.usage.tryReserveLiveRead())) {
     return cachedFallback(runtime, vehicle, "daily_cap");
   }
-  const data = await runtime.client.fleetGet(`/api/1/vehicles/${encodeURIComponent(vehicle.vin)}/vehicle_data`, {
-    endpoints,
-  });
-  return stripVehicleLocation(data);
+  try {
+    const data = await runtime.client.fleetGet(`/api/1/vehicles/${encodeURIComponent(vehicle.vin)}/vehicle_data`, {
+      endpoints,
+    });
+    return stripVehicleLocation(data);
+  } catch (error) {
+    await runtime.usage.releaseLiveRead();
+    throw error;
+  }
 }
 
 export async function fetchVehicleLocation(runtime: Runtime, vehicle: VehicleSummary): Promise<unknown> {
@@ -35,24 +41,68 @@ export async function fetchVehicleLocation(runtime: Runtime, vehicle: VehicleSum
       { ...(await runtime.usage.snapshot()) },
     );
   }
-  const data = await runtime.client.fleetGet(`/api/1/vehicles/${encodeURIComponent(vehicle.vin)}/vehicle_data`, {
-    endpoints: "location_data",
-  });
-  return {
-    location_sharing_icon: true,
-    note: "A live location_data read shows a location-sharing icon on the car.",
-    data,
-  };
+  try {
+    const data = await runtime.client.fleetGet(`/api/1/vehicles/${encodeURIComponent(vehicle.vin)}/vehicle_data`, {
+      endpoints: "location_data",
+    });
+    return {
+      location_sharing_icon: true,
+      note: "A live location_data read shows a location-sharing icon on the car.",
+      data,
+    };
+  } catch (error) {
+    await runtime.usage.releaseLiveRead();
+    throw error;
+  }
 }
 
-export async function fetchCachedVehicleData(runtime: Runtime, vehicle: VehicleSummary): Promise<unknown> {
+export async function fetchCachedVehicleData(runtime: Runtime, vehicle: VehicleSummary): Promise<ServedSnapshot> {
   const data = await runtime.client.getCachedVehicleData(vehicle.vin);
   const snapshot = snapshotFromCachedResponse(vehicle, data, new Date());
   runtime.snapshots.set(snapshot);
-  return {
-    ...serveSnapshot(snapshot, runtime.config, new Date()),
-    raw: stripVehicleLocation(data),
-  };
+  return serveSnapshot(snapshot, runtime.config, new Date());
+}
+
+export async function ensureFreshSnapshot(
+  runtime: Runtime,
+  vehicle: VehicleSummary,
+  options: { allowLive?: boolean } = {},
+): Promise<ServedSnapshot> {
+  const now = new Date();
+  const existing = runtime.snapshots.serve(vehicle.vin, runtime.config, now);
+  if (existing && snapshotIsFresh(existing.fetched_at, runtime.config, now) && !existing.error) {
+    return existing;
+  }
+  try {
+    const cached = await fetchCachedVehicleData(runtime, vehicle);
+    if (snapshotIsFresh(cached.fetched_at, runtime.config, new Date()) || !options.allowLive) {
+      return cached;
+    }
+  } catch (error) {
+    if (!options.allowLive) {
+      throw error;
+    }
+  }
+  if (options.allowLive && vehicle.state === "online" && (await runtime.usage.tryReserveLiveRead())) {
+    try {
+      const data = await runtime.client.fleetGet(`/api/1/vehicles/${encodeURIComponent(vehicle.vin)}/vehicle_data`);
+      const snapshot = snapshotFromCachedResponse(vehicle, stripVehicleLocation(data), new Date());
+      runtime.snapshots.set(snapshot);
+      return serveSnapshot(snapshot, runtime.config, new Date());
+    } catch (error) {
+      await runtime.usage.releaseLiveRead();
+      const fallback = runtime.snapshots.serve(vehicle.vin, runtime.config);
+      if (fallback) {
+        return fallback;
+      }
+      throw error;
+    }
+  }
+  const served = runtime.snapshots.serve(vehicle.vin, runtime.config);
+  if (served) {
+    return served;
+  }
+  return fetchCachedVehicleData(runtime, vehicle);
 }
 
 async function cachedFallback(
@@ -61,7 +111,7 @@ async function cachedFallback(
   reason: "offline" | "daily_cap",
 ): Promise<unknown> {
   const existing = runtime.snapshots.serve(vehicle.vin, runtime.config);
-  if (existing) {
+  if (existing && snapshotIsFresh(existing.fetched_at, runtime.config, new Date()) && !existing.error) {
     return {
       source: "cached_snapshot",
       live_skipped_reason: reason,

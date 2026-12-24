@@ -99,6 +99,26 @@ export class UsageStore {
     return true;
   }
 
+  async releaseLiveRead(): Promise<void> {
+    const run = this.liveReadChain.then(() => this.releaseLiveReadOnce());
+    this.liveReadChain = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+
+  private async releaseLiveReadOnce(): Promise<void> {
+    await this.load();
+    const day = this.periodKeys().day;
+    const current = this.liveReads.get(day) ?? 0;
+    if (current <= 0) {
+      return;
+    }
+    this.liveReads.set(day, current - 1);
+    await this.persist();
+  }
+
   async liveReadsToday(): Promise<number> {
     await this.load();
     return this.liveReads.get(this.periodKeys().day) ?? 0;
