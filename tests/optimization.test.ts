@@ -1,17 +1,18 @@
 import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { loadMcpClients } from "../src/auth/mcp-clients.js";
 import { loadConfig } from "../src/config.js";
-import { fetchOnDemandVehicleData } from "../src/live-reads.js";
+import { ensureFreshSnapshot, fetchCachedVehicleData, fetchOnDemandVehicleData } from "../src/live-reads.js";
 import { executeVehicleCommand } from "../src/mcp/command-exec.js";
 import { jsonResult } from "../src/mcp/result.js";
 import { parseVehicleDataEndpoints } from "../src/mcp/schemas.js";
 import { ALL_TOOL_NAMES } from "../src/mcp/tool-catalog.js";
 import { readmeTierTable, TOOL_METADATA } from "../src/mcp/tool-metadata.js";
-import { checkOvernightReadiness, planSecureSteps } from "../src/mcp/workflows.js";
+import { checkOvernightReadiness, planSecureSteps, secureVehicle } from "../src/mcp/workflows.js";
 import { snapshotFromCachedResponse } from "../src/snapshot-store.js";
+import { resetAuthRateLimiter, startHttp } from "../src/transports/http.js";
 import { UsageStore } from "../src/usage-store.js";
 import {
   SAMPLE_VEHICLES,
@@ -45,7 +46,6 @@ describe("optimization regressions", () => {
     runtime.snapshots.set(
       snapshotFromCachedResponse(vehicle, { response: { charge_state: { battery_level: 10 } } }, new Date(Date.now() - 180_000)),
     );
-    const { ensureFreshSnapshot } = await import("../src/live-reads.js");
     const snapshot = await ensureFreshSnapshot(runtime, vehicle, { allowLive: false });
     expect(snapshot.charge_state).toMatchObject({ battery_level: 72 });
     expect(calls.some((call) => call.url.includes("/vehicle_data_cached"))).toBe(true);
@@ -84,7 +84,6 @@ describe("optimization regressions", () => {
     if (!vehicle) {
       throw new Error("missing vehicle");
     }
-    const { fetchCachedVehicleData } = await import("../src/live-reads.js");
     const cached = await fetchCachedVehicleData(runtime, vehicle);
     expect(cached).not.toHaveProperty("raw");
   });
@@ -197,6 +196,8 @@ describe("optimization regressions", () => {
     const skill = await readFile(join(root, "skills/tesla-fleet/SKILL.md"), "utf8");
     expect(skill.split("\n").filter((line) => line.trim()).length).toBeLessThanOrEqual(16);
     expect(skill).toMatch(/2 minutes/);
+    expect(skill).toMatch(/VIN, exact display name, or case-insensitive substring/);
+    expect(skill).toMatch(/allowed_vehicles/);
   });
 
   it("contains no personal host paths or real-looking secrets in tracked docs", async () => {
@@ -207,6 +208,204 @@ describe("optimization regressions", () => {
     }
     expect(ASLEEP_VIN).toMatch(/^5YJ/);
   });
+
+  it("treats stale Tesla telemetry as stale even when fetched_at is recent", async () => {
+    const staleTs = Date.now() - 10 * 60_000;
+    const { runtime, calls } = createTestRuntime((call) => {
+      if (call.url.includes("/vehicle_data") && !call.url.includes("cached")) {
+        return jsonResponse({
+          response: {
+            charge_state: { battery_level: 72, timestamp: Date.now() },
+            climate_state: { timestamp: Date.now() },
+            vehicle_state: { locked: true, timestamp: Date.now() },
+          },
+        });
+      }
+      if (call.url.includes("/vehicle_data_cached")) {
+        return jsonResponse({
+          response: {
+            charge_state: { battery_level: 10, timestamp: staleTs },
+            climate_state: { timestamp: staleTs },
+            vehicle_state: { locked: true, timestamp: staleTs },
+          },
+        });
+      }
+      return cachedHandler(call);
+    });
+    const vehicle = (await runtime.client.listVehicles()).find((item) => item.vin === ONLINE_VIN);
+    if (!vehicle) {
+      throw new Error("missing vehicle");
+    }
+    runtime.snapshots.set(
+      snapshotFromCachedResponse(
+        vehicle,
+        {
+          response: {
+            charge_state: { battery_level: 10, timestamp: staleTs },
+            climate_state: { timestamp: staleTs },
+            vehicle_state: { locked: true, timestamp: staleTs },
+          },
+        },
+        new Date(),
+      ),
+    );
+    const snapshot = await ensureFreshSnapshot(runtime, vehicle, { allowLive: true });
+    expect(snapshot.charge_state).toMatchObject({ battery_level: 72 });
+    expect(calls.some((call) => call.url.includes("/vehicle_data") && !call.url.includes("cached"))).toBe(true);
+    expect(calls.some((call) => call.url.endsWith("/wake_up"))).toBe(false);
+  });
+
+  it("makes zero live location reads when secure_vehicle omits lat/lon", async () => {
+    const { runtime, calls } = createTestRuntime(cachedHandler, { TESLA_ALLOW_SENSITIVE_COMMANDS: "1" });
+    const result = (await secureVehicle(runtime, {
+      vin: ONLINE_VIN,
+      close_windows: true,
+      confirm: true,
+    })) as { ok: boolean; notes?: string[]; executed: Array<{ name: string; skipped?: boolean }> };
+    expect(result.ok).toBe(true);
+    expect(result.executed.find((step) => step.name === "window_control")?.skipped).toBe(true);
+    expect(result.notes?.join(" ")).toMatch(/lat\/lon/);
+    expect(calls.some((call) => call.url.includes("location_data") || call.url.includes("drive_state"))).toBe(false);
+    expect(calls.some((call) => call.url.includes("/vehicle_data") && !call.url.includes("cached"))).toBe(false);
+    expect(calls.some((call) => call.url.endsWith("/wake_up"))).toBe(false);
+  });
+
+  it("does not skip commands from a stale snapshot when cache refresh fails", async () => {
+    const staleTs = Date.now() - 10 * 60_000;
+    const { runtime, calls } = createTestRuntime((call) => {
+      if (call.url.includes("/vehicle_data_cached")) {
+        return jsonResponse({ error: "cache unavailable" }, 500);
+      }
+      return cachedHandler(call);
+    });
+    const vehicle = (await runtime.client.listVehicles()).find((item) => item.vin === ONLINE_VIN);
+    if (!vehicle) {
+      throw new Error("missing vehicle");
+    }
+    runtime.snapshots.set(
+      snapshotFromCachedResponse(
+        vehicle,
+        {
+          response: {
+            charge_state: { charging_state: "Complete", timestamp: staleTs },
+            vehicle_state: { locked: true, timestamp: staleTs },
+          },
+        },
+        new Date(staleTs),
+      ),
+    );
+    const result = (await executeVehicleCommand(runtime, vehicle, "door_lock", { confirm: true })) as {
+      skipped?: boolean;
+    };
+    expect(result.skipped).not.toBe(true);
+    expect(calls.some((call) => call.url.includes("/command/door_lock"))).toBe(true);
+  });
+
+  it("refuses a blind trunk toggle when intent is set and state is unknown", async () => {
+    const { runtime, calls } = createTestRuntime((call) => {
+      if (call.url.includes("/vehicle_data_cached")) {
+        return jsonResponse({
+          response: {
+            charge_state: { charging_state: "Complete", battery_level: 72, timestamp: Date.now() },
+            vehicle_state: { locked: true, timestamp: Date.now() },
+          },
+        });
+      }
+      return cachedHandler(call);
+    }, { TESLA_ALLOW_SENSITIVE_COMMANDS: "1" });
+    const vehicle = (await runtime.client.listVehicles()).find((item) => item.vin === ONLINE_VIN);
+    if (!vehicle) {
+      throw new Error("missing vehicle");
+    }
+    await expect(
+      executeVehicleCommand(runtime, vehicle, "actuate_trunk", {
+        confirm: true,
+        which_trunk: "rear",
+        intent: "open",
+      }),
+    ).rejects.toMatchObject({ code: "trunk_state_unknown" });
+    expect(calls.some((call) => call.url.includes("/command/actuate_trunk"))).toBe(false);
+  });
+
+  it("keeps tools/list serialized size under 55000 bytes", async () => {
+    const token = "http-secret-token";
+    const { runtime } = createTestRuntime(defaultFleetHandler, {
+      MCP_TRANSPORT: "http",
+      MCP_AUTH_TOKEN: token,
+    });
+    runtime.config.port = 0;
+    runtime.config.mcpAuthToken = token;
+    const server = await startHttp(runtime);
+    const address = server.address();
+    if (!address || typeof address === "string") {
+      throw new Error("HTTP server failed to bind");
+    }
+    try {
+      const initialize = await fetch(`http://127.0.0.1:${address.port}/mcp`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+          authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "initialize",
+          params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "test", version: "0" } },
+        }),
+      });
+      const sessionId = initialize.headers.get("mcp-session-id");
+      expect(sessionId).toBeTruthy();
+      const listed = await fetch(`http://127.0.0.1:${address.port}/mcp`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+          authorization: `Bearer ${token}`,
+          "mcp-session-id": sessionId ?? "",
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }),
+      });
+      const listedText = await listed.text();
+      const listedBody = JSON.parse(listedText) as {
+        result?: { tools?: Array<{ name: string; annotations?: unknown; outputSchema?: unknown }> };
+      };
+      expect(Buffer.byteLength(listedText)).toBeLessThan(55_000);
+      expect(listedBody.result?.tools).toHaveLength(115);
+      expect(listedBody.result?.tools?.every((tool) => tool.annotations)).toBe(true);
+      expect(listedBody.result?.tools?.some((tool) => tool.outputSchema)).toBe(false);
+
+      const called = await fetch(`http://127.0.0.1:${address.port}/mcp`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+          authorization: `Bearer ${token}`,
+          "mcp-session-id": sessionId ?? "",
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 3,
+          method: "tools/call",
+          params: { name: "tesla_status", arguments: {} },
+        }),
+      });
+      const calledText = await called.text();
+      const calledBody = JSON.parse(calledText) as { result?: { structuredContent?: unknown; content?: Array<{ text?: string }> } };
+      expect(calledBody.result?.structuredContent).toBeUndefined();
+      expect(calledBody.result?.content?.[0]?.text).toBeTruthy();
+      expect(Buffer.byteLength(calledText)).toBeLessThan(1_798);
+    } finally {
+      await new Promise<void>((resolve, reject) => {
+        server.close((error) => (error ? reject(error) : resolve()));
+      });
+    }
+  });
+});
+
+afterEach(() => {
+  resetAuthRateLimiter();
 });
 
 function cachedHandler(call: MockCall): Response {

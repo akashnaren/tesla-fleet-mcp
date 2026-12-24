@@ -2,8 +2,8 @@ import * as z from "zod/v4";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { DEFAULT_MONTHLY_CREDIT_USD, estimateUsageUsd, FLEET_API_PRICES_USD, roundUsd } from "../api-pricing.js";
 import { effectiveSafety } from "../client-context.js";
-import { snapshotIsFresh } from "../freshness.js";
-import { ensureFreshSnapshot, fetchVehicleLocation } from "../live-reads.js";
+import { snapshotDataIsFresh } from "../freshness.js";
+import { ensureFreshSnapshot } from "../live-reads.js";
 import type { Runtime } from "../runtime.js";
 import { assertSafeToExecute, safetyLevelFor } from "../safety.js";
 import type { ServedSnapshot } from "../snapshot-store.js";
@@ -48,8 +48,10 @@ interface PlannedStep {
 interface StepResult {
   name: string;
   ok: boolean;
+  skipped?: boolean;
   result?: unknown;
   error?: { code: string; message: string };
+  note?: string;
 }
 
 export function registerWorkflowTools(server: McpServer, runtime: Runtime): void {
@@ -510,6 +512,7 @@ async function runCompoundWorkflow(
   }
 
   if (dryRun) {
+    const windowNote = windowCloseSkipNote(runtime, input.vehicle, input.steps);
     return {
       ok: true,
       dry_run: true,
@@ -519,14 +522,26 @@ async function runCompoundWorkflow(
       vin: input.vehicle.vin,
       atomic: "preflight",
       note: ATOMIC_NOTE,
+      ...(windowNote ? { window_close_note: windowNote } : {}),
     };
   }
 
   const executed: StepResult[] = [];
+  const notes: string[] = [];
   for (const step of input.steps) {
     try {
-      const prepared = await withWindowCoordinates(runtime, input.vehicle, step);
-      const result = await executeStep(runtime, input.vehicle.vin, prepared);
+      const prepared = withWindowCoordinates(runtime, input.vehicle, step);
+      if (prepared.skip) {
+        executed.push({
+          name: step.name,
+          ok: true,
+          skipped: true,
+          note: prepared.note,
+        });
+        notes.push(prepared.note);
+        continue;
+      }
+      const result = await executeStep(runtime, input.vehicle.vin, prepared.step);
       executed.push({ name: step.name, ok: true, result });
     } catch (error) {
       const appError = error instanceof AppError ? error : new AppError("command_failed", error instanceof Error ? error.message : String(error));
@@ -553,6 +568,7 @@ async function runCompoundWorkflow(
     atomic: "preflight",
     retried: false,
     note: ATOMIC_NOTE,
+    ...(notes.length > 0 ? { notes } : {}),
   };
 }
 
@@ -582,34 +598,63 @@ async function loadSelectedView(runtime: Runtime, selector: string | undefined):
   return loadCachedView(runtime, vehicle);
 }
 
-async function withWindowCoordinates(
+const WINDOW_CLOSE_LOCATION_NOTE =
+  "Skipped window close because lat/lon were omitted and no fresh cached location is available. Pass lat/lon, or refresh a cached location, to close windows. secure_vehicle does not make a live location_data read.";
+
+function withWindowCoordinates(
   runtime: Runtime,
   vehicle: VehicleSummary,
   step: PlannedStep,
-): Promise<PlannedStep> {
+): { skip: false; step: PlannedStep } | { skip: true; note: string } {
   if (step.name !== "window_control" || step.args.command !== "close") {
-    return step;
+    return { skip: false, step };
   }
   if (typeof step.args.lat === "number" && typeof step.args.lon === "number") {
-    return step;
+    return { skip: false, step };
   }
-  if (vehicle.state !== "online") {
-    return step;
+  const cached = cachedCoordinates(runtime, vehicle.vin);
+  if (cached) {
+    return { skip: false, step: { name: step.name, args: { ...step.args, lat: cached.lat, lon: cached.lon } } };
   }
-  try {
-    const location = (await fetchVehicleLocation(runtime, vehicle)) as {
-      data?: { response?: { drive_state?: { latitude?: number; longitude?: number }; latitude?: number; longitude?: number } };
-    };
-    const drive = location.data?.response?.drive_state;
-    const lat = drive?.latitude ?? location.data?.response?.latitude;
-    const lon = drive?.longitude ?? location.data?.response?.longitude;
-    if (typeof lat === "number" && typeof lon === "number") {
-      return { name: step.name, args: { ...step.args, lat, lon } };
-    }
-  } catch {
-    return step;
+  return { skip: true, note: WINDOW_CLOSE_LOCATION_NOTE };
+}
+
+function windowCloseSkipNote(runtime: Runtime, vehicle: VehicleSummary, steps: PlannedStep[]): string | undefined {
+  const windowStep = steps.find((step) => step.name === "window_control" && step.args.command === "close");
+  if (!windowStep) {
+    return undefined;
   }
-  return step;
+  const prepared = withWindowCoordinates(runtime, vehicle, windowStep);
+  return prepared.skip ? prepared.note : undefined;
+}
+
+function cachedCoordinates(runtime: Runtime, vin: string): { lat: number; lon: number } | null {
+  const snapshot = runtime.snapshots.serve(vin, runtime.config);
+  if (!snapshot || snapshot.error || !snapshotDataIsFresh(snapshot, runtime.config, new Date())) {
+    return null;
+  }
+  return coordinatesFromUnknown(snapshot.vehicle_state) ?? coordinatesFromUnknown(snapshot);
+}
+
+function coordinatesFromUnknown(value: unknown): { lat: number; lon: number } | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return null;
+  }
+  const record = value as Record<string, unknown>;
+  const lat = numberCoord(record.latitude ?? record.lat);
+  const lon = numberCoord(record.longitude ?? record.lon);
+  if (lat === null || lon === null) {
+    const drive = record.drive_state;
+    return drive ? coordinatesFromUnknown(drive) : null;
+  }
+  if (lat < -90 || lat > 90 || lon < -180 || lon > 180) {
+    return null;
+  }
+  return { lat, lon };
+}
+
+function numberCoord(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
 async function loadCachedView(runtime: Runtime, vehicle: VehicleSummary): Promise<CachedVehicleView> {
@@ -618,7 +663,7 @@ async function loadCachedView(runtime: Runtime, vehicle: VehicleSummary): Promis
     const now = new Date();
     const ageSeconds = snapshotAgeSeconds(snapshot.fetched_at, snapshot.block_timestamps, now);
     const stale =
-      !snapshotIsFresh(snapshot.fetched_at, runtime.config, now) ||
+      !snapshotDataIsFresh(snapshot, runtime.config, now) ||
       (ageSeconds !== null && ageSeconds * 1000 > runtime.config.freshMaxAgeMs);
     return {
       vehicle,

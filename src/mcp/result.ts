@@ -3,19 +3,11 @@ import { redactSecrets, redactText } from "../redact.js";
 
 export function jsonResult(data: unknown): {
   content: Array<{ type: "text"; text: string }>;
-  structuredContent?: Record<string, unknown>;
 } {
   const redacted = redactSecrets(data);
-  const result: {
-    content: Array<{ type: "text"; text: string }>;
-    structuredContent?: Record<string, unknown>;
-  } = {
+  return {
     content: [{ type: "text", text: JSON.stringify(redacted) }],
   };
-  if (redacted && typeof redacted === "object" && !Array.isArray(redacted)) {
-    result.structuredContent = redacted as Record<string, unknown>;
-  }
-  return result;
 }
 
 export function errorResult(error: unknown): {

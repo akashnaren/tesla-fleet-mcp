@@ -24,6 +24,10 @@ Ask the operator before setting `confirm: true`. Do not unlock, open a trunk, st
 
 The optional poller stays off unless `TESLA_POLLER=1`. It never calls `wake_up` and never issues live `vehicle_data`.
 
+## Snapshot webhook
+
+`TESLA_SNAPSHOT_WEBHOOK_URL` is optional and operator-only. The webhook bypasses per-client allowlists and sends every matching vehicle's VIN and display name, plus snapshot age and charge/lock fields. It never includes tokens. Set `TESLA_SNAPSHOT_WEBHOOK_VEHICLES` to a comma-separated list of VINs or display names to limit which cars are included. An empty entry or otherwise invalid filter refuses startup. It posts only when a matching snapshot changes. The URL must be https, must not include credentials, and must not resolve to loopback, private, or IPv4-mapped private addresses. The DNS lookup used for that check is pinned to the address the webhook actually connects to, TLS still verifies the original hostname, redirects are not followed, and the request times out with `TESLA_HTTP_TIMEOUT_MS`.
+
 ## Token hygiene
 
 - Prefer `TESLA_TOKENS_FILE` over putting a refresh token in the environment. Refresh tokens are single-use.

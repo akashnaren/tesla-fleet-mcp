@@ -100,6 +100,8 @@ The primary self-hosting path is Raspberry Pi, Docker Compose, and Tailscale Fun
 
 The official `tesla/vehicle-command` image publishes `linux/arm64` and `linux/amd64`. Compose pins `tesla/vehicle-command` to `0.4.1` by digest. The MCP container health-checks `GET /healthz`. Send `Authorization: Bearer <token>`. Tokens must be at least 16 characters.
 
+Optional `TESLA_SNAPSHOT_WEBHOOK_URL` posts snapshot changes to an operator endpoint. The URL must be https, must not include credentials, and must not resolve to loopback or private addresses. DNS is pinned to the checked address, TLS verifies the original hostname, redirects are not followed, and the request uses `TESLA_HTTP_TIMEOUT_MS`. `TESLA_SNAPSHOT_WEBHOOK_VEHICLES` can limit which VINs or display names are included. The payload never includes tokens.
+
 Per-client sharing uses `MCP_AUTH_TOKENS` or `MCP_AUTH_TOKENS_FILE`. `MCP_AUTH_TOKEN` is the single-client fallback.
 
 ## Raspberry Pi and Docker Compose

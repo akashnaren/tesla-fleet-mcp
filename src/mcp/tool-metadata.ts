@@ -93,7 +93,7 @@ const READ_DESCRIPTIONS: Record<string, string> = {
   prepare_for_departure:
     "Compound departure workflow. Pre-flights every command. Does not wake unless wake_if_asleep is true.",
   secure_vehicle:
-    "Compound overnight secure workflow. window_control close uses lat/lon when provided. Does not wake unless wake_if_asleep is true.",
+    "Compound overnight secure workflow. Window close needs lat/lon or a fresh cached location. Does not wake unless wake_if_asleep is true.",
 };
 
 const SENSITIVE_SET = new Set<string>(SENSITIVE_COMMANDS);
@@ -115,7 +115,7 @@ function commandDescription(name: string, fallback: string): string {
     return "Stop charging. Skips when cached charging_state is already Stopped or Disconnected.";
   }
   if (name === "actuate_trunk") {
-    return "Open or close a trunk. Optional intent open|close refuses a blind toggle when latch state is known.";
+    return "Open or close a trunk. Optional intent open|close refuses a blind toggle when latch state is unknown.";
   }
   return fallback;
 }
