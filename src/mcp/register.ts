@@ -441,8 +441,20 @@ export function registerTools(server: McpServer, runtime: Runtime): void {
           );
           await client.assertVinAllowed(selected.vin);
           const result = await executeVehicleCommand(runtime, selected, command.name, args as Record<string, unknown>);
+          const skipped = Boolean(result && typeof result === "object" && "skipped" in result && (result as { skipped?: boolean }).skipped);
+          await runtime.audit.record({
+            tool: command.name,
+            vin: selected.vin,
+            outcome: skipped ? "skipped" : "ok",
+          });
           return jsonResult(await client.restrictToAllowedVehicles(result));
         } catch (error) {
+          const appError = error instanceof AppError ? error : undefined;
+          await runtime.audit.record({
+            tool: command.name,
+            outcome: appError?.code === "command_blocked" || appError?.code === "confirm_required" ? "blocked" : "error",
+            error_code: appError?.code ?? "command_failed",
+          });
           return errorResult(error);
         }
       },
@@ -578,10 +590,18 @@ function energyWrite(
           energy_site_id: string;
           confirm?: boolean;
         };
-        return jsonResult(
-          await runtime.client.restrictToAllowedVehicles(await runtime.client.energyPost(energy_site_id, action, body)),
+        const result = await runtime.client.restrictToAllowedVehicles(
+          await runtime.client.energyPost(energy_site_id, action, body),
         );
+        await runtime.audit.record({ tool: name, outcome: "ok" });
+        return jsonResult(result);
       } catch (error) {
+        const appError = error instanceof AppError ? error : undefined;
+        await runtime.audit.record({
+          tool: name,
+          outcome: appError?.code === "command_blocked" || appError?.code === "confirm_required" ? "blocked" : "error",
+          error_code: appError?.code ?? "command_failed",
+        });
         return errorResult(error);
       }
     },

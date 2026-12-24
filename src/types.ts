@@ -28,6 +28,7 @@ export interface McpClientProfile {
   allowedVehicles: string[] | undefined;
   allowEnergy: boolean | undefined;
   blockedCommands: string[] | undefined;
+  liveReadDailyCap?: number | undefined;
 }
 
 export interface AppConfig {
@@ -66,6 +67,8 @@ export interface AppConfig {
   usageFile: string | undefined;
   snapshotWebhookUrl: string | undefined;
   snapshotWebhookVehicles: string[] | undefined;
+  snapshotFile: string | undefined;
+  auditFile: string | undefined;
 }
 
 interface JsonObject {

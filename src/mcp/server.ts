@@ -3,15 +3,17 @@ import { ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import * as z from "zod/v4";
 import type { Runtime } from "../runtime.js";
 import { registerTools } from "./register.js";
+import { registerResourcesAndPrompts } from "./resources.js";
 
 const EMPTY_INPUT_SCHEMA = { type: "object", properties: {} };
 
 export function createMcpServer(runtime: Runtime): McpServer {
   const server = new McpServer({
     name: "tesla-fleet",
-    version: "1.0.0",
+    version: "1.1.0",
   });
   registerTools(server, runtime);
+  registerResourcesAndPrompts(server, runtime);
   compactToolListings(server);
   return server;
 }

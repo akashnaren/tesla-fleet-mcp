@@ -1,3 +1,4 @@
+import { readJsonFile, writeFileAtomic } from "./atomic-json.js";
 import { pollerIntervalMs, snapshotIsStale } from "./poller-schedule.js";
 import type { AppConfig, VehicleSummary } from "./types.js";
 
@@ -27,12 +28,40 @@ export interface ServedSnapshot extends VehicleSnapshot {
 
 const DEFAULT_SNAPSHOT_MAX = 64;
 
+interface SnapshotFileShape {
+  snapshots?: VehicleSnapshot[];
+}
+
 export class SnapshotStore {
   private readonly snapshots = new Map<string, VehicleSnapshot>();
+  private loaded = false;
+  private writeChain: Promise<void> = Promise.resolve();
 
-  constructor(private readonly maxEntries = DEFAULT_SNAPSHOT_MAX) {}
+  constructor(
+    private readonly maxEntries = DEFAULT_SNAPSHOT_MAX,
+    private readonly path?: string,
+  ) {}
 
-  set(snapshot: VehicleSnapshot): void {
+  async load(): Promise<void> {
+    if (this.loaded) {
+      return;
+    }
+    this.loaded = true;
+    if (!this.path) {
+      return;
+    }
+    const parsed = await readJsonFile<SnapshotFileShape>(this.path);
+    if (!parsed.ok || !Array.isArray(parsed.value.snapshots)) {
+      return;
+    }
+    for (const snapshot of parsed.value.snapshots) {
+      if (isVehicleSnapshot(snapshot)) {
+        this.set(snapshot, false);
+      }
+    }
+  }
+
+  set(snapshot: VehicleSnapshot, persist = true): void {
     const key = snapshot.vin.toUpperCase();
     if (this.snapshots.has(key)) {
       this.snapshots.delete(key);
@@ -45,6 +74,24 @@ export class SnapshotStore {
       }
       this.snapshots.delete(oldest);
     }
+    if (persist) {
+      void this.persist();
+    }
+  }
+
+  async flush(): Promise<void> {
+    await this.writeChain;
+  }
+
+  private async persist(): Promise<void> {
+    if (!this.path) {
+      return;
+    }
+    const run = this.writeChain.then(() =>
+      writeFileAtomic(this.path!, `${JSON.stringify({ snapshots: this.list() }, null, 2)}\n`),
+    );
+    this.writeChain = run.catch(() => undefined);
+    await run;
   }
 
   size(): number {
@@ -166,6 +213,14 @@ function extractResponse(data: unknown): unknown {
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
+}
+
+function isVehicleSnapshot(value: unknown): value is VehicleSnapshot {
+  if (!value || typeof value !== "object") {
+    return false;
+  }
+  const record = value as Partial<VehicleSnapshot>;
+  return typeof record.vin === "string" && typeof record.fetched_at === "string" && record.source === "vehicle_data_cached";
 }
 
 function blockTimestamp(value: unknown): number | null {

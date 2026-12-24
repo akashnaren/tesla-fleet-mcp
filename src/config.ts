@@ -69,6 +69,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     usageFile: usageFileFromEnv(env),
     snapshotWebhookUrl: optional(env.TESLA_SNAPSHOT_WEBHOOK_URL),
     snapshotWebhookVehicles: parseWebhookVehicles(env.TESLA_SNAPSHOT_WEBHOOK_VEHICLES),
+    snapshotFile: sidecarFileFromEnv(env, "TESLA_SNAPSHOT_FILE", "snapshots.json"),
+    auditFile: sidecarFileFromEnv(env, "TESLA_AUDIT_FILE", "command-audit.jsonl"),
   };
 }
 
@@ -91,13 +93,17 @@ export function parseWebhookVehicles(value: string | undefined): string[] | unde
 }
 
 function usageFileFromEnv(env: NodeJS.ProcessEnv): string | undefined {
-  const explicit = optional(env.TESLA_USAGE_FILE);
+  return sidecarFileFromEnv(env, "TESLA_USAGE_FILE", "usage.json");
+}
+
+function sidecarFileFromEnv(env: NodeJS.ProcessEnv, key: string, fallbackName: string): string | undefined {
+  const explicit = optional(env[key]);
   if (explicit) {
     return explicit;
   }
   const tokensFile = optional(env.TESLA_TOKENS_FILE);
   if (tokensFile) {
-    return join(dirname(tokensFile), "usage.json");
+    return join(dirname(tokensFile), fallbackName);
   }
   return undefined;
 }

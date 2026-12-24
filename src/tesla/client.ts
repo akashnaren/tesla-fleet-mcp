@@ -326,6 +326,7 @@ export class TeslaClient {
       ok: Boolean(this.config.clientId) && Boolean(tokenState.present),
       config: health,
       token: tokenState,
+      oauth: this.oauth.refreshHealth(),
       proxy,
     };
   }

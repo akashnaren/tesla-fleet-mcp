@@ -1,5 +1,4 @@
-import { chmod, mkdir, open, readFile, rename, unlink } from "node:fs/promises";
-import { dirname } from "node:path";
+import { readJsonFile, writeFileAtomic } from "./atomic-json.js";
 import type { BilledCallKind } from "./billed-calls.js";
 import { AppError } from "./types.js";
 
@@ -23,6 +22,7 @@ interface UsageFileShape {
   days?: Record<string, Partial<UsageCounts>>;
   months?: Record<string, Partial<UsageCounts>>;
   live_reads?: Record<string, number>;
+  client_live_reads?: Record<string, Record<string, number>>;
 }
 
 const EMPTY_COUNTS: UsageCounts = {
@@ -39,6 +39,7 @@ export class UsageStore {
   private days = new Map<string, UsageCounts>();
   private months = new Map<string, UsageCounts>();
   private liveReads = new Map<string, number>();
+  private clientLiveReads = new Map<string, Map<string, number>>();
 
   constructor(
     private readonly path: string | undefined,
@@ -54,18 +55,18 @@ export class UsageStore {
     if (!this.path) {
       return;
     }
-    try {
-      const parsed = JSON.parse(await readFile(this.path, "utf8")) as UsageFileShape;
-      this.days = countsMap(parsed.days);
-      this.months = countsMap(parsed.months);
-      this.liveReads = numberMap(parsed.live_reads);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-        this.days = new Map();
-        this.months = new Map();
-        this.liveReads = new Map();
-      }
+    const parsed = await readJsonFile<UsageFileShape>(this.path);
+    if (!parsed.ok) {
+      this.days = new Map();
+      this.months = new Map();
+      this.liveReads = new Map();
+      this.clientLiveReads = new Map();
+      return;
     }
+    this.days = countsMap(parsed.value.days);
+    this.months = countsMap(parsed.value.months);
+    this.liveReads = numberMap(parsed.value.live_reads);
+    this.clientLiveReads = nestedNumberMap(parsed.value.client_live_reads);
   }
 
   async recordBilled(kind: BilledCallKind): Promise<void> {
@@ -77,8 +78,8 @@ export class UsageStore {
     await this.persist();
   }
 
-  async tryReserveLiveRead(): Promise<boolean> {
-    const run = this.liveReadChain.then(() => this.reserveLiveReadOnce());
+  async tryReserveLiveRead(clientId?: string, clientCap?: number): Promise<boolean> {
+    const run = this.liveReadChain.then(() => this.reserveLiveReadOnce(clientId, clientCap));
     this.liveReadChain = run.then(
       () => undefined,
       () => undefined,
@@ -86,21 +87,33 @@ export class UsageStore {
     return run;
   }
 
-  private async reserveLiveReadOnce(): Promise<boolean> {
+  private async reserveLiveReadOnce(clientId?: string, clientCap?: number): Promise<boolean> {
     await this.load();
     const day = this.periodKeys().day;
     const current = this.liveReads.get(day) ?? 0;
     if (current >= this.liveReadDailyCap) {
       return false;
     }
+    const effectiveClientCap = tighteningCap(this.liveReadDailyCap, clientCap);
+    if (clientId && effectiveClientCap !== undefined) {
+      const clientCount = this.clientLiveReads.get(day)?.get(clientId) ?? 0;
+      if (clientCount >= effectiveClientCap) {
+        return false;
+      }
+    }
     this.liveReads.set(day, current + 1);
+    if (clientId) {
+      const dayMap = this.clientLiveReads.get(day) ?? new Map<string, number>();
+      dayMap.set(clientId, (dayMap.get(clientId) ?? 0) + 1);
+      this.clientLiveReads.set(day, dayMap);
+    }
     this.pruneHistory(day, this.periodKeys().month);
     await this.persist();
     return true;
   }
 
-  async releaseLiveRead(): Promise<void> {
-    const run = this.liveReadChain.then(() => this.releaseLiveReadOnce());
+  async releaseLiveRead(clientId?: string): Promise<void> {
+    const run = this.liveReadChain.then(() => this.releaseLiveReadOnce(clientId));
     this.liveReadChain = run.then(
       () => undefined,
       () => undefined,
@@ -108,7 +121,7 @@ export class UsageStore {
     return run;
   }
 
-  private async releaseLiveReadOnce(): Promise<void> {
+  private async releaseLiveReadOnce(clientId?: string): Promise<void> {
     await this.load();
     const day = this.periodKeys().day;
     const current = this.liveReads.get(day) ?? 0;
@@ -116,6 +129,13 @@ export class UsageStore {
       return;
     }
     this.liveReads.set(day, current - 1);
+    if (clientId) {
+      const dayMap = this.clientLiveReads.get(day);
+      const clientCount = dayMap?.get(clientId) ?? 0;
+      if (dayMap && clientCount > 0) {
+        dayMap.set(clientId, clientCount - 1);
+      }
+    }
     await this.persist();
   }
 
@@ -124,12 +144,21 @@ export class UsageStore {
     return this.liveReads.get(this.periodKeys().day) ?? 0;
   }
 
-  async canMakeLiveRead(): Promise<boolean> {
-    return (await this.liveReadsToday()) < this.liveReadDailyCap;
+  async canMakeLiveRead(clientId?: string, clientCap?: number): Promise<boolean> {
+    await this.load();
+    const day = this.periodKeys().day;
+    if ((this.liveReads.get(day) ?? 0) >= this.liveReadDailyCap) {
+      return false;
+    }
+    const effectiveClientCap = tighteningCap(this.liveReadDailyCap, clientCap);
+    if (clientId && effectiveClientCap !== undefined) {
+      return (this.clientLiveReads.get(day)?.get(clientId) ?? 0) < effectiveClientCap;
+    }
+    return true;
   }
 
-  async assertLiveReadAllowed(): Promise<void> {
-    if (!(await this.canMakeLiveRead())) {
+  async assertLiveReadAllowed(clientId?: string, clientCap?: number): Promise<void> {
+    if (!(await this.canMakeLiveRead(clientId, clientCap))) {
       throw new AppError(
         "live_read_cap",
         `Daily on-demand live vehicle_data cap of ${this.liveReadDailyCap} has been reached.`,
@@ -173,38 +202,34 @@ export class UsageStore {
     if (!this.path) {
       return;
     }
-    await mkdir(dirname(this.path), { recursive: true });
     const payload = `${JSON.stringify(
       {
         days: Object.fromEntries(this.days),
         months: Object.fromEntries(this.months),
         live_reads: Object.fromEntries(this.liveReads),
+        client_live_reads: Object.fromEntries(
+          [...this.clientLiveReads.entries()].map(([day, counts]) => [day, Object.fromEntries(counts)]),
+        ),
       },
       null,
       2,
     )}\n`;
-    const tempPath = `${this.path}.${process.pid}.${Date.now()}.tmp`;
-    const handle = await open(tempPath, "w", 0o600);
-    try {
-      await handle.writeFile(payload);
-      await handle.sync();
-    } finally {
-      await handle.close();
-    }
-    try {
-      await rename(tempPath, this.path);
-      await chmod(this.path, 0o600);
-    } catch (error) {
-      await unlink(tempPath).catch(() => undefined);
-      throw error;
-    }
+    await writeFileAtomic(this.path, payload);
   }
 
   private pruneHistory(day: string, month: string): void {
     pruneOlderThan(this.days, day, 40);
     pruneOlderThan(this.liveReads, day, 40);
+    pruneOlderThan(this.clientLiveReads, day, 40);
     pruneOlderThan(this.months, month, 14);
   }
+}
+
+export function tighteningCap(globalCap: number, clientCap: number | undefined): number | undefined {
+  if (clientCap === undefined) {
+    return undefined;
+  }
+  return Math.min(globalCap, clientCap);
 }
 
 function pruneOlderThan<T>(map: Map<string, T>, current: string, keep: number): void {
@@ -254,6 +279,17 @@ function numberMap(input: Record<string, number> | undefined): Map<string, numbe
     if (typeof value === "number" && Number.isFinite(value)) {
       output.set(key, value);
     }
+  }
+  return output;
+}
+
+function nestedNumberMap(input: Record<string, Record<string, number>> | undefined): Map<string, Map<string, number>> {
+  const output = new Map<string, Map<string, number>>();
+  if (!input) {
+    return output;
+  }
+  for (const [day, counts] of Object.entries(input)) {
+    output.set(day, numberMap(counts));
   }
   return output;
 }

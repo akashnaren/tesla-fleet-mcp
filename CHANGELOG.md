@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.1.0 (upcoming)
+
+### Added
+
+- `prepare_drive` compound helper with the same confirm, pre-flight, and wake gates as other compound writes.
+- `get_charging_summary` for charging-history totals plus cached state of charge and time-to-limit.
+- `get_command_audit_log` plus an append-only redacted write-command audit log.
+- MCP resource `tesla://vehicles/summary` and prompts `pre_drive_check`, `overnight_security_check`, and `charging_summary`.
+- Optional per-client `live_read_daily_cap` that can only tighten the global cap.
+- OAuth refresh health on `tesla_status` without token or secret material.
+
+### Changed
+
+- Snapshot, usage, and audit files use atomic temp-file writes with `fsync` and rename, and recover from truncated JSON on boot.
+- Concurrent OAuth refreshes share one in-flight promise.
+- HTTP and stdio shutdown drain in-flight work before exit.
+
 ## 1.0.0 (upcoming)
 
 Initial public release of the Tesla Fleet MCP Agent Plugin and server.

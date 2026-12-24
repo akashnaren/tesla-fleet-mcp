@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { Server } from "node:http";
 import { runAuthCli } from "./auth/cli.js";
 import { runClientCli } from "./auth/client-cli.js";
@@ -26,6 +27,8 @@ async function main(): Promise<void> {
   }
 
   await runtime.usage.load();
+  await runtime.snapshots.load();
+  await runtime.audit.load();
   if (runtime.config.snapshotWebhookUrl) {
     await assertSafeWebhookUrl(runtime.config.snapshotWebhookUrl);
   }
@@ -37,12 +40,12 @@ async function main(): Promise<void> {
     return;
   }
 
-  await startStdio(runtime);
+  const mcp = await startStdio(runtime);
   runtime.poller.start();
-  installShutdown(runtime);
+  installShutdown(runtime, undefined, mcp);
 }
 
-function installShutdown(runtime: Runtime, server?: Server): void {
+function installShutdown(runtime: Runtime, server?: Server, mcp?: McpServer): void {
   let shuttingDown = false;
   const shutdown = (signal: string) => {
     if (shuttingDown) {
@@ -50,7 +53,7 @@ function installShutdown(runtime: Runtime, server?: Server): void {
     }
     shuttingDown = true;
     logInfo(`Received ${signal}; shutting down`);
-    void gracefulShutdown(runtime, server)
+    void gracefulShutdown(runtime, server, mcp)
       .then(() => {
         process.exit(0);
       })
@@ -63,14 +66,19 @@ function installShutdown(runtime: Runtime, server?: Server): void {
   process.on("SIGINT", () => shutdown("SIGINT"));
 }
 
-async function gracefulShutdown(runtime: Runtime, server?: Server): Promise<void> {
+async function gracefulShutdown(runtime: Runtime, server?: Server, mcp?: McpServer): Promise<void> {
   await runtime.poller.stop();
   if (server) {
     await closeHttp(server);
   }
+  if (mcp) {
+    await mcp.close();
+  }
   await runtime.oauth.waitForIdle();
   await runtime.store.flush?.();
   await runtime.usage.flush();
+  await runtime.snapshots.flush();
+  await runtime.audit.flush();
 }
 
 function installProcessGuards(): void {

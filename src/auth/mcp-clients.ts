@@ -21,6 +21,8 @@ const PROFILE_KEYS = new Set([
   "allowEnergy",
   "blocked_commands",
   "blockedCommands",
+  "live_read_daily_cap",
+  "liveReadDailyCap",
 ]);
 
 interface RawClientProfile {
@@ -39,6 +41,8 @@ interface RawClientProfile {
   allowEnergy?: unknown;
   blocked_commands?: unknown;
   blockedCommands?: unknown;
+  live_read_daily_cap?: unknown;
+  liveReadDailyCap?: unknown;
 }
 
 export function loadMcpClients(env: NodeJS.ProcessEnv = process.env): McpClientProfile[] {
@@ -54,12 +58,13 @@ export function loadMcpClients(env: NodeJS.ProcessEnv = process.env): McpClientP
       allowedVehicles: undefined,
       allowEnergy: undefined,
       blockedCommands: undefined,
+      liveReadDailyCap: undefined,
     });
   }
 
   const rawJson = optional(env.MCP_AUTH_TOKENS) ?? readTokensFile(optional(env.MCP_AUTH_TOKENS_FILE));
   if (rawJson) {
-    for (const profile of parseClientProfiles(rawJson)) {
+    for (const profile of parseClientProfiles(rawJson, env)) {
       if (clients.some((client) => tokensEqual(client.token, profile.token))) {
         throw new AppError("duplicate_mcp_auth_token", "Each MCP bearer token must be unique.");
       }
@@ -108,8 +113,8 @@ export function tokensEqual(left: string, right: string): boolean {
   return timingSafeEqual(leftDigest, rightDigest);
 }
 
-export function parseMcpClientsJson(raw: string): McpClientProfile[] {
-  return parseClientProfiles(raw);
+export function parseMcpClientsJson(raw: string, env: NodeJS.ProcessEnv = process.env): McpClientProfile[] {
+  return parseClientProfiles(raw, env);
 }
 
 export function serializeMcpClientProfiles(clients: McpClientProfile[]): string {
@@ -136,12 +141,15 @@ export function serializeMcpClientProfiles(clients: McpClientProfile[]): string 
     if (client.blockedCommands) {
       entry.blocked_commands = client.blockedCommands;
     }
+    if (client.liveReadDailyCap !== undefined) {
+      entry.live_read_daily_cap = client.liveReadDailyCap;
+    }
     return entry;
   });
   return `${JSON.stringify(entries, null, 2)}\n`;
 }
 
-function parseClientProfiles(raw: string): McpClientProfile[] {
+function parseClientProfiles(raw: string, env: NodeJS.ProcessEnv): McpClientProfile[] {
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw) as unknown;
@@ -160,10 +168,10 @@ function parseClientProfiles(raw: string): McpClientProfile[] {
     throw new AppError("invalid_mcp_auth_tokens", "MCP_AUTH_TOKENS must be a JSON array or object.");
   }
 
-  return entries.map((entry, index) => normalizeProfile(entry, index));
+  return entries.map((entry, index) => normalizeProfile(entry, index, env));
 }
 
-function normalizeProfile(entry: unknown, index: number): McpClientProfile {
+function normalizeProfile(entry: unknown, index: number, env: NodeJS.ProcessEnv): McpClientProfile {
   if (!entry || typeof entry !== "object") {
     throw new AppError("invalid_mcp_auth_tokens", "Each MCP_AUTH_TOKENS entry must be an object.");
   }
@@ -188,7 +196,32 @@ function normalizeProfile(entry: unknown, index: number): McpClientProfile {
     allowedVehicles: parseAllowedVehicles(raw),
     allowEnergy: boolOrUndefined(raw.allow_energy ?? raw.allowEnergy),
     blockedCommands: parseClientBlockedCommands(raw),
+    liveReadDailyCap: parseClientLiveReadCap(raw, env),
   };
+}
+
+function parseClientLiveReadCap(raw: RawClientProfile, env: NodeJS.ProcessEnv): number | undefined {
+  const present = Object.prototype.hasOwnProperty.call(raw, "live_read_daily_cap")
+    ? raw.live_read_daily_cap
+    : Object.prototype.hasOwnProperty.call(raw, "liveReadDailyCap")
+      ? raw.liveReadDailyCap
+      : undefined;
+  if (present === undefined) {
+    return undefined;
+  }
+  const parsed = typeof present === "number" ? present : typeof present === "string" ? Number.parseInt(present, 10) : Number.NaN;
+  if (!Number.isInteger(parsed) || parsed <= 0) {
+    throw new AppError("invalid_mcp_auth_tokens", "live_read_daily_cap must be a positive integer.");
+  }
+  const globalCap = Number.parseInt(env.TESLA_LIVE_READ_DAILY_CAP ?? "20", 10);
+  const ceiling = Number.isFinite(globalCap) && globalCap > 0 ? globalCap : 20;
+  if (parsed > ceiling) {
+    throw new AppError(
+      "invalid_mcp_auth_tokens",
+      `live_read_daily_cap cannot exceed the global TESLA_LIVE_READ_DAILY_CAP of ${ceiling}.`,
+    );
+  }
+  return parsed;
 }
 
 function parseClientBlockedCommands(raw: RawClientProfile): string[] | undefined {

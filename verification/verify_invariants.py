@@ -360,11 +360,58 @@ def prove_workflows() -> None:
     prove_sat("workflow.broken_partial_execute_rule_is_caught", broken)
 
 
+def prove_quotas_and_audit() -> None:
+    global_cap = Int("global_cap")
+    client_cap = Int("client_cap")
+    client_set = Bool("client_cap_set")
+    effective = If(client_set, If(client_cap < global_cap, client_cap, global_cap), global_cap)
+
+    widen = Solver()
+    widen.add(global_cap > 0, client_set, client_cap > global_cap, effective > global_cap)
+    prove_unsat("quota.client_cannot_exceed_global_cap", widen)
+
+    tighten = Solver()
+    tighten.add(global_cap == 20, client_set, client_cap == 3, effective == 3)
+    prove_sat("quota.client_can_tighten_cap", tighten)
+
+    omitted = Solver()
+    omitted.add(global_cap == 20, Not(client_set), effective == 20)
+    prove_sat("quota.omitted_client_cap_uses_global", omitted)
+
+    broken = Solver()
+    broken_effective = If(client_set, client_cap, global_cap)
+    broken.add(global_cap == 5, client_set, client_cap == 9, broken_effective > global_cap)
+    prove_sat("quota.broken_widen_rule_is_caught", broken)
+
+    restricted = Bool("restricted")
+    admin = Bool("admin")
+    sees_all = And(admin, Not(restricted))
+    own_only = Or(restricted, Not(admin))
+
+    leak = Solver()
+    leak.add(restricted, sees_all)
+    prove_unsat("audit.restricted_cannot_see_all", leak)
+
+    owner = Solver()
+    owner.add(admin, Not(restricted), sees_all)
+    prove_sat("audit.admin_can_see_all", owner)
+
+    scoped = Solver()
+    scoped.add(restricted, own_only)
+    prove_sat("audit.restricted_sees_own", scoped)
+
+    broken_audit = Solver()
+    broken_sees_all = Or(sees_all, restricted)
+    broken_audit.add(restricted, broken_sees_all)
+    prove_sat("audit.broken_scope_rule_is_caught", broken_audit)
+
+
 def main() -> int:
     prove_safety()
     prove_auth()
     prove_oauth()
     prove_workflows()
+    prove_quotas_and_audit()
     print(f"verified {len(PROOFS)} checks")
     return 0
 
