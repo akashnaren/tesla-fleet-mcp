@@ -40,6 +40,56 @@ jobs:
         run: docker buildx build --platform linux/amd64 --load -t tesla-fleet-mcp:ci .
       - name: Build arm64 image
         run: docker buildx build --platform linux/arm64 -t tesla-fleet-mcp:ci-arm64 .
+      - name: HTTP container smoke
+        run: |
+          docker run -d --name tesla-fleet-mcp-ci \
+            -e MCP_TRANSPORT=http \
+            -e PORT=3000 \
+            -e MCP_AUTH_TOKEN=ci-smoke-token-16 \
+            -e TESLA_CLIENT_ID=ci-client-id \
+            -e TESLA_CLIENT_SECRET=ci-client-secret \
+            -e TESLA_REFRESH_TOKEN=ci-refresh-token \
+            -e TESLA_REGION=na \
+            -p 3000:3000 \
+            tesla-fleet-mcp:ci
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:3000/healthz >/tmp/healthz.json; then
+              break
+            fi
+            sleep 1
+          done
+          curl -fsS -o /tmp/healthz.json -w "%{http_code}" http://127.0.0.1:3000/healthz | grep -qx 200
+          unauth_code=$(curl -sS -o /tmp/unauth.json -w "%{http_code}" \
+            -X POST http://127.0.0.1:3000/mcp \
+            -H "content-type: application/json" \
+            -H "accept: application/json, text/event-stream" \
+            -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"ci","version":"0"}}}')
+          test "$unauth_code" = "401"
+          init_headers=$(mktemp)
+          curl -fsS -D "$init_headers" -o /tmp/init.json \
+            -X POST http://127.0.0.1:3000/mcp \
+            -H "content-type: application/json" \
+            -H "accept: application/json, text/event-stream" \
+            -H "authorization: Bearer ci-smoke-token-16" \
+            -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"ci","version":"0"}}}'
+          session=$(awk 'BEGIN{IGNORECASE=1} /^mcp-session-id:/ {gsub("\r",""); print $2}' "$init_headers")
+          test -n "$session"
+          curl -fsS -o /tmp/initialized.json \
+            -X POST http://127.0.0.1:3000/mcp \
+            -H "content-type: application/json" \
+            -H "accept: application/json, text/event-stream" \
+            -H "authorization: Bearer ci-smoke-token-16" \
+            -H "mcp-session-id: $session" \
+            -d '{"jsonrpc":"2.0","method":"notifications/initialized"}'
+          curl -fsS -o /tmp/tools.json \
+            -X POST http://127.0.0.1:3000/mcp \
+            -H "content-type: application/json" \
+            -H "accept: application/json, text/event-stream" \
+            -H "authorization: Bearer ci-smoke-token-16" \
+            -H "mcp-session-id: $session" \
+            -d '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}'
+          node -e 'const body=require("fs").readFileSync("/tmp/tools.json","utf8"); const parsed=JSON.parse(body); const tools=parsed.result?.tools ?? []; if (tools.length !== 115) { console.error(body); process.exit(1); }'
+          docker rm -f tesla-fleet-mcp-ci
 
   pack-plugin:
     runs-on: ubuntu-latest

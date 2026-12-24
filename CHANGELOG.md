@@ -15,6 +15,11 @@ Initial public release of the Tesla Fleet MCP Agent Plugin and server.
 
 ### Changed
 
+- `tools/list` omits per-tool `outputSchema` and other listing bulk, and tool results no longer duplicate payloads in `structuredContent`.
+- Snapshot freshness uses Tesla telemetry timestamps when present, falling back to `fetched_at` only when Tesla timestamps are missing.
+- `secure_vehicle` never issues a live `location_data` read. Window close uses caller `lat`/`lon` or a fresh cached location, otherwise it skips with a status note.
+- Idempotent command skips ignore stale snapshots when a cache refresh fails.
+- `actuate_trunk` refuses a blind toggle when `intent` is set and trunk state is unknown.
 - Snapshots older than `TESLA_FRESH_MAX_AGE_MS` (default 2 minutes) are refreshed from `vehicle_data_cached` without waking the car.
 - `get_vehicle_data_cached` no longer returns a duplicate `raw` payload. Tool results use compact JSON.
 - Unknown `TESLA_BLOCKED_COMMANDS` or per-client `blocked_commands` names refuse startup.

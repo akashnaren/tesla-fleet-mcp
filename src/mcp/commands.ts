@@ -321,7 +321,7 @@ export const COMMANDS: CommandDefinition[] = [
     description: "Open or close the front or rear trunk. High-impact command.",
     extraSchema: {
       which_trunk: z.enum(["front", "rear"]),
-      intent: z.enum(["open", "close"]).optional().describe("Optional open/close intent. Refuses a blind toggle when latch state is known."),
+      intent: z.enum(["open", "close"]).optional().describe("Optional open/close intent. Refuses a blind toggle when latch state is unknown."),
     },
     toBody: passthrough(["which_trunk"]),
   },

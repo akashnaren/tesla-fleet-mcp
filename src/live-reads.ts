@@ -1,4 +1,4 @@
-import { snapshotIsFresh } from "./freshness.js";
+import { snapshotDataIsFresh } from "./freshness.js";
 import { assertVehicleDataEndpointsSafe, stripVehicleLocation } from "./location-guard.js";
 import type { Runtime } from "./runtime.js";
 import { serveSnapshot, snapshotFromCachedResponse, type ServedSnapshot } from "./snapshot-store.js";
@@ -70,12 +70,12 @@ export async function ensureFreshSnapshot(
 ): Promise<ServedSnapshot> {
   const now = new Date();
   const existing = runtime.snapshots.serve(vehicle.vin, runtime.config, now);
-  if (existing && snapshotIsFresh(existing.fetched_at, runtime.config, now) && !existing.error) {
+  if (existing && snapshotDataIsFresh(existing, runtime.config, now) && !existing.error) {
     return existing;
   }
   try {
     const cached = await fetchCachedVehicleData(runtime, vehicle);
-    if (snapshotIsFresh(cached.fetched_at, runtime.config, new Date()) || !options.allowLive) {
+    if (snapshotDataIsFresh(cached, runtime.config, new Date()) || !options.allowLive) {
       return cached;
     }
   } catch (error) {
@@ -111,7 +111,7 @@ async function cachedFallback(
   reason: "offline" | "daily_cap",
 ): Promise<unknown> {
   const existing = runtime.snapshots.serve(vehicle.vin, runtime.config);
-  if (existing && snapshotIsFresh(existing.fetched_at, runtime.config, new Date()) && !existing.error) {
+  if (existing && snapshotDataIsFresh(existing, runtime.config, new Date()) && !existing.error) {
     return {
       source: "cached_snapshot",
       live_skipped_reason: reason,

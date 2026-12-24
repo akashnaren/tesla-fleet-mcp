@@ -1,19 +1,10 @@
 import * as z from "zod/v4";
 
-export const vehicleField = z
-  .string()
-  .optional()
-  .describe("VIN, display name, or substring. Falls back to TESLA_DEFAULT_VEHICLE.");
+export const vehicleField = z.string().optional().describe("VIN, name, or substring.");
 
-export const confirmField = z
-  .boolean()
-  .optional()
-  .describe("Must be true to execute write/command tools in standard safety mode.");
+export const confirmField = z.boolean().optional().describe("Must be true to execute.");
 
-export const verifyField = z
-  .boolean()
-  .optional()
-  .describe("When true, re-read vehicle_data_cached after the command and include the snapshot.");
+export const verifyField = z.boolean().optional().describe("Re-read cache after the command.");
 
 export const latField = z.number().min(-90).max(90);
 export const lonField = z.number().min(-180).max(180);
@@ -62,4 +53,4 @@ export function parseVehicleDataEndpoints(endpoints: string | undefined): string
 export const endpointsField = z
   .string()
   .optional()
-  .describe("Semicolon-separated vehicle_data endpoints: charge_state, climate_state, closures_state, gui_settings, vehicle_config, vehicle_state.");
+  .describe("Semicolon-separated vehicle_data endpoints.");

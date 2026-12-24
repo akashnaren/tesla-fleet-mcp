@@ -1,8 +1,10 @@
-import { extractCachedFields } from "./cached-fields.js";
-import { COMMANDS } from "./commands.js";
+import { snapshotDataIsFresh } from "../freshness.js";
 import { ensureFreshSnapshot, fetchCachedVehicleData } from "../live-reads.js";
 import type { Runtime } from "../runtime.js";
+import type { ServedSnapshot } from "../snapshot-store.js";
 import { AppError, type VehicleSummary } from "../types.js";
+import { extractCachedFields } from "./cached-fields.js";
+import { COMMANDS } from "./commands.js";
 
 const SKIPPABLE = new Set(["door_lock", "door_unlock", "charge_start", "charge_stop"]);
 
@@ -82,11 +84,14 @@ async function skipIfTrunkIntentSatisfied(
     return undefined;
   }
   const snapshot = await safeSnapshot(runtime, vehicle);
-  if (!snapshot) {
-    return undefined;
+  const fields = snapshot ? extractCachedFields(snapshot) : null;
+  const open = fields ? (args.which_trunk === "front" ? fields.frunk_open : fields.trunk_open) : null;
+  if (open === null) {
+    throw new AppError(
+      "trunk_state_unknown",
+      "Trunk state is unknown, so a blind toggle is refused. Omit intent to force a toggle.",
+    );
   }
-  const fields = extractCachedFields(snapshot);
-  const open = args.which_trunk === "front" ? fields.frunk_open : fields.trunk_open;
   if (intent === "open" && open === true) {
     return { skipped: true, reason: "already_open", vehicle };
   }
@@ -119,10 +124,15 @@ async function maybeVerify(
   }
 }
 
-async function safeSnapshot(runtime: Runtime, vehicle: VehicleSummary) {
+async function safeSnapshot(runtime: Runtime, vehicle: VehicleSummary): Promise<ServedSnapshot | null> {
   try {
-    return await ensureFreshSnapshot(runtime, vehicle, { allowLive: false });
+    const snapshot = await ensureFreshSnapshot(runtime, vehicle, { allowLive: false });
+    return snapshotDataIsFresh(snapshot, runtime.config, new Date()) ? snapshot : null;
   } catch {
-    return runtime.snapshots.serve(vehicle.vin, runtime.config) ?? null;
+    const fallback = runtime.snapshots.serve(vehicle.vin, runtime.config);
+    if (fallback && snapshotDataIsFresh(fallback, runtime.config, new Date()) && !fallback.error) {
+      return fallback;
+    }
+    return null;
   }
 }

@@ -25,23 +25,18 @@ import { registerWorkflowTools } from "./workflows.js";
 
 export { REQUIRED_READ_TOOLS, REQUIRED_WORKFLOW_COMMAND_TOOLS, REQUIRED_WORKFLOW_READ_TOOLS };
 
-const objectOutputSchema = z.looseObject({});
-
 function toolConfig<T extends z.ZodRawShape | undefined = undefined>(
   name: string,
   extra: { inputSchema?: T } = {},
-  objectOutput = true,
 ): {
   description: string;
   annotations: ReturnType<typeof metadataFor>["annotations"];
-  outputSchema?: typeof objectOutputSchema;
   inputSchema?: T;
 } {
   const metadata = metadataFor(name);
   return {
     description: metadata.description,
     annotations: metadata.annotations,
-    ...(objectOutput ? { outputSchema: objectOutputSchema } : {}),
     ...extra,
   };
 }
@@ -68,7 +63,7 @@ export function registerTools(server: McpServer, runtime: Runtime): void {
     }
   };
 
-  server.registerTool("list_vehicles", toolConfig("list_vehicles", {}, false), async () =>
+  server.registerTool("list_vehicles", toolConfig("list_vehicles"), async () =>
     read(async () => client.listVehicles()),
   );
 
@@ -119,13 +114,9 @@ export function registerTools(server: McpServer, runtime: Runtime): void {
 
   server.registerTool(
     "get_vehicle_snapshot",
-    toolConfig(
-      "get_vehicle_snapshot",
-      {
-        inputSchema: { vehicle: vehicleField },
-      },
-      false,
-    ),
+    toolConfig("get_vehicle_snapshot", {
+      inputSchema: { vehicle: vehicleField },
+    }),
     async ({ vehicle }) =>
       readPassthrough(async () => {
         if (vehicle) {
