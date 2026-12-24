@@ -69,6 +69,10 @@ export async function startHttp(runtime: Runtime): Promise<Server> {
   sweeper.unref();
   const drain = async () => {
     clearInterval(sweeper);
+    const deadline = Date.now() + 10_000;
+    while ([...sessions.values()].some((session) => session.inFlight > 0) && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
     const closing = [...sessions.values()].map((session) => session.close());
     sessions.clear();
     await Promise.allSettled(closing);

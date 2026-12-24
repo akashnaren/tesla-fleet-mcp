@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "tesla-fleet",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Tesla Fleet API MCP plugin for vehicle, charging, energy, and account tools with safety gates.",
   "author": {
     "name": "Akash Naren",
@@ -146,6 +146,16 @@
         },
         "TESLA_USAGE_FILE": {
           "description": "Path to the local billed-call usage file. Defaults beside TESLA_TOKENS_FILE when set.",
+          "secret": false,
+          "required": false
+        },
+        "TESLA_SNAPSHOT_FILE": {
+          "description": "Path to the crash-safe cached snapshot file. Defaults beside TESLA_TOKENS_FILE when set.",
+          "secret": false,
+          "required": false
+        },
+        "TESLA_AUDIT_FILE": {
+          "description": "Path to the append-only redacted command audit log. Defaults beside TESLA_TOKENS_FILE when set.",
           "secret": false,
           "required": false
         },

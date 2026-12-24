@@ -1,3 +1,4 @@
+import { getClientContext } from "./client-context.js";
 import { snapshotDataIsFresh } from "./freshness.js";
 import { assertVehicleDataEndpointsSafe, stripVehicleLocation } from "./location-guard.js";
 import type { Runtime } from "./runtime.js";
@@ -13,7 +14,8 @@ export async function fetchOnDemandVehicleData(
   if (vehicle.state !== "online") {
     return cachedFallback(runtime, vehicle, "offline");
   }
-  if (!(await runtime.usage.tryReserveLiveRead())) {
+  const quota = liveReadQuota();
+  if (!(await runtime.usage.tryReserveLiveRead(quota.clientId, quota.clientCap))) {
     return cachedFallback(runtime, vehicle, "daily_cap");
   }
   try {
@@ -22,7 +24,7 @@ export async function fetchOnDemandVehicleData(
     });
     return stripVehicleLocation(data);
   } catch (error) {
-    await runtime.usage.releaseLiveRead();
+    await runtime.usage.releaseLiveRead(quota.clientId);
     throw error;
   }
 }
@@ -34,7 +36,8 @@ export async function fetchVehicleLocation(runtime: Runtime, vehicle: VehicleSum
       "Location is only available from a live vehicle_data read while the car is online. The poller never wakes a car.",
     );
   }
-  if (!(await runtime.usage.tryReserveLiveRead())) {
+  const quota = liveReadQuota();
+  if (!(await runtime.usage.tryReserveLiveRead(quota.clientId, quota.clientCap))) {
     throw new AppError(
       "live_read_cap",
       "Daily on-demand live vehicle_data cap has been reached. Location is not present in cached snapshots.",
@@ -51,7 +54,7 @@ export async function fetchVehicleLocation(runtime: Runtime, vehicle: VehicleSum
       data,
     };
   } catch (error) {
-    await runtime.usage.releaseLiveRead();
+    await runtime.usage.releaseLiveRead(quota.clientId);
     throw error;
   }
 }
@@ -83,14 +86,15 @@ export async function ensureFreshSnapshot(
       throw error;
     }
   }
-  if (options.allowLive && vehicle.state === "online" && (await runtime.usage.tryReserveLiveRead())) {
+  const quota = liveReadQuota();
+  if (options.allowLive && vehicle.state === "online" && (await runtime.usage.tryReserveLiveRead(quota.clientId, quota.clientCap))) {
     try {
       const data = await runtime.client.fleetGet(`/api/1/vehicles/${encodeURIComponent(vehicle.vin)}/vehicle_data`);
       const snapshot = snapshotFromCachedResponse(vehicle, stripVehicleLocation(data), new Date());
       runtime.snapshots.set(snapshot);
       return serveSnapshot(snapshot, runtime.config, new Date());
     } catch (error) {
-      await runtime.usage.releaseLiveRead();
+      await runtime.usage.releaseLiveRead(quota.clientId);
       const fallback = runtime.snapshots.serve(vehicle.vin, runtime.config);
       if (fallback) {
         return fallback;
@@ -103,6 +107,11 @@ export async function ensureFreshSnapshot(
     return served;
   }
   return fetchCachedVehicleData(runtime, vehicle);
+}
+
+function liveReadQuota(): { clientId: string | undefined; clientCap: number | undefined } {
+  const client = getClientContext();
+  return { clientId: client?.id, clientCap: client?.liveReadDailyCap };
 }
 
 async function cachedFallback(

@@ -161,6 +161,54 @@ export function registerWorkflowTools(server: McpServer, runtime: Runtime): void
     },
     async (args) => runTool(() => secureVehicle(runtime, args as Record<string, unknown>)),
   );
+
+  server.registerTool(
+    "prepare_drive",
+    {
+      description: metadataFor("prepare_drive").description,
+      annotations: metadataFor("prepare_drive").annotations,
+      inputSchema: {
+        vin: vinField,
+        vehicle: vehicleField,
+        destination: z.union([z.string().max(200), z.object({ lat: latField, lon: lonField })]).optional(),
+        trip_miles: z.number().positive().max(2000).optional(),
+        precondition_climate: z.boolean().optional(),
+        target_temp_f: z.number().min(59).max(82).optional(),
+        target_temp_c: z.number().min(15).max(28).optional(),
+        wake_if_asleep: z.boolean().optional(),
+        dry_run: z.boolean().optional(),
+        confirm: confirmField,
+      },
+    },
+    async (args) => runTool(() => prepareDrive(runtime, args as Record<string, unknown>)),
+  );
+
+  server.registerTool(
+    "get_charging_summary",
+    {
+      description: metadataFor("get_charging_summary").description,
+      annotations: metadataFor("get_charging_summary").annotations,
+      inputSchema: {
+        vin: vinField,
+        vehicle: vehicleField,
+        start_time: z.string().max(40).optional(),
+        end_time: z.string().max(40).optional(),
+      },
+    },
+    async (args) => runTool(() => getChargingSummary(runtime, args)),
+  );
+
+  server.registerTool(
+    "get_command_audit_log",
+    {
+      description: metadataFor("get_command_audit_log").description,
+      annotations: metadataFor("get_command_audit_log").annotations,
+      inputSchema: {
+        limit: z.number().int().min(1).max(200).optional(),
+      },
+    },
+    async (args) => runTool(() => runtime.audit.listForCaller(args.limit ?? 50)),
+  );
 }
 
 export async function fleetSummary(runtime: Runtime): Promise<unknown> {
@@ -382,6 +430,84 @@ export async function prepareForDeparture(runtime: Runtime, args: Record<string,
   });
 }
 
+export async function prepareDrive(runtime: Runtime, args: Record<string, unknown>): Promise<unknown> {
+  const vehicle = await resolveWorkflowVehicle(runtime, args);
+  const tripMiles = typeof args.trip_miles === "number" ? args.trip_miles : undefined;
+  const readiness =
+    tripMiles !== undefined
+      ? await checkTripReadiness(runtime, {
+          vin: vehicle.vin,
+          trip_miles: tripMiles,
+          round_trip: false,
+        })
+      : await loadSelectedView(runtime, vehicle.vin).then((view) => ({
+          ready: !view.stale && Boolean(view.fields),
+          battery_level: view.fields?.battery_level ?? null,
+          rated_range_miles: view.fields?.rated_range_miles ?? null,
+          stale: view.stale,
+          blockers: view.stale ? ["stale_snapshot"] : [],
+        }));
+  const steps = planDepartureSteps(vehicle, args);
+  const result = (await runCompoundWorkflow(runtime, {
+    workflow: "prepare_drive",
+    vehicle,
+    steps,
+    args,
+  })) as Record<string, unknown>;
+  return { ...result, readiness, woke_vehicle: false };
+}
+
+export async function getChargingSummary(
+  runtime: Runtime,
+  args: { vin?: string; vehicle?: string; start_time?: string; end_time?: string },
+): Promise<unknown> {
+  const view = await loadSelectedView(runtime, args.vin ?? args.vehicle);
+  const history = await runtime.client.restrictToAllowedVehicles(
+    await runtime.client.fleetGet("/api/1/dx/charging/history", {
+      vin: view.vehicle.vin,
+      startTime: args.start_time,
+      endTime: args.end_time,
+      pageNo: 1,
+      pageSize: 50,
+    }),
+    "charging",
+  );
+  const rows = chargingHistoryRows(history);
+  let totalKwh = 0;
+  let billed = 0;
+  let billedSeen = false;
+  for (const row of rows) {
+    const record = row && typeof row === "object" ? (row as Record<string, unknown>) : {};
+    const kwh = numberField(record.energy_used ?? record.energyUsed ?? record.kwh);
+    if (kwh !== null) {
+      totalKwh += kwh;
+    }
+    const cost = chargingRowCost(record);
+    if (cost !== null) {
+      billed += cost;
+      billedSeen = true;
+    }
+  }
+  const fields = view.fields;
+  return {
+    vin: view.vehicle.vin,
+    display_name: view.vehicle.display_name,
+    session_count: rows.length,
+    total_kwh: round1(totalKwh),
+    billed_cost: billedSeen ? round1(billed) : null,
+    estimated_cost: billedSeen ? round1(billed) : null,
+    battery_level: fields?.battery_level ?? null,
+    charging_state: fields?.charging_state ?? null,
+    charge_limit_soc: fields?.charge_limit_soc ?? null,
+    minutes_to_limit: fields?.minutes_to_full_charge ?? null,
+    plugged_in: fields?.plugged_in ?? null,
+    snapshot_age_seconds: view.snapshot_age_seconds,
+    stale: view.stale,
+    woke_vehicle: false,
+    live_vehicle_data: false,
+  };
+}
+
 export async function secureVehicle(runtime: Runtime, args: Record<string, unknown>): Promise<unknown> {
   const vehicle = await resolveWorkflowVehicle(runtime, args);
   const steps = planSecureSteps(vehicle, args);
@@ -483,6 +609,12 @@ async function runCompoundWorkflow(
   const preflightConfirm = dryRun ? true : confirm;
   const verdict = preflightWorkflowSteps(runtime, input.workflow, input.steps, preflightConfirm);
   if (!verdict.ok) {
+    await runtime.audit.record({
+      tool: input.workflow,
+      vin: input.vehicle.vin,
+      outcome: "blocked",
+      error_code: verdict.code,
+    });
     return {
       ok: false,
       aborted: true,
@@ -546,6 +678,12 @@ async function runCompoundWorkflow(
     } catch (error) {
       const appError = error instanceof AppError ? error : new AppError("command_failed", error instanceof Error ? error.message : String(error));
       executed.push({ name: step.name, ok: false, error: { code: appError.code, message: appError.message } });
+      await runtime.audit.record({
+        tool: input.workflow,
+        vin: input.vehicle.vin,
+        outcome: "error",
+        error_code: appError.code,
+      });
       return {
         ok: false,
         aborted: true,
@@ -560,6 +698,11 @@ async function runCompoundWorkflow(
     }
   }
 
+  await runtime.audit.record({
+    tool: input.workflow,
+    vin: input.vehicle.vin,
+    outcome: "ok",
+  });
   return {
     ok: true,
     executed,
@@ -570,6 +713,46 @@ async function runCompoundWorkflow(
     note: ATOMIC_NOTE,
     ...(notes.length > 0 ? { notes } : {}),
   };
+}
+
+function chargingHistoryRows(page: unknown): unknown[] {
+  if (!page || typeof page !== "object") {
+    return [];
+  }
+  const record = page as Record<string, unknown>;
+  if (Array.isArray(record.response)) {
+    return record.response;
+  }
+  if (record.response && typeof record.response === "object" && !Array.isArray(record.response)) {
+    const nested = record.response as Record<string, unknown>;
+    if (Array.isArray(nested.data)) {
+      return nested.data;
+    }
+  }
+  return Array.isArray(record.data) ? record.data : [];
+}
+
+function chargingRowCost(record: Record<string, unknown>): number | null {
+  const fees = record.fees;
+  if (Array.isArray(fees)) {
+    let total = 0;
+    let seen = false;
+    for (const fee of fees) {
+      if (fee && typeof fee === "object") {
+        const due = numberField((fee as Record<string, unknown>).total_due ?? (fee as Record<string, unknown>).amount);
+        if (due !== null) {
+          total += due;
+          seen = true;
+        }
+      }
+    }
+    return seen ? total : null;
+  }
+  return numberField(record.cost ?? record.total_due ?? record.billed_cost);
+}
+
+function numberField(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
 async function executeStep(runtime: Runtime, vin: string, step: PlannedStep): Promise<unknown> {

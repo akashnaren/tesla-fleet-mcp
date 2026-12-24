@@ -42,11 +42,11 @@ const READ_DESCRIPTIONS: Record<string, string> = {
   list_vehicles: "List allowed vehicles as VehicleSummary objects.",
   get_vehicle: "Get vehicle details for a selected vehicle.",
   get_vehicle_data:
-    "Live vehicle_data only while online. Never wakes. Falls back to a fresh cached snapshot when offline or over the daily cap. Rejects location endpoints.",
+    "Live vehicle_data while online. Never wakes. Cached fallback if offline or over cap. No location.",
   get_vehicle_data_cached:
-    "Free last-reported cached vehicle data. Works while asleep. Never wakes. No raw duplicate payload.",
+    "Free last-reported cached vehicle data. Works while asleep. Never wakes.",
   get_vehicle_snapshot:
-    "Return a freshness-checked snapshot. Re-reads vehicle_data_cached when older than TESLA_FRESH_MAX_AGE_MS. Never wakes.",
+    "Freshness-checked snapshot. Re-reads cache when older than TESLA_FRESH_MAX_AGE_MS. Never wakes.",
   get_vehicle_location: "Live location_data while online. Never wakes. Shows a location-sharing icon on the car.",
   get_api_usage: "Local billed Fleet call counts for today and this month.",
   fleet_status: "Fleet status for one or more VINs, including Vehicle Command Protocol requirement.",
@@ -90,10 +90,13 @@ const READ_DESCRIPTIONS: Record<string, string> = {
   check_overnight_readiness: "Zero-wake overnight audit. Audits every allowed vehicle in parallel when vin is omitted.",
   estimate_charge_time: "Zero-wake charge-time estimate from cached SOC and charger power.",
   get_api_budget_report: "Zero-wake local billed-call budget from published Tesla rates.",
+  get_charging_summary: "Charging history rollup plus cached SoC. Never wakes.",
+  get_command_audit_log: "Redacted write-command audit log. Restricted clients see own entries.",
   prepare_for_departure:
     "Compound departure workflow. Pre-flights every command. Does not wake unless wake_if_asleep is true.",
   secure_vehicle:
     "Compound overnight secure workflow. Window close needs lat/lon or a fresh cached location. Does not wake unless wake_if_asleep is true.",
+  prepare_drive: "Cached range check, optional climate, then destination. Confirm required. No auto-wake.",
 };
 
 const SENSITIVE_SET = new Set<string>(SENSITIVE_COMMANDS);

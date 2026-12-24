@@ -1,3 +1,4 @@
+import { AuditLog } from "./audit-log.js";
 import { OAuthClient } from "./auth/oauth.js";
 import { FileTokenStore, MemoryTokenStore, type TokenStore } from "./auth/token-store.js";
 import { loadConfig } from "./config.js";
@@ -15,6 +16,7 @@ export interface Runtime {
   store: TokenStore;
   usage: UsageStore;
   snapshots: SnapshotStore;
+  audit: AuditLog;
   poller: VehiclePoller;
   fetchImpl: typeof fetch;
 }
@@ -46,7 +48,8 @@ export function createRuntime(
     config.httpTimeoutMs,
   );
   const usage = new UsageStore(config.usageFile, config.liveReadDailyCap);
-  const snapshots = new SnapshotStore();
+  const snapshots = new SnapshotStore(64, config.snapshotFile);
+  const audit = new AuditLog(config.auditFile);
   const client = new TeslaClient(config, oauth, http, usage);
   const runtime = {
     config,
@@ -55,6 +58,7 @@ export function createRuntime(
     store,
     usage,
     snapshots,
+    audit,
     fetchImpl,
   } as Runtime;
   runtime.poller = new VehiclePoller(runtime, fetchImpl);

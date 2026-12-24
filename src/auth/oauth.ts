@@ -25,9 +25,18 @@ interface TokenResponse {
   error_description?: string;
 }
 
+export interface OAuthRefreshHealth {
+  last_refresh_at: string | null;
+  last_error: string | null;
+  expiry_headroom_ms: number | null;
+}
+
 export class OAuthClient {
   private cached: TokenSet | undefined;
   private refreshLock: Promise<void> = Promise.resolve();
+  private inflightRefresh: Promise<TokenSet> | undefined;
+  private lastRefreshAt: string | null = null;
+  private lastRefreshError: string | null = null;
 
   constructor(
     private readonly config: AppConfig,
@@ -82,14 +91,31 @@ export class OAuthClient {
     return refreshed.access_token;
   }
 
+  refreshHealth(): OAuthRefreshHealth {
+    const expiresAt = this.cached?.expires_at;
+    return {
+      last_refresh_at: this.lastRefreshAt,
+      last_error: this.lastRefreshError,
+      expiry_headroom_ms:
+        typeof expiresAt === "number" && Number.isFinite(expiresAt) ? Math.max(0, expiresAt - Date.now()) : null,
+    };
+  }
+
   async refresh(): Promise<TokenSet> {
-    return this.withRefreshLock(async () => {
+    if (this.inflightRefresh) {
+      return this.inflightRefresh;
+    }
+    const run = this.withRefreshLock(async () => {
       const current = await this.currentTokens();
       if (current && isAccessTokenFresh(current)) {
         return current;
       }
       return this.refreshOnce();
+    }).finally(() => {
+      this.inflightRefresh = undefined;
     });
+    this.inflightRefresh = run;
+    return run;
   }
 
   async refreshAfterUnauthorized(failedAccessToken: string): Promise<string> {
@@ -181,12 +207,19 @@ export class OAuthClient {
       client_id: this.config.clientId,
       refresh_token: refreshToken,
     });
-    const tokens = await this.requestToken(body);
-    if (!tokens.refresh_token) {
-      tokens.refresh_token = refreshToken;
+    try {
+      const tokens = await this.requestToken(body);
+      if (!tokens.refresh_token) {
+        tokens.refresh_token = refreshToken;
+      }
+      await this.persist(tokens);
+      this.lastRefreshAt = new Date().toISOString();
+      this.lastRefreshError = null;
+      return tokens;
+    } catch (error) {
+      this.lastRefreshError = redactText(error instanceof Error ? error.message : "token refresh failed");
+      throw error;
     }
-    await this.persist(tokens);
-    return tokens;
   }
 
   private async persist(tokens: TokenSet): Promise<void> {

@@ -88,7 +88,7 @@ jobs:
             -H "authorization: Bearer ci-smoke-token-16" \
             -H "mcp-session-id: $session" \
             -d '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}'
-          node -e 'const body=require("fs").readFileSync("/tmp/tools.json","utf8"); const parsed=JSON.parse(body); const tools=parsed.result?.tools ?? []; if (tools.length !== 115) { console.error(body); process.exit(1); }'
+          node -e 'const body=require("fs").readFileSync("/tmp/tools.json","utf8"); const parsed=JSON.parse(body); const tools=parsed.result?.tools ?? []; if (tools.length !== 118) { console.error(body); process.exit(1); }'
           docker rm -f tesla-fleet-mcp-ci
 
   pack-plugin:
@@ -104,4 +104,4 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: tesla-fleet-plugin
-          path: artifacts/tesla-fleet-plugin-1.0.0.tgz
+          path: artifacts/tesla-fleet-plugin-1.1.0.tgz
