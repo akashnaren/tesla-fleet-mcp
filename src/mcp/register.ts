@@ -127,7 +127,7 @@ export function registerTools(server: McpServer, runtime: Runtime): void {
             return { snapshot: null, message: "No snapshot yet. Call get_vehicle_data_cached or enable TESLA_POLLER." };
           }
         }
-        const allowed = await client.listVehicles();
+        const allowed = await client.listReadableVehicles();
         const snapshots = await Promise.all(
           allowed.map(async (selected) => {
             try {
@@ -177,6 +177,7 @@ export function registerTools(server: McpServer, runtime: Runtime): void {
         const resolved = vins?.length ? vins.map((vin) => assertVin(vin)) : [(await client.resolveVehicle(vehicle)).vin];
         for (const vin of resolved) {
           await client.assertVinAllowed(vin);
+          await client.assertReadable(vin, "fleet_status");
         }
         return client.fleetPost("/api/1/vehicles/fleet_status", { vins: resolved });
       }),
@@ -247,6 +248,7 @@ export function registerTools(server: McpServer, runtime: Runtime): void {
         if (query.vin) {
           const vin = assertVin(String(query.vin));
           await client.assertVinAllowed(vin);
+          await client.assertReadable(vin, "charging_history");
           return client.fleetGet("/api/1/dx/charging/history", { ...query, vin });
         }
         return client.fleetGet("/api/1/dx/charging/history", query);
@@ -289,6 +291,7 @@ export function registerTools(server: McpServer, runtime: Runtime): void {
         if (args.vin) {
           const vin = assertVin(args.vin);
           await client.assertVinAllowed(vin);
+          await client.assertReadable(vin, "charging_sessions");
           return client.fleetGet("/api/1/dx/charging/sessions", { ...args, vin });
         }
         return client.fleetGet("/api/1/dx/charging/sessions", args);
@@ -402,7 +405,7 @@ export function registerTools(server: McpServer, runtime: Runtime): void {
     }),
     async ({ fresh }) =>
       readPassthrough(async () => {
-        const vehicles = await client.listVehicles({ fresh: fresh === true });
+        const vehicles = await client.listReadableVehicles({ fresh: fresh === true });
         if (fresh === true) {
           await Promise.all(vehicles.map((vehicle) => ensureFreshSnapshot(runtime, vehicle, { allowLive: false })));
         }
@@ -437,9 +440,10 @@ export function registerTools(server: McpServer, runtime: Runtime): void {
           );
           const selected = await client.resolveVehicle(
             typeof args.vehicle === "string" ? args.vehicle : undefined,
-            { fresh: command.name === "wake_up" },
+            { fresh: command.name === "wake_up", access: "select" },
           );
           await client.assertVinAllowed(selected.vin);
+          await client.assertCommandAccess(selected.vin, command.name, args as Record<string, unknown>);
           const result = await executeVehicleCommand(runtime, selected, command.name, args as Record<string, unknown>);
           const skipped = Boolean(result && typeof result === "object" && "skipped" in result && (result as { skipped?: boolean }).skipped);
           await runtime.audit.record({
@@ -452,7 +456,12 @@ export function registerTools(server: McpServer, runtime: Runtime): void {
           const appError = error instanceof AppError ? error : undefined;
           await runtime.audit.record({
             tool: command.name,
-            outcome: appError?.code === "command_blocked" || appError?.code === "confirm_required" ? "blocked" : "error",
+            outcome:
+              appError?.code === "command_blocked" ||
+              appError?.code === "approval_required" ||
+              appError?.code === "approval_not_configured"
+                ? "blocked"
+                : "error",
             error_code: appError?.code ?? "command_failed",
           });
           return errorResult(error);
@@ -463,7 +472,7 @@ export function registerTools(server: McpServer, runtime: Runtime): void {
 }
 
 async function allowedSnapshotCount(runtime: Runtime): Promise<number> {
-  const allowed = await runtime.client.listVehicles();
+  const allowed = await runtime.client.listReadableVehicles();
   return runtime.snapshots
     .list()
     .filter(
@@ -506,6 +515,7 @@ function vehicleGet(
       try {
         const selected = await runtime.client.resolveVehicle(vehicle);
         await runtime.client.assertVinAllowed(selected.vin);
+        await runtime.client.assertReadable(selected.vin, name);
         return jsonResult(
           await runtime.client.restrictToAllowedVehicles(
             await runtime.client.fleetGet(`/api/1/vehicles/${encodeURIComponent(selected.vin)}/${suffix}`),
@@ -531,6 +541,7 @@ function vinQuery(
       try {
         const selected = await runtime.client.resolveVehicle(vehicle);
         await runtime.client.assertVinAllowed(selected.vin);
+        await runtime.client.assertReadable(selected.vin, name);
         return jsonResult(
           await runtime.client.restrictToAllowedVehicles(await runtime.client.fleetGet(path, { vin: selected.vin })),
         );
@@ -599,7 +610,7 @@ function energyWrite(
         const appError = error instanceof AppError ? error : undefined;
         await runtime.audit.record({
           tool: name,
-          outcome: appError?.code === "command_blocked" || appError?.code === "confirm_required" ? "blocked" : "error",
+          outcome: appError?.code === "command_blocked" ? "blocked" : "error",
           error_code: appError?.code ?? "command_failed",
         });
         return errorResult(error);

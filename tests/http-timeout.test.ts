@@ -95,7 +95,7 @@ describe("HTTP timeouts cover stalled bodies", () => {
         http.request(
           {
             method: "POST",
-            path: "/api/1/vehicles/5YJ3E1EA1KF000001/command/door_lock",
+            path: "/api/1/vehicles/7SAYGDEE5PA042427/command/door_lock",
             token: "access-token-value",
             baseUrl: `http://127.0.0.1:${address.port}`,
             body: {},

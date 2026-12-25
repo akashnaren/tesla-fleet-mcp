@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { Server } from "node:http";
+import { runApproveCli } from "./approval-cli.js";
 import { runAuthCli } from "./auth/cli.js";
 import { runClientCli } from "./auth/client-cli.js";
 import { logError, logInfo } from "./logger.js";
@@ -23,6 +24,11 @@ async function main(): Promise<void> {
 
   if (argv[0] === "auth") {
     await runAuthCli(runtime, argv.slice(1));
+    return;
+  }
+
+  if (argv[0] === "approve") {
+    await runApproveCli(runtime, argv.slice(1));
     return;
   }
 
@@ -79,6 +85,7 @@ async function gracefulShutdown(runtime: Runtime, server?: Server, mcp?: McpServ
   await runtime.usage.flush();
   await runtime.snapshots.flush();
   await runtime.audit.flush();
+  await runtime.approvals.flush();
 }
 
 function installProcessGuards(): void {

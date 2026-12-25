@@ -314,7 +314,7 @@ export const COMMANDS: CommandDefinition[] = [
     toBody: passthrough(["id"]),
   },
   cmd("door_lock", "Lock the vehicle."),
-  cmd("door_unlock", "Unlock the vehicle. High-impact: requires TESLA_ALLOW_SENSITIVE_COMMANDS=1 and confirm: true."),
+  cmd("door_unlock", "Unlock the vehicle. High-impact: requires TESLA_ALLOW_SENSITIVE_COMMANDS=1."),
   {
     name: "actuate_trunk",
     apiCommand: "actuate_trunk",
@@ -449,7 +449,7 @@ export const COMMANDS: CommandDefinition[] = [
   },
   cmd(
     "erase_user_data",
-    "Erase user data from the vehicle UI. High-danger: requires Guest Mode, park, TESLA_ALLOW_SENSITIVE_COMMANDS=1, and confirm: true.",
+    "Erase user data from the vehicle UI. High-danger: requires Guest Mode, park, and TESLA_ALLOW_SENSITIVE_COMMANDS=1.",
   ),
 ];
 

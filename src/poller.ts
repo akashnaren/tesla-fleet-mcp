@@ -87,7 +87,7 @@ export class VehiclePoller {
       if (this.now().getTime() < this.backoffUntil) {
         return;
       }
-      const vehicles = await this.runtime.client.listVehicles();
+      const vehicles = await this.runtime.client.listReadableVehicles();
       const fetchedAt = this.now();
       for (const vehicle of vehicles) {
         const shouldContinue = await this.refreshVehicle(vehicle, fetchedAt);

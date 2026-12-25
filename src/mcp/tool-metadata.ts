@@ -191,8 +191,8 @@ export function readmeTierTable(): string {
       tier === "read"
         ? "No confirmation"
         : tier === "command"
-          ? "`confirm: true`"
-          : "`TESLA_ALLOW_SENSITIVE_COMMANDS=1` and `confirm: true`";
+          ? "No extra confirmation"
+          : "`TESLA_ALLOW_SENSITIVE_COMMANDS=1`";
     return `| \`${tier}\` | ${tools} | ${gate} |`;
   });
   return ["| Tier | Tools | Gate |", "| --- | --- | --- |", ...rows].join("\n");

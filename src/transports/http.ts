@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { handleApprove, isApprovePath } from "../approval-http.js";
 import { assertHttpAuthConfigured, loadMcpClients, matchMcpClient } from "../auth/mcp-clients.js";
 import { BoundedFailureLimiter } from "../auth-rate-limit.js";
 import { runWithClient } from "../client-context.js";
@@ -122,6 +123,20 @@ async function handle(
   if (!hostAllowed(req, runtime.config.mcpAllowedOrigins)) {
     res.writeHead(403, { "content-type": "application/json" });
     res.end(JSON.stringify({ error: "forbidden_host" }));
+    return;
+  }
+
+  if (isApprovePath(url.pathname)) {
+    const ip = clientIp(req, runtime.config.mcpTrustProxy);
+    if (isRateLimited(ip)) {
+      res.writeHead(429, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: "rate_limited" }));
+      return;
+    }
+    await handleApprove(runtime.approvals, req, res, readJson);
+    if (res.statusCode === 401) {
+      recordAuthFailure(ip);
+    }
     return;
   }
 

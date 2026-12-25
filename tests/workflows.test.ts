@@ -13,12 +13,13 @@ import type { McpClientProfile } from "../src/types.js";
 import {
   SAMPLE_VEHICLES,
   createTestRuntime,
+  grantDadAccess,
   jsonResponse,
   type MockCall,
 } from "./helpers.js";
 
-const ONLINE_VIN = "5YJ3E1EA1KF000001";
-const ASLEEP_VIN = "5YJ3E1EA1KF000002";
+const ONLINE_VIN = "7SAYGDEE5PA042427";
+const ASLEEP_VIN = "7SAYGDEE1RF152509";
 
 const READY_CACHE = {
   response: {
@@ -56,6 +57,7 @@ const READY_CACHE = {
 describe("workflow and readiness tools", () => {
   it("builds a zero-wake fleet summary from list plus cached reads", async () => {
     const { runtime, calls } = createTestRuntime(workflowFleetHandler);
+    await grantDadAccess(runtime);
     const summary = (await fleetSummary(runtime)) as {
       vehicles: Array<{ vin: string; battery_level: number | null; locked: boolean | null }>;
       woke_vehicle: boolean;
@@ -139,6 +141,7 @@ describe("workflow and readiness tools", () => {
 
   it("audits overnight readiness for every allowed vehicle", async () => {
     const { runtime, calls } = createTestRuntime(workflowFleetHandler);
+    await grantDadAccess(runtime);
     const result = (await checkOvernightReadiness(runtime, {})) as {
       all_ready: boolean;
       vehicles: Array<{ vin: string; ready: boolean }>;
@@ -226,6 +229,7 @@ describe("workflow and readiness tools", () => {
 
   it("does not wake an asleep car unless wake_if_asleep is true", async () => {
     const { runtime, calls } = createTestRuntime(workflowFleetHandler);
+    await grantDadAccess(runtime);
     const result = (await secureVehicle(runtime, {
       vin: ASLEEP_VIN,
       close_windows: false,

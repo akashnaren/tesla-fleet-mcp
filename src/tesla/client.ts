@@ -1,3 +1,4 @@
+import type { ApprovalStore } from "../approval-store.js";
 import type { OAuthClient } from "../auth/oauth.js";
 import { tokenExpiryIso } from "../auth/token-store.js";
 import { billedCallKind } from "../billed-calls.js";
@@ -6,6 +7,7 @@ import { configHealth } from "../config.js";
 import { AppError, type AppConfig, type VehicleSummary } from "../types.js";
 import type { UsageStore } from "../usage-store.js";
 import { allowlistFromVehicles, filterAllowlistedData, type AllowlistFilterMode } from "../vehicle-allowlist.js";
+import { vinRole } from "../vehicle-policy.js";
 import { selectVehicle, toVehicleSummary } from "../vehicle-selector.js";
 import type { TeslaHttp, TeslaResponse } from "./http.js";
 
@@ -23,6 +25,7 @@ export class TeslaClient {
     private readonly oauth: OAuthClient,
     private readonly http: TeslaHttp,
     private readonly usage?: UsageStore,
+    private readonly approvals?: ApprovalStore,
   ) {}
 
   private listCache: { at: number; vehicles: VehicleSummary[] } | undefined;
@@ -32,35 +35,76 @@ export class TeslaClient {
   }
 
   async listVehicles(options: { fresh?: boolean } = {}): Promise<VehicleSummary[]> {
-    return (await this.fetchVehicleSummaries(options)).filter((vehicle) =>
-      vehicleAllowed(vehicle.vin, vehicle.display_name),
+    return (await this.fetchVehicleSummaries(options)).filter(
+      (vehicle) => vehicleAllowed(vehicle.vin, vehicle.display_name) && vinRole(vehicle.vin) !== "unknown",
     );
   }
 
-  async resolveVehicle(selector?: string, options: { fresh?: boolean } = {}): Promise<VehicleSummary> {
+  async listReadableVehicles(options: { fresh?: boolean } = {}): Promise<VehicleSummary[]> {
     const vehicles = await this.listVehicles(options);
-    return selectVehicle(vehicles, selector, effectiveDefaultVehicle(this.config));
+    if (!this.approvals) {
+      return vehicles.filter((vehicle) => vinRole(vehicle.vin) === "owner");
+    }
+    await this.approvals.listPending();
+    return vehicles.filter((vehicle) => this.approvals!.canRead(vehicle.vin));
+  }
+
+  async resolveVehicle(
+    selector?: string,
+    options: { fresh?: boolean; access?: "read" | "select" } = {},
+  ): Promise<VehicleSummary> {
+    const vehicles = await this.listVehicles(options);
+    const selected = selectVehicle(vehicles, selector, effectiveDefaultVehicle(this.config));
+    if (options.access !== "select") {
+      await this.assertReadable(selected.vin, "resolve_vehicle");
+    }
+    return selected;
   }
 
   async assertVinAllowed(vin: string): Promise<void> {
-    if (!hasVehicleAllowlist()) {
-      return;
+    const normalized = vin.trim().toUpperCase();
+    if (vinRole(normalized) === "unknown") {
+      throw new AppError("vehicle_not_allowed", `Vehicle ${normalized} is outside the configured vehicle policy.`);
     }
-    const allowed = await this.allowedVinSet();
-    if (!allowed.has(vin.trim().toUpperCase())) {
-      throw new AppError(
-        "vehicle_not_allowed",
-        `Vehicle ${vin.trim().toUpperCase()} is not allowed for this MCP client.`,
-      );
+    if (hasVehicleAllowlist()) {
+      const allowed = await this.allowedVinSet();
+      if (!allowed.has(normalized)) {
+        throw new AppError(
+          "vehicle_not_allowed",
+          `Vehicle ${normalized} is not allowed for this MCP client.`,
+        );
+      }
     }
   }
 
+  async assertReadable(vin: string, tool: string): Promise<void> {
+    if (!this.approvals) {
+      if (vinRole(vin) !== "owner") {
+        throw new AppError("approval_required", "This vehicle needs Akash's approval.");
+      }
+      return;
+    }
+    await this.approvals.assertReadable(vin, tool);
+  }
+
+  async assertCommandAccess(vin: string, tool: string, args: Record<string, unknown>): Promise<void> {
+    if (!this.approvals) {
+      if (vinRole(vin) !== "owner") {
+        throw new AppError("approval_required", "This vehicle needs Akash's approval.");
+      }
+      return;
+    }
+    await this.approvals.assertCommand(vin, tool, args);
+  }
+
   async restrictToAllowedVehicles(data: unknown, mode: AllowlistFilterMode = "default"): Promise<unknown> {
-    if (!hasVehicleAllowlist()) {
+    const accountVehicles = await this.fetchVehicleSummaries();
+    const allowedVehicles = (await this.listReadableVehicles()).filter((vehicle) =>
+      vehicleAllowed(vehicle.vin, vehicle.display_name),
+    );
+    if (!hasVehicleAllowlist() && allowedVehicles.length === accountVehicles.length) {
       return data;
     }
-    const accountVehicles = await this.fetchVehicleSummaries();
-    const allowedVehicles = accountVehicles.filter((vehicle) => vehicleAllowed(vehicle.vin, vehicle.display_name));
     return filterAllowlistedData(data, allowlistFromVehicles(allowedVehicles, accountVehicles), mode);
   }
 
@@ -88,7 +132,9 @@ export class TeslaClient {
   }
 
   async assertInvoiceAllowed(invoiceId: string): Promise<void> {
-    if (!hasVehicleAllowlist()) {
+    const readable = await this.listReadableVehicles();
+    const known = (await this.listVehicles()).length;
+    if (!hasVehicleAllowlist() && readable.length === known) {
       return;
     }
     const pageSize = 50;

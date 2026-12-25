@@ -3,8 +3,8 @@ import { resetAuthRateLimiter, startHttp } from "../src/transports/http.js";
 import { createTestRuntime, defaultFleetHandler, jsonResponse, type MockCall } from "./helpers.js";
 
 const FAMILY_TOKEN = "family-token-value";
-const ALLOWED_VIN = "5YJ3E1EA1KF000001";
-const BLOCKED_VIN = "5YJ3E1EA1KF000002";
+const ALLOWED_VIN = "7SAYGDEE5PA042427";
+const BLOCKED_VIN = "7SAYGDEE1RF152509";
 
 describe("per-client allowed_vehicles", () => {
   afterEach(() => {
@@ -309,7 +309,7 @@ describe("per-client allowed_vehicles", () => {
               email: "owner@example.com",
               full_name: "Owner",
               note: `also mentions ${BLOCKED_VIN}`,
-              other_vehicle: { vin: BLOCKED_VIN, display_name: "Roadster" },
+              other_vehicle: { vin: BLOCKED_VIN, display_name: "2024 Model Y" },
             },
           });
         }

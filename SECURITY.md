@@ -12,11 +12,13 @@ Report suspected vulnerabilities privately to the repository owner. Do not open 
 
 Reads do not need confirmation. Write tools stay gated:
 
-- Commands need `confirm: true`.
+- Ordinary commands on `7SAYGDEE5PA042427` run without `confirm: true`. That flag is not approval.
 - High-impact commands also need `TESLA_ALLOW_SENSITIVE_COMMANDS=1`.
+- `actuate_trunk` and `remote_start_drive` need a one-time grant from `/approve`.
+- `7SAYGDEE1RF152509` needs a time-boxed vehicle grant for reads, wake, and ordinary commands.
 - `TESLA_READ_ONLY=1` hard-blocks every write for every client. A per-client `read_only` profile can further restrict one token.
 
-Ask the operator before setting `confirm: true`. Do not unlock, open a trunk, start driving, vent windows, disable Sentry Mode, or erase user data unless that action was explicitly requested.
+Do not unlock, open a trunk, start driving, vent windows, disable Sentry Mode, or erase user data unless that action was explicitly requested. Chat "yes" and the MCP token cannot approve.
 
 ## Confirmation gates
 

@@ -212,7 +212,7 @@ export function registerWorkflowTools(server: McpServer, runtime: Runtime): void
 }
 
 export async function fleetSummary(runtime: Runtime): Promise<unknown> {
-  const vehicles = await runtime.client.listVehicles();
+  const vehicles = await runtime.client.listReadableVehicles();
   const views = await Promise.all(vehicles.map((vehicle) => loadCachedView(runtime, vehicle)));
   const usage = await runtime.usage.snapshot();
   return {
@@ -307,7 +307,7 @@ export async function checkOvernightReadiness(
   const selector = args.vin ?? args.vehicle;
   const vehicles = selector
     ? [await runtime.client.resolveVehicle(selector)]
-    : await runtime.client.listVehicles();
+    : await runtime.client.listReadableVehicles();
   const results = await Promise.all(
     vehicles.map(async (vehicle) => {
       await runtime.client.assertVinAllowed(vehicle.vin);
@@ -761,6 +761,7 @@ async function executeStep(runtime: Runtime, vin: string, step: PlannedStep): Pr
     throw new AppError("unknown_command", `No command named '${step.name}'.`);
   }
   await runtime.client.assertVinAllowed(vin);
+  await runtime.client.assertCommandAccess(vin, step.name, step.args);
   if (step.name === "wake_up") {
     return runtime.client.wakeUp(vin);
   }
@@ -770,8 +771,9 @@ async function executeStep(runtime: Runtime, vin: string, step: PlannedStep): Pr
 async function resolveWorkflowVehicle(runtime: Runtime, args: Record<string, unknown>): Promise<VehicleSummary> {
   const selector =
     typeof args.vin === "string" ? args.vin : typeof args.vehicle === "string" ? args.vehicle : undefined;
-  const vehicle = await runtime.client.resolveVehicle(selector);
+  const vehicle = await runtime.client.resolveVehicle(selector, { access: "select" });
   await runtime.client.assertVinAllowed(vehicle.vin);
+  await runtime.client.assertReadable(vehicle.vin, "workflow");
   return vehicle;
 }
 

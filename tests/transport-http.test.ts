@@ -1,7 +1,7 @@
 import { request as httpRequest } from "node:http";
 import { afterEach, describe, expect, it } from "vitest";
 import { resetAuthRateLimiter, startHttp } from "../src/transports/http.js";
-import { createTestRuntime, defaultFleetHandler } from "./helpers.js";
+import { createTestRuntime, defaultFleetHandler, grantDadAccess } from "./helpers.js";
 
 const HTTP_TOKEN = "http-secret-token";
 
@@ -111,7 +111,7 @@ describe("streamable HTTP transport", () => {
       );
       const calledBody = (await called.json()) as { result?: { content?: Array<{ text?: string }> } };
       const text = calledBody.result?.content?.[0]?.text ?? "";
-      expect(text).toContain("5YJ3E1EA1KF000001");
+      expect(text).toContain("7SAYGDEE5PA042427");
       expect(text).not.toContain("access-token-value");
       expect(text).not.toContain("super-secret-client");
 
@@ -122,15 +122,14 @@ describe("streamable HTTP transport", () => {
           jsonrpc: "2.0",
           id: 4,
           method: "tools/call",
-          params: { name: "door_lock", arguments: { vehicle: "5YJ3E1EA1KF000001" } },
+          params: { name: "door_lock", arguments: { vehicle: "7SAYGDEE5PA042427" } },
         },
         sessionId,
       );
       const blockedBody = (await blocked.json()) as {
         result?: { isError?: boolean; content?: Array<{ text?: string }> };
       };
-      expect(blockedBody.result?.isError).toBe(true);
-      expect(blockedBody.result?.content?.[0]?.text).toContain("confirm: true");
+      expect(blockedBody.result?.isError).not.toBe(true);
 
       const confirmed = await mcpPost(
         address.port,
@@ -139,7 +138,7 @@ describe("streamable HTTP transport", () => {
           jsonrpc: "2.0",
           id: 5,
           method: "tools/call",
-          params: { name: "door_lock", arguments: { vehicle: "Model Y", confirm: true } },
+          params: { name: "door_lock", arguments: { vehicle: "2023 Model Y" } },
         },
         sessionId,
       );
@@ -147,7 +146,7 @@ describe("streamable HTTP transport", () => {
         result?: { isError?: boolean; content?: Array<{ text?: string }> };
       };
       expect(confirmedBody.result?.isError).not.toBe(true);
-      expect(confirmedBody.result?.content?.[0]?.text).toContain("5YJ3E1EA1KF000001");
+      expect(confirmedBody.result?.content?.[0]?.text).toContain("7SAYGDEE5PA042427");
     } finally {
       await new Promise<void>((resolve, reject) => {
         server.close((error) => (error ? reject(error) : resolve()));
@@ -223,12 +222,13 @@ describe("streamable HTTP transport", () => {
       MCP_TRANSPORT: "http",
       MCP_AUTH_TOKEN: HTTP_TOKEN,
       MCP_AUTH_TOKENS: JSON.stringify([
-        { id: "family-phone", token: familyToken, default_vehicle: "5YJ3E1EA1KF000002", read_only: true },
-        { id: "owner-laptop", token: ownerToken, default_vehicle: "5YJ3E1EA1KF000001" },
+        { id: "family-phone", token: familyToken, default_vehicle: "7SAYGDEE1RF152509", read_only: true },
+        { id: "owner-laptop", token: ownerToken, default_vehicle: "7SAYGDEE5PA042427" },
       ]),
-      TESLA_DEFAULT_VEHICLE: "5YJ3E1EA1KF000001",
+      TESLA_DEFAULT_VEHICLE: "7SAYGDEE5PA042427",
     });
     runtime.config.port = 0;
+    await grantDadAccess(runtime);
 
     const server = await startHttp(runtime);
     const address = server.address();
@@ -250,7 +250,7 @@ describe("streamable HTTP transport", () => {
       const familyText =
         ((await familyVehicle.json()) as { result?: { content?: Array<{ text?: string }> } }).result?.content?.[0]?.text ??
         "";
-      expect(familyText).toContain("5YJ3E1EA1KF000002");
+      expect(familyText).toContain("7SAYGDEE1RF152509");
 
       const ownerVehicle = await mcpPost(
         address.port,
@@ -261,7 +261,7 @@ describe("streamable HTTP transport", () => {
       const ownerText =
         ((await ownerVehicle.json()) as { result?: { content?: Array<{ text?: string }> } }).result?.content?.[0]?.text ??
         "";
-      expect(ownerText).toContain("5YJ3E1EA1KF000001");
+      expect(ownerText).toContain("7SAYGDEE5PA042427");
 
       const stolen = await mcpPost(
         address.port,

@@ -14,13 +14,14 @@ import {
   SAMPLE_VEHICLES,
   createTestRuntime,
   defaultFleetHandler,
+  grantDadAccess,
   jsonResponse,
   testEnv,
   type MockCall,
 } from "./helpers.js";
 
-const ONLINE_VIN = "5YJ3E1EA1KF000001";
-const ASLEEP_VIN = "5YJ3E1EA1KF000002";
+const ONLINE_VIN = "7SAYGDEE5PA042427";
+const ASLEEP_VIN = "7SAYGDEE1RF152509";
 
 const CACHED_PAYLOAD = {
   response: {
@@ -52,6 +53,7 @@ describe("cached poller and billed usage", () => {
 
   it("polls with one list call plus cached reads and never wakes a car", async () => {
     const { runtime, calls } = createTestRuntime(cachedFleetHandler, { TESLA_POLLER: "1" });
+    await grantDadAccess(runtime);
     await runtime.poller.tick();
     const fleetCalls = calls.filter((call) => call.url.startsWith("https://fleet.test/"));
     expect(fleetCalls.filter((call) => isVehicleList(call)).length).toBe(1);
@@ -154,7 +156,7 @@ describe("cached poller and billed usage", () => {
       return cachedFleetHandler(call);
     });
     await missing.runtime.poller.tick();
-    expect(notFoundHits).toBe(2);
+    expect(notFoundHits).toBe(1);
   });
 
   it("uses configurable Pacific cadence and marks snapshots stale after twice the interval", () => {

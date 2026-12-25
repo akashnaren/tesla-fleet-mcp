@@ -115,14 +115,9 @@ export function assertSafeToExecute(
   if (level === "sensitive" && !config.allowSensitiveCommands) {
     throw new AppError(
       "sensitive_blocked",
-      `High-impact command '${toolName}' requires TESLA_ALLOW_SENSITIVE_COMMANDS=1 and confirm: true.`,
+      `High-impact command '${toolName}' requires TESLA_ALLOW_SENSITIVE_COMMANDS=1.`,
     );
   }
 
-  if (confirm !== true) {
-    throw new AppError(
-      "confirm_required",
-      `Command '${toolName}' requires confirm: true. Re-run the tool with confirm set to true after reviewing the action.`,
-    );
-  }
+  void confirm;
 }
