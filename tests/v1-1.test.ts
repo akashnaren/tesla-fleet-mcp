@@ -47,6 +47,7 @@ describe("v1.1 tools, persistence, oauth, audit, and quotas", () => {
     await usage.recordBilled("command");
     const snapshot = await usage.snapshot();
     expect(snapshot.day_counts.command).toBe(1);
+    await usage.flush();
     const saved = JSON.parse(await readFile(path, "utf8")) as { days: Record<string, { command: number }> };
     expect(saved.days["2026-12-24"]?.command).toBe(1);
   });
@@ -286,6 +287,7 @@ describe("v1.1 tools, persistence, oauth, audit, and quotas", () => {
     expect(familyLog.entries).toHaveLength(1);
     const ownerLog = await runWithClient(owner, () => runtime.audit.listForCaller());
     expect(ownerLog.entries).toHaveLength(2);
+    await runtime.audit.flush();
     const raw = await readFile(join(dir, "audit.jsonl"), "utf8");
     expect(raw).not.toMatch(/token|secret|refresh/i);
     expect(raw).toContain(FAKE_VIN.slice(-4));

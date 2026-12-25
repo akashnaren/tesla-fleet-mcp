@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { getClientContext } from "./client-context.js";
 import { writeFileAtomic } from "./atomic-json.js";
+import { CoalescedWriter } from "./coalesced-writer.js";
 import { redactText } from "./redact.js";
 
 export interface AuditEntry {
@@ -25,7 +26,7 @@ const DEFAULT_MAX_ENTRIES = 2_000;
 
 export class AuditLog {
   private loaded = false;
-  private writeChain: Promise<void> = Promise.resolve();
+  private readonly writer = new CoalescedWriter("Audit log", () => this.writeAtomic());
   private entries: AuditEntry[] = [];
 
   constructor(
@@ -66,7 +67,7 @@ export class AuditLog {
     };
     this.entries.push(entry);
     this.rotate();
-    await this.persist();
+    this.schedulePersist();
   }
 
   async listForCaller(limit = 50): Promise<{ entries: AuditEntry[]; scoped: "own" | "all" }> {
@@ -82,7 +83,13 @@ export class AuditLog {
   }
 
   async flush(): Promise<void> {
-    await this.writeChain;
+    await this.writer.flush();
+  }
+
+  private schedulePersist(): void {
+    if (this.path) {
+      this.writer.schedule();
+    }
   }
 
   private rotate(): void {
@@ -94,13 +101,8 @@ export class AuditLog {
     }
   }
 
-  private async persist(): Promise<void> {
-    if (!this.path) {
-      return;
-    }
-    const run = this.writeChain.then(() => writeFileAtomic(this.path!, serializeEntries(this.entries)));
-    this.writeChain = run.catch(() => undefined);
-    await run;
+  private async writeAtomic(): Promise<void> {
+    await writeFileAtomic(this.path!, serializeEntries(this.entries));
   }
 }
 

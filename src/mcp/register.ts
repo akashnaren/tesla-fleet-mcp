@@ -414,6 +414,7 @@ export function registerTools(server: McpServer, runtime: Runtime): void {
             snapshots: await allowedSnapshotCount(runtime),
           },
           fresh_max_age_ms: config.freshMaxAgeMs,
+          latency: runtime.latency.snapshot().last,
         };
       }),
   );
@@ -435,12 +436,14 @@ export function registerTools(server: McpServer, runtime: Runtime): void {
             safetyLevelFor(command.name, "write", args as Record<string, unknown>),
             confirm,
           );
-          const selected = await client.resolveVehicle(
-            typeof args.vehicle === "string" ? args.vehicle : undefined,
-            { fresh: command.name === "wake_up" },
-          );
+          const fresh = command.name === "wake_up";
+          const selected = await client.resolveVehicle(typeof args.vehicle === "string" ? args.vehicle : undefined, {
+            fresh,
+          });
           await client.assertVinAllowed(selected.vin);
-          const result = await executeVehicleCommand(runtime, selected, command.name, args as Record<string, unknown>);
+          const result = await executeVehicleCommand(runtime, selected, command.name, args as Record<string, unknown>, {
+            stateIsFresh: fresh,
+          });
           const skipped = Boolean(result && typeof result === "object" && "skipped" in result && (result as { skipped?: boolean }).skipped);
           await runtime.audit.record({
             tool: command.name,

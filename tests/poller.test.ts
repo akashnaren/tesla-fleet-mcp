@@ -96,6 +96,7 @@ describe("cached poller and billed usage", () => {
     await fetchOnDemandVehicleData(runtime, online);
     const second = await fetchOnDemandVehicleData(runtime, online);
     expect(second).toMatchObject({ live_skipped_reason: "daily_cap" });
+    await runtime.usage.flush();
     const persisted = JSON.parse(await readFile(usageFile, "utf8")) as { live_reads: Record<string, number> };
     expect(Object.values(persisted.live_reads)[0]).toBe(1);
 

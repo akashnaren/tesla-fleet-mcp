@@ -1,12 +1,17 @@
 import type { OAuthClient } from "../auth/oauth.js";
 import { tokenExpiryIso } from "../auth/token-store.js";
 import { billedCallKind } from "../billed-calls.js";
-import { assertEnergyAccess, effectiveDefaultVehicle, hasVehicleAllowlist, vehicleAllowed } from "../client-context.js";
+import {
+  assertEnergyAccess,
+  effectiveDefaultVehicle,
+  hasVehicleAllowlist,
+  vehicleAllowed,
+} from "../client-context.js";
 import { configHealth } from "../config.js";
 import { AppError, type AppConfig, type VehicleSummary } from "../types.js";
 import type { UsageStore } from "../usage-store.js";
 import { allowlistFromVehicles, filterAllowlistedData, type AllowlistFilterMode } from "../vehicle-allowlist.js";
-import { selectVehicle, toVehicleSummary } from "../vehicle-selector.js";
+import { isVin, selectVehicle, toVehicleSummary } from "../vehicle-selector.js";
 import type { TeslaHttp, TeslaResponse } from "./http.js";
 
 const SIGNING_HINTS = [
@@ -17,6 +22,22 @@ const SIGNING_HINTS = [
   "must be signed",
 ];
 
+const MAX_INFLIGHT_KEYS = 64;
+
+interface IdentityRecord {
+  id: string;
+  vehicle_id: string;
+  vin: string;
+  display_name: string;
+  access_type: string | null;
+  api_version: number | null;
+}
+
+interface DynamicState {
+  state: string;
+  at: number;
+}
+
 export class TeslaClient {
   constructor(
     readonly config: AppConfig,
@@ -25,10 +46,31 @@ export class TeslaClient {
     private readonly usage?: UsageStore,
   ) {}
 
-  private listCache: { at: number; vehicles: VehicleSummary[] } | undefined;
+  private identityCache: { at: number; vehicles: IdentityRecord[] } | undefined;
+  private readonly dynamicState = new Map<string, DynamicState>();
+  private listInflight: Promise<VehicleSummary[]> | undefined;
+  private readonly cachedDataInflight = new Map<string, Promise<unknown>>();
 
   invalidateVehicleList(): void {
-    this.listCache = undefined;
+    this.identityCache = undefined;
+    this.dynamicState.clear();
+  }
+
+  updateVehicleState(vin: string, state: string): void {
+    const key = vin.trim().toUpperCase();
+    if (!key || !state) {
+      return;
+    }
+    this.dynamicState.set(key, { state, at: Date.now() });
+    this.pruneDynamicState();
+  }
+
+  peekVehicle(vin: string): VehicleSummary | undefined {
+    const identity = this.findIdentity(vin);
+    if (!identity) {
+      return undefined;
+    }
+    return this.mergeSummary(identity);
   }
 
   async listVehicles(options: { fresh?: boolean } = {}): Promise<VehicleSummary[]> {
@@ -38,6 +80,22 @@ export class TeslaClient {
   }
 
   async resolveVehicle(selector?: string, options: { fresh?: boolean } = {}): Promise<VehicleSummary> {
+    const query = selector?.trim() || effectiveDefaultVehicle(this.config)?.trim();
+    if (query && isVin(query) && !options.fresh) {
+      const cached = this.peekVehicle(query);
+      if (
+        cached &&
+        this.identityIsFresh() &&
+        this.dynamicIsFresh() &&
+        vehicleAllowed(cached.vin, cached.display_name)
+      ) {
+        return cached;
+      }
+      if (!this.identityCache) {
+        const vehicles = await this.listVehicles(options);
+        return selectVehicle(vehicles, query, effectiveDefaultVehicle(this.config));
+      }
+    }
     const vehicles = await this.listVehicles(options);
     return selectVehicle(vehicles, selector, effectiveDefaultVehicle(this.config));
   }
@@ -46,11 +104,15 @@ export class TeslaClient {
     if (!hasVehicleAllowlist()) {
       return;
     }
+    const normalized = vin.trim().toUpperCase();
+    if (vehicleAllowed(normalized, "")) {
+      return;
+    }
     const allowed = await this.allowedVinSet();
-    if (!allowed.has(vin.trim().toUpperCase())) {
+    if (!allowed.has(normalized)) {
       throw new AppError(
         "vehicle_not_allowed",
-        `Vehicle ${vin.trim().toUpperCase()} is not allowed for this MCP client.`,
+        `Vehicle ${normalized} is not allowed for this MCP client.`,
       );
     }
   }
@@ -64,18 +126,98 @@ export class TeslaClient {
     return filterAllowlistedData(data, allowlistFromVehicles(allowedVehicles, accountVehicles), mode);
   }
 
-  private async fetchVehicleSummaries(options: { fresh?: boolean } = {}): Promise<VehicleSummary[]> {
-    const now = Date.now();
-    if (
-      !options.fresh &&
-      this.listCache &&
-      now - this.listCache.at <= this.config.vehicleListTtlMs
-    ) {
-      return this.listCache.vehicles;
+  private identityIsFresh(): boolean {
+    return Boolean(
+      this.identityCache && Date.now() - this.identityCache.at <= this.config.vehicleIdentityTtlMs,
+    );
+  }
+
+  private dynamicIsFresh(): boolean {
+    if (!this.identityCache) {
+      return false;
     }
+    const now = Date.now();
+    return this.identityCache.vehicles.every((vehicle) => {
+      const dynamic = this.dynamicState.get(vehicle.vin.toUpperCase());
+      return Boolean(dynamic && now - dynamic.at <= this.config.vehicleListTtlMs);
+    });
+  }
+
+  private findIdentity(selector: string): IdentityRecord | undefined {
+    if (!this.identityCache) {
+      return undefined;
+    }
+    const query = selector.trim();
+    const upper = query.toUpperCase();
+    const lowered = query.toLowerCase();
+    return this.identityCache.vehicles.find(
+      (vehicle) =>
+        vehicle.vin.toUpperCase() === upper ||
+        vehicle.id === query ||
+        vehicle.vehicle_id === query ||
+        vehicle.display_name.toLowerCase() === lowered,
+    );
+  }
+
+  private mergeSummary(identity: IdentityRecord): VehicleSummary {
+    const dynamic = this.dynamicState.get(identity.vin.toUpperCase());
+    return {
+      ...identity,
+      state: dynamic?.state ?? "",
+    };
+  }
+
+  private mergedVehicles(): VehicleSummary[] {
+    return (this.identityCache?.vehicles ?? []).map((vehicle) => this.mergeSummary(vehicle));
+  }
+
+  private async fetchVehicleSummaries(options: { fresh?: boolean } = {}): Promise<VehicleSummary[]> {
+    if (!options.fresh && this.identityIsFresh() && this.dynamicIsFresh()) {
+      return this.mergedVehicles();
+    }
+    if (this.listInflight) {
+      return this.listInflight;
+    }
+    const run = this.loadAndStoreVehicleSummaries().finally(() => {
+      if (this.listInflight === run) {
+        this.listInflight = undefined;
+      }
+    });
+    this.listInflight = run;
+    return run;
+  }
+
+  private async loadAndStoreVehicleSummaries(): Promise<VehicleSummary[]> {
     const vehicles = await this.loadVehicleSummaries();
-    this.listCache = { at: Date.now(), vehicles };
+    const now = Date.now();
+    this.identityCache = {
+      at: now,
+      vehicles: vehicles.map((vehicle) => ({
+        id: vehicle.id,
+        vehicle_id: vehicle.vehicle_id,
+        vin: vehicle.vin,
+        display_name: vehicle.display_name,
+        access_type: vehicle.access_type,
+        api_version: vehicle.api_version,
+      })),
+    };
+    for (const vehicle of vehicles) {
+      this.dynamicState.set(vehicle.vin.toUpperCase(), { state: vehicle.state, at: now });
+    }
+    this.pruneDynamicState();
     return vehicles;
+  }
+
+  private pruneDynamicState(): void {
+    if (this.dynamicState.size <= MAX_INFLIGHT_KEYS) {
+      return;
+    }
+    const allowed = new Set((this.identityCache?.vehicles ?? []).map((vehicle) => vehicle.vin.toUpperCase()));
+    for (const key of this.dynamicState.keys()) {
+      if (!allowed.has(key)) {
+        this.dynamicState.delete(key);
+      }
+    }
   }
 
   private async loadVehicleSummaries(): Promise<VehicleSummary[]> {
@@ -115,6 +257,32 @@ export class TeslaClient {
   }
 
   async getCachedVehicleData(vin: string): Promise<unknown> {
+    const key = vin.trim().toUpperCase();
+    const existing = this.cachedDataInflight.get(key);
+    if (existing) {
+      return existing;
+    }
+    const run = this.loadCachedVehicleData(vin).finally(() => {
+      if (this.cachedDataInflight.get(key) === run) {
+        this.cachedDataInflight.delete(key);
+      }
+    });
+    this.cachedDataInflight.set(key, run);
+    this.pruneInflight(this.cachedDataInflight);
+    return run;
+  }
+
+  private pruneInflight(map: Map<string, Promise<unknown>>): void {
+    if (map.size <= MAX_INFLIGHT_KEYS) {
+      return;
+    }
+    const first = map.keys().next().value;
+    if (first !== undefined) {
+      map.delete(first);
+    }
+  }
+
+  private async loadCachedVehicleData(vin: string): Promise<unknown> {
     try {
       return await this.fleetGet(`/api/1/vehicles/${encodeURIComponent(vin)}/vehicle_data_cached`);
     } catch (error) {
@@ -191,7 +359,10 @@ export class TeslaClient {
       },
       Boolean(this.config.proxyUrl),
     );
-    this.invalidateVehicleList();
+    const state = vehicleStateFromPayload(result.data);
+    if (state) {
+      this.updateVehicleState(vin, state);
+    }
     return result.data;
   }
 
@@ -209,7 +380,6 @@ export class TeslaClient {
         },
         true,
       );
-      this.invalidateVehicleList();
       return result.data;
     }
 
@@ -220,7 +390,6 @@ export class TeslaClient {
         body,
         baseUrl: this.config.fleetApiBase,
       });
-      this.invalidateVehicleList();
       return result.data;
     } catch (error) {
       if (error instanceof AppError && looksLikeSigningRequired(error)) {
@@ -330,6 +499,15 @@ export class TeslaClient {
       proxy,
     };
   }
+}
+
+export function vehicleStateFromPayload(data: unknown): string | undefined {
+  const response = extractResponse(data);
+  if (!response || typeof response !== "object") {
+    return undefined;
+  }
+  const state = (response as { state?: unknown }).state;
+  return typeof state === "string" && state ? state : undefined;
 }
 
 function assertEnergyPathAllowed(path: string): void {

@@ -2,6 +2,7 @@ import type { AppConfig } from "./types.js";
 
 export const DEFAULT_FRESH_MAX_AGE_MS = 120_000;
 export const DEFAULT_VEHICLE_LIST_TTL_MS = 45_000;
+export const DEFAULT_VEHICLE_IDENTITY_TTL_MS = 20 * 60_000;
 
 export interface FreshnessSnapshot {
   fetched_at: string;

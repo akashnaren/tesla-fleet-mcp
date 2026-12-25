@@ -64,6 +64,7 @@ export interface AppConfig {
   liveReadDailyCap: number;
   freshMaxAgeMs: number;
   vehicleListTtlMs: number;
+  vehicleIdentityTtlMs: number;
   usageFile: string | undefined;
   snapshotWebhookUrl: string | undefined;
   snapshotWebhookVehicles: string[] | undefined;

@@ -1,4 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { mkdtemp, readFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { createServer } from "node:http";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -20,6 +22,57 @@ describe("stdio transport", () => {
       }
       mock.close(() => resolve());
     });
+  });
+
+  it("flushes the audit log when the client closes stdin without a signal", async () => {
+    mock = createServer((req, res) => {
+      const url = req.url ?? "";
+      res.writeHead(200, { "content-type": "application/json" });
+      if (url.includes("/oauth2/v3/token")) {
+        res.end(JSON.stringify({ access_token: "access-token-value", expires_in: 3600, token_type: "Bearer" }));
+      } else if (url === "/api/1/vehicles") {
+        res.end(JSON.stringify(SAMPLE_VEHICLES));
+      } else {
+        res.end(JSON.stringify({ response: { result: true } }));
+      }
+    });
+    await new Promise<void>((resolve) => mock!.listen(0, "127.0.0.1", () => resolve()));
+    const address = mock.address();
+    if (!address || typeof address === "string") {
+      throw new Error("mock server failed to bind");
+    }
+    const base = `http://127.0.0.1:${address.port}`;
+    const auditFile = join(await mkdtemp(join(tmpdir(), "tesla-stdio-eof-")), "audit.jsonl");
+
+    child = spawn(process.execPath, ["--import", "tsx", join(root, "src/cli.ts")], {
+      cwd: root,
+      env: {
+        ...process.env,
+        MCP_TRANSPORT: "stdio",
+        TESLA_CLIENT_ID: "client-id",
+        TESLA_CLIENT_SECRET: "super-secret-client",
+        TESLA_REFRESH_TOKEN: "refresh-token-original",
+        TESLA_FLEET_API_BASE: base,
+        TESLA_AUTH_BASE: base,
+        TESLA_REGION: "na",
+        TESLA_AUDIT_FILE: auditFile,
+      },
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    const exited = new Promise<number | null>((resolve) => child!.once("exit", (code) => resolve(code)));
+
+    const rpc = createStdioRpc(child);
+    await rpc.request("initialize", {
+      protocolVersion: "2025-03-26",
+      capabilities: {},
+      clientInfo: { name: "stdio-eof", version: "0" },
+    });
+    rpc.notify("notifications/initialized");
+    await rpc.request("tools/call", { name: "flash_lights", arguments: { confirm: true } });
+    child.stdin.end();
+
+    await expect(exited).resolves.toBe(0);
+    expect(await readFile(auditFile, "utf8")).toContain("flash_lights");
   });
 
   it("supports initialize, tools/list, and a mocked tools/call over stdio", async () => {

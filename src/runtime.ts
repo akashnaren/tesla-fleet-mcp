@@ -1,4 +1,5 @@
 import { AuditLog } from "./audit-log.js";
+import { LatencyTracker } from "./latency.js";
 import { OAuthClient } from "./auth/oauth.js";
 import { FileTokenStore, MemoryTokenStore, type TokenStore } from "./auth/token-store.js";
 import { loadConfig } from "./config.js";
@@ -19,6 +20,8 @@ export interface Runtime {
   audit: AuditLog;
   poller: VehiclePoller;
   fetchImpl: typeof fetch;
+  latency: LatencyTracker;
+  http: TeslaHttp;
 }
 
 export function createRuntime(
@@ -60,7 +63,23 @@ export function createRuntime(
     snapshots,
     audit,
     fetchImpl,
+    latency: new LatencyTracker(),
+    http,
   } as Runtime;
   runtime.poller = new VehiclePoller(runtime, fetchImpl);
   return runtime;
+}
+
+export async function closeRuntime(runtime: Runtime): Promise<void> {
+  runtime.oauth.stopBackgroundRefresh();
+  runtime.http.close();
+  const results = await Promise.allSettled([
+    runtime.usage.flush(),
+    runtime.snapshots.flush(),
+    runtime.audit.flush(),
+  ]);
+  const failed = results.find((result) => result.status === "rejected");
+  if (failed) {
+    throw failed.reason;
+  }
 }

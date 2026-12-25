@@ -31,12 +31,18 @@ export interface OAuthRefreshHealth {
   expiry_headroom_ms: number | null;
 }
 
+const PROACTIVE_REFRESH_HEADROOM_MS = 5 * 60_000;
+const PARTNER_TOKEN_SKEW_MS = 60_000;
+
 export class OAuthClient {
   private cached: TokenSet | undefined;
+  private partnerCached: TokenSet | undefined;
+  private partnerInflight: Promise<string> | undefined;
   private refreshLock: Promise<void> = Promise.resolve();
   private inflightRefresh: Promise<TokenSet> | undefined;
   private lastRefreshAt: string | null = null;
   private lastRefreshError: string | null = null;
+  private backgroundTimer: ReturnType<typeof setInterval> | undefined;
 
   constructor(
     private readonly config: AppConfig,
@@ -85,10 +91,50 @@ export class OAuthClient {
   async getAccessToken(): Promise<string> {
     const current = await this.currentTokens();
     if (current && isAccessTokenFresh(current)) {
+      this.maybeProactiveRefresh(current);
       return current.access_token;
     }
     const refreshed = await this.refresh();
     return refreshed.access_token;
+  }
+
+  startBackgroundRefresh(): void {
+    if (this.backgroundTimer) {
+      return;
+    }
+    this.backgroundTimer = setInterval(() => {
+      void this.refreshIfExpiringSoon();
+    }, 30_000);
+    this.backgroundTimer.unref();
+    void this.refreshIfExpiringSoon();
+  }
+
+  stopBackgroundRefresh(): void {
+    if (this.backgroundTimer) {
+      clearInterval(this.backgroundTimer);
+      this.backgroundTimer = undefined;
+    }
+  }
+
+  private maybeProactiveRefresh(tokens: TokenSet): void {
+    if (tokens.expires_at - Date.now() <= PROACTIVE_REFRESH_HEADROOM_MS) {
+      void this.refresh({ force: true }).catch(() => undefined);
+    }
+  }
+
+  private async refreshIfExpiringSoon(): Promise<void> {
+    try {
+      const current = await this.currentTokens();
+      if (!current?.refresh_token && !this.config.refreshToken) {
+        return;
+      }
+      if (current && isAccessTokenFresh(current, PROACTIVE_REFRESH_HEADROOM_MS)) {
+        return;
+      }
+      await this.refresh({ force: true });
+    } catch {
+      // Background refresh must never crash the server; the next command retries.
+    }
   }
 
   refreshHealth(): OAuthRefreshHealth {
@@ -101,13 +147,16 @@ export class OAuthClient {
     };
   }
 
-  async refresh(): Promise<TokenSet> {
+  async refresh(options: { force?: boolean } = {}): Promise<TokenSet> {
     if (this.inflightRefresh) {
       return this.inflightRefresh;
     }
     const run = this.withRefreshLock(async () => {
       const current = await this.currentTokens();
-      if (current && isAccessTokenFresh(current)) {
+      if (!options.force && current && isAccessTokenFresh(current)) {
+        return current;
+      }
+      if (options.force && current && isAccessTokenFresh(current, PROACTIVE_REFRESH_HEADROOM_MS)) {
         return current;
       }
       return this.refreshOnce();
@@ -158,6 +207,22 @@ export class OAuthClient {
   }
 
   async partnerToken(): Promise<string> {
+    if (this.partnerCached && this.partnerCached.expires_at - PARTNER_TOKEN_SKEW_MS > Date.now()) {
+      return this.partnerCached.access_token;
+    }
+    if (this.partnerInflight) {
+      return this.partnerInflight;
+    }
+    const run = this.fetchPartnerToken().finally(() => {
+      if (this.partnerInflight === run) {
+        this.partnerInflight = undefined;
+      }
+    });
+    this.partnerInflight = run;
+    return run;
+  }
+
+  private async fetchPartnerToken(): Promise<string> {
     if (!this.config.clientId || !this.config.clientSecret) {
       throw new AppError(
         "missing_oauth_client",
@@ -172,6 +237,7 @@ export class OAuthClient {
       scope: "openid vehicle_device_data vehicle_cmds vehicle_charging_cmds vehicle_specs",
     });
     const tokens = await this.requestToken(body, false);
+    this.partnerCached = tokens;
     return tokens.access_token;
   }
 

@@ -1,6 +1,10 @@
 import { dirname, join } from "node:path";
 import { loadMcpClients } from "./auth/mcp-clients.js";
-import { DEFAULT_FRESH_MAX_AGE_MS, DEFAULT_VEHICLE_LIST_TTL_MS } from "./freshness.js";
+import {
+  DEFAULT_FRESH_MAX_AGE_MS,
+  DEFAULT_VEHICLE_IDENTITY_TTL_MS,
+  DEFAULT_VEHICLE_LIST_TTL_MS,
+} from "./freshness.js";
 import { DEFAULT_HTTP_TIMEOUT_MS } from "./http-timeout.js";
 import { assertKnownBlockedCommands } from "./mcp/tool-catalog.js";
 import {
@@ -66,6 +70,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     liveReadDailyCap: parsePositiveInt(env.TESLA_LIVE_READ_DAILY_CAP, 20),
     freshMaxAgeMs: parsePositiveInt(env.TESLA_FRESH_MAX_AGE_MS, DEFAULT_FRESH_MAX_AGE_MS),
     vehicleListTtlMs: parsePositiveInt(env.TESLA_VEHICLE_LIST_TTL_MS, DEFAULT_VEHICLE_LIST_TTL_MS),
+    vehicleIdentityTtlMs: parsePositiveInt(env.TESLA_VEHICLE_IDENTITY_TTL_MS, DEFAULT_VEHICLE_IDENTITY_TTL_MS),
     usageFile: usageFileFromEnv(env),
     snapshotWebhookUrl: optional(env.TESLA_SNAPSHOT_WEBHOOK_URL),
     snapshotWebhookVehicles: parseWebhookVehicles(env.TESLA_SNAPSHOT_WEBHOOK_VEHICLES),
@@ -144,6 +149,7 @@ export function configHealth(config: AppConfig): Record<string, unknown> {
     live_read_daily_cap: config.liveReadDailyCap,
     fresh_max_age_ms: config.freshMaxAgeMs,
     vehicle_list_ttl_ms: config.vehicleListTtlMs,
+    vehicle_identity_ttl_ms: config.vehicleIdentityTtlMs,
     snapshot_webhook_configured: Boolean(config.snapshotWebhookUrl),
     snapshot_webhook_vehicle_filter: config.snapshotWebhookVehicles ?? null,
   };

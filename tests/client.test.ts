@@ -138,8 +138,8 @@ describe("fleet client", () => {
     const late = runtime.client.listVehicles();
     await waitFor(() => sawLate);
     const concurrent = Promise.all(Array.from({ length: 7 }, () => runtime.client.listVehicles()));
-    const concurrentVehicles = await concurrent;
     releaseLate?.();
+    const concurrentVehicles = await concurrent;
     const lateVehicles = await late;
 
     expect(concurrentVehicles.every((vehicles) => vehicles.length === 2)).toBe(true);
