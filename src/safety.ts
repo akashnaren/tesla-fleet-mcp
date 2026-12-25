@@ -57,6 +57,18 @@ export const SENSITIVE_COMMANDS = [
   "speed_limit_set_limit",
   "speed_limit_clear_pin",
   "charge_port_door_open",
+  "speed_limit_clear_pin_admin",
+  "parental_controls_activate",
+  "parental_controls_deactivate",
+  "parental_controls_enable_setting",
+  "parental_controls_set_speed_limit",
+  "parental_controls_clear_pin_admin",
+  "drivers_remove",
+  "share_invite_create",
+  "share_invite_redeem",
+  "share_invite_revoke",
+  "fleet_telemetry_config_create",
+  "fleet_telemetry_config_delete",
 ] as const;
 
 export function safetyLevelFor(

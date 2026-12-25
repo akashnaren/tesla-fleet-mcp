@@ -1,0 +1,137 @@
+import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import * as z from "zod/v4";
+import { effectiveSafety, hasVehicleAllowlist } from "../client-context.js";
+import type { Runtime } from "../runtime.js";
+import { assertSafeToExecute, safetyLevelFor } from "../safety.js";
+import { AppError } from "../types.js";
+import { assertVin } from "../vehicle-selector.js";
+import { errorResult, jsonResult } from "./result.js";
+import { confirmField, resourceIdField, vehicleField } from "./schemas.js";
+import { metadataFor } from "./tool-metadata.js";
+
+interface WriteOutcome {
+  data: unknown;
+  vin?: string;
+}
+
+const telemetryConfigField = z.looseObject({
+  ca: z.string(),
+  hostname: z.string(),
+  port: z.number().int().min(1).max(65535),
+  fields: z.record(z.string(), z.looseObject({ interval_seconds: z.number() })),
+});
+
+export function registerAccountWriteTools(server: McpServer, runtime: Runtime): void {
+  const { client } = runtime;
+
+  const selectVin = async (selector: unknown): Promise<string> => {
+    const selected = await client.resolveVehicle(typeof selector === "string" ? selector : undefined);
+    await client.assertVinAllowed(selected.vin);
+    return selected.vin;
+  };
+
+  const vehiclePath = (vin: string, suffix: string): string => `/api/1/vehicles/${encodeURIComponent(vin)}/${suffix}`;
+
+  gatedWrite(server, runtime, "drivers_remove", { vehicle: vehicleField, share_user_id: resourceIdField }, async (args) => {
+    const vin = await selectVin(args.vehicle);
+    const data = await client.fleetDelete(vehiclePath(vin, "drivers"), { share_user_id: String(args.share_user_id) });
+    return { data, vin };
+  });
+
+  gatedWrite(server, runtime, "share_invite_create", { vehicle: vehicleField }, async (args) => {
+    const vin = await selectVin(args.vehicle);
+    return { data: await client.fleetPost(vehiclePath(vin, "invitations")), vin };
+  });
+
+  gatedWrite(server, runtime, "share_invite_redeem", { code: z.string().min(1).max(256) }, async (args) => {
+    // The target VIN is unknown until Tesla accepts the code, so an allowlist cannot be enforced beforehand.
+    if (hasVehicleAllowlist()) {
+      throw new AppError(
+        "vehicle_not_allowed",
+        "share_invite_redeem is refused for MCP clients with a vehicle allowlist, because an invite can grant any vehicle.",
+      );
+    }
+    try {
+      const data = await client.fleetPost("/api/1/invitations/redeem", { code: args.code });
+      client.invalidateVehicleList();
+      return { data };
+    } catch (error) {
+      throw withoutUpstreamBody(error);
+    }
+  });
+
+  gatedWrite(server, runtime, "share_invite_revoke", { vehicle: vehicleField, id: resourceIdField }, async (args) => {
+    const vin = await selectVin(args.vehicle);
+    const data = await client.fleetPost(vehiclePath(vin, `invitations/${encodeURIComponent(String(args.id))}/revoke`));
+    return { data, vin };
+  });
+
+  gatedWrite(
+    server,
+    runtime,
+    "fleet_telemetry_config_create",
+    { vins: z.array(z.string()).min(1).max(100), config: telemetryConfigField },
+    async (args) => {
+      const vins = [...new Set((args.vins as string[]).map((vin) => assertVin(vin)))];
+      for (const vin of vins) {
+        await client.assertVinAllowed(vin);
+      }
+      const data = await client.createFleetTelemetryConfig({ vins, config: args.config });
+      return { data, ...(vins.length === 1 && vins[0] ? { vin: vins[0] } : {}) };
+    },
+  );
+
+  gatedWrite(server, runtime, "fleet_telemetry_config_delete", { vehicle: vehicleField }, async (args) => {
+    const vin = await selectVin(args.vehicle);
+    return { data: await client.fleetDelete(vehiclePath(vin, "fleet_telemetry_config")), vin };
+  });
+}
+
+function gatedWrite(
+  server: McpServer,
+  runtime: Runtime,
+  name: string,
+  shape: z.ZodRawShape,
+  run: (args: Record<string, unknown>) => Promise<WriteOutcome>,
+): void {
+  const metadata = metadataFor(name);
+  server.registerTool(
+    name,
+    {
+      description: metadata.description,
+      annotations: metadata.annotations,
+      inputSchema: { ...shape, confirm: confirmField },
+    },
+    async (args: Record<string, unknown>) => {
+      try {
+        const confirm = typeof args.confirm === "boolean" ? args.confirm : undefined;
+        assertSafeToExecute(effectiveSafety(runtime.config), name, safetyLevelFor(name, "write", args), confirm);
+        const { data, vin } = await run(args);
+        const result = await runtime.client.restrictToAllowedVehicles(data);
+        await runtime.audit.record({ tool: name, outcome: "ok", ...(vin ? { vin } : {}) });
+        return jsonResult(result);
+      } catch (error) {
+        const appError = error instanceof AppError ? error : undefined;
+        await runtime.audit.record({
+          tool: name,
+          outcome: appError?.code === "command_blocked" || appError?.code === "confirm_required" ? "blocked" : "error",
+          error_code: appError?.code ?? "command_failed",
+        });
+        return errorResult(error);
+      }
+    },
+  );
+}
+
+// An upstream error body may echo the invite code, so only the status survives.
+function withoutUpstreamBody(error: unknown): unknown {
+  if (!(error instanceof AppError)) {
+    return new AppError("redeem_failed", "Invite redemption failed.");
+  }
+  const status = error.details?.status;
+  return new AppError(
+    error.code,
+    "Invite redemption failed.",
+    typeof status === "number" ? { status } : undefined,
+  );
+}

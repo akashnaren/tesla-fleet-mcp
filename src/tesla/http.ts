@@ -153,7 +153,7 @@ export class TeslaHttp {
         {
           status: response.status,
           body: redactSecrets(data) as Record<string, unknown>,
-          retry_after_ms: retryAfterMs(headerMap["retry-after"]),
+          retry_after_ms: response.status === 429 ? rateLimitDelayMs(headerMap) : retryAfterMs(headerMap["retry-after"]),
         },
       );
     }
@@ -307,6 +307,26 @@ function retryAfterMs(value: string | undefined, now = Date.now()): number | und
     return Math.max(0, dateMs - now);
   }
   return undefined;
+}
+
+function rateLimitDelayMs(headers: Record<string, string>, now = Date.now()): number | undefined {
+  const delays = [retryAfterMs(headers["retry-after"], now)];
+  for (const [name, value] of Object.entries(headers)) {
+    if (/^ratelimit-(?:.+-)?reset$/i.test(name)) {
+      delays.push(resetDelayMs(value, now));
+    }
+  }
+  const known = delays.filter((delay) => delay !== undefined);
+  return known.length > 0 ? Math.max(...known) : undefined;
+}
+
+// Reset is normally seconds from now; a value this large can only be an epoch timestamp.
+function resetDelayMs(value: string, now: number): number | undefined {
+  const seconds = Number(value.trim() || Number.NaN);
+  if (!Number.isFinite(seconds) || seconds < 0) {
+    return undefined;
+  }
+  return Math.ceil(seconds > 1_000_000_000 ? Math.max(0, seconds * 1000 - now) : seconds * 1000);
 }
 
 function isRetryableReadError(error: unknown): boolean {

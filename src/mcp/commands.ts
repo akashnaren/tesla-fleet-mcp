@@ -23,10 +23,22 @@ export interface CommandDefinition {
   apiCommand: string;
   description: string;
   extraSchema: z.ZodRawShape;
+  // Sent straight to the Fleet REST API: tesla-http-proxy cannot sign these.
+  restOnly?: boolean;
   toBody: (args: Record<string, unknown>) => Record<string, unknown>;
 }
 
 const emptyBody = (): Record<string, unknown> => ({});
+
+const PARENTAL_CONTROL_SETTINGS = [
+  "SpeedLimit",
+  "Acceleration",
+  "SafetyFeatures",
+  "Curfew",
+  "BrowserBlocked",
+  "TheaterBlocked",
+  "ArcadeBlocked",
+] as const;
 
 function passthrough(keys: string[]): (args: Record<string, unknown>) => Record<string, unknown> {
   return (args) => {
@@ -44,16 +56,17 @@ export const COMMANDS: CommandDefinition[] = [
   {
     name: "wake_up",
     apiCommand: "wake_up",
-    description: "Wake the vehicle from sleep. Uses tesla-http-proxy when TESLA_PROXY_URL is set.",
+    description: "Wake the vehicle.",
     extraSchema: {},
     toBody: emptyBody,
   },
   {
     name: "navigation_request",
     apiCommand: "navigation_request",
-    description: "Send a destination address or place name to the vehicle navigation system.",
+    restOnly: true,
+    description: "Send an address or place to vehicle navigation.",
     extraSchema: {
-      destination: z.string().describe("Address or place text to navigate to"),
+      destination: z.string().describe("Address or place"),
       locale: z.string().optional().describe("Locale such as en-US"),
     },
     toBody: (args) => ({
@@ -66,30 +79,33 @@ export const COMMANDS: CommandDefinition[] = [
   {
     name: "navigation_gps_request",
     apiCommand: "navigation_gps_request",
+    restOnly: true,
     description: "Start navigation to GPS coordinates.",
     extraSchema: {
       lat: latField,
       lon: lonField,
-      order: z.number().int().min(0).max(2).optional().describe("0 replace, 1 prepend, 2 append"),
+      order: z.number().int().min(0).max(2).optional().describe("0 replace, 1 prepend, 2 append. Default 1."),
     },
-    toBody: passthrough(["lat", "lon", "order"]),
+    toBody: (args) => ({ lat: args.lat, lon: args.lon, order: args.order ?? 1 }),
   },
   {
     name: "navigation_sc_request",
     apiCommand: "navigation_sc_request",
+    restOnly: true,
     description: "Start navigation to a Supercharger by ID.",
     extraSchema: {
       id: z.number().int(),
       order: z.number().int().min(0).max(2).optional(),
     },
-    toBody: passthrough(["id", "order"]),
+    toBody: (args) => ({ id: args.id, order: args.order ?? 1 }),
   },
   {
     name: "navigation_waypoints_request",
     apiCommand: "navigation_waypoints_request",
-    description: "Send waypoints to vehicle navigation. Use comma-separated refId values.",
+    restOnly: true,
+    description: "Send navigation waypoints as refId values.",
     extraSchema: {
-      waypoints: z.string().describe("Comma-separated Google Maps place IDs, e.g. refId:ChIJ...,refId:ChIJ..."),
+      waypoints: z.string().describe("Comma-separated refId:<Google place ID> list."),
     },
     toBody: passthrough(["waypoints"]),
   },
@@ -99,10 +115,11 @@ export const COMMANDS: CommandDefinition[] = [
   cmd("media_next_fav", "Skip to the next favorite media item."),
   cmd("media_prev_fav", "Skip to the previous favorite media item."),
   cmd("media_volume_down", "Turn media volume down by one step."),
+  cmd("media_volume_up", "Turn media volume up by one step."),
   {
     name: "adjust_volume",
     apiCommand: "adjust_volume",
-    description: "Set media volume from 0.0 to 11.0. User must be present and mobile access enabled.",
+    description: "Set volume 0-11. Needs user present and mobile access.",
     extraSchema: { volume: z.number().min(0).max(11) },
     toBody: passthrough(["volume"]),
   },
@@ -123,14 +140,14 @@ export const COMMANDS: CommandDefinition[] = [
       on: z.boolean(),
       manual_override: z.boolean().optional(),
     },
-    toBody: passthrough(["on", "manual_override"]),
+    toBody: (args) => ({ on: args.on, manual_override: args.manual_override ?? false }),
   },
   {
     name: "set_cabin_overheat_protection",
     apiCommand: "set_cabin_overheat_protection",
     description: "Enable or disable cabin overheat protection.",
     extraSchema: { on: z.boolean(), fan_only: z.boolean().optional() },
-    toBody: passthrough(["on", "fan_only"]),
+    toBody: (args) => ({ on: args.on, fan_only: args.fan_only ?? false }),
   },
   {
     name: "set_cop_temp",
@@ -149,12 +166,12 @@ export const COMMANDS: CommandDefinition[] = [
   {
     name: "remote_seat_heater_request",
     apiCommand: "remote_seat_heater_request",
-    description: "Set seat heater level. Requires climate or preconditioning to be on.",
+    description: "Set seat heater level. Climate must be on.",
     extraSchema: {
-      seat_position: seatHeaterPositionField.describe("Seat index used by Tesla, 0-5"),
+      seat_position: seatHeaterPositionField.describe("Seat 0-8"),
       level: z.number().int().min(0).max(3),
     },
-    toBody: (args) => ({ heater: args.seat_position, level: args.level }),
+    toBody: passthrough(["seat_position", "level"]),
   },
   {
     name: "remote_seat_cooler_request",
@@ -169,7 +186,7 @@ export const COMMANDS: CommandDefinition[] = [
   {
     name: "remote_auto_seat_climate_request",
     apiCommand: "remote_auto_seat_climate_request",
-    description: "Enable or disable automatic front seat climate.",
+    description: "Toggle automatic front seat climate.",
     extraSchema: {
       auto_seat_position: autoSeatPositionField,
       auto_climate_on: z.boolean(),
@@ -195,7 +212,14 @@ export const COMMANDS: CommandDefinition[] = [
     apiCommand: "set_bioweapon_mode",
     description: "Turn Bioweapon Defense Mode on or off.",
     extraSchema: { on: z.boolean(), manual_override: z.boolean().optional() },
-    toBody: passthrough(["on", "manual_override"]),
+    toBody: (args) => ({ on: args.on, manual_override: args.manual_override ?? false }),
+  },
+  {
+    name: "remote_auto_steering_wheel_heat_climate_request",
+    apiCommand: "remote_auto_steering_wheel_heat_climate_request",
+    description: "Enable or disable automatic steering wheel heat.",
+    extraSchema: { on: z.boolean() },
+    toBody: passthrough(["on"]),
   },
   cmd("charge_start", "Start charging."),
   cmd("charge_stop", "Stop charging."),
@@ -220,14 +244,14 @@ export const COMMANDS: CommandDefinition[] = [
   {
     name: "set_scheduled_charging",
     apiCommand: "set_scheduled_charging",
-    description: "Legacy scheduled charging. Prefer add_charge_schedule on firmware 2024.26+.",
+    description: "Legacy. Prefer add_charge_schedule (2024.26+).",
     extraSchema: { enable: z.boolean(), time: scheduleMinutesField.describe("Minutes after midnight, 0..1439") },
     toBody: passthrough(["enable", "time"]),
   },
   {
     name: "set_scheduled_departure",
     apiCommand: "set_scheduled_departure",
-    description: "Legacy scheduled departure. Prefer add_precondition_schedule on firmware 2024.26+.",
+    description: "Legacy. Prefer add_precondition_schedule (2024.26+).",
     extraSchema: {
       enable: z.boolean().optional(),
       departure_time: scheduleMinutesField.optional(),
@@ -258,21 +282,13 @@ export const COMMANDS: CommandDefinition[] = [
       lon: lonField,
       start_time: scheduleMinutesField.optional(),
       end_time: scheduleMinutesField.optional(),
+      start_enabled: z.boolean().optional(),
+      end_enabled: z.boolean().optional(),
       one_time: z.boolean().optional(),
       id: z.number().int().optional(),
       name: z.string().optional(),
     },
-    toBody: passthrough([
-      "days_of_week",
-      "enabled",
-      "lat",
-      "lon",
-      "start_time",
-      "end_time",
-      "one_time",
-      "id",
-      "name",
-    ]),
+    toBody: chargeScheduleBody,
   },
   {
     name: "remove_charge_schedule",
@@ -321,14 +337,14 @@ export const COMMANDS: CommandDefinition[] = [
     description: "Open or close the front or rear trunk. High-impact command.",
     extraSchema: {
       which_trunk: z.enum(["front", "rear"]),
-      intent: z.enum(["open", "close"]).optional().describe("Optional open/close intent. Refuses a blind toggle when latch state is unknown."),
+      intent: z.enum(["open", "close"]).optional().describe("Open or close intent."),
     },
     toBody: passthrough(["which_trunk"]),
   },
   {
     name: "window_control",
     apiCommand: "window_control",
-    description: "Vent or close windows. High-impact command. Closing may require lat/lon.",
+    description: "Vent or close windows. High-impact. Close may need lat/lon.",
     extraSchema: {
       command: z.enum(["vent", "close"]),
       lat: optionalLatField,
@@ -388,6 +404,36 @@ export const COMMANDS: CommandDefinition[] = [
     extraSchema: { pin: pinField },
     toBody: passthrough(["pin"]),
   },
+  cmd("speed_limit_clear_pin_admin", "Admin-clear the Speed Limit Mode PIN."),
+  {
+    name: "parental_controls_activate",
+    apiCommand: "parental_controls_activate",
+    description: "Activate Parental Controls with a four-digit PIN.",
+    extraSchema: { pin: pinField },
+    toBody: passthrough(["pin"]),
+  },
+  {
+    name: "parental_controls_deactivate",
+    apiCommand: "parental_controls_deactivate",
+    description: "Deactivate Parental Controls with the current PIN.",
+    extraSchema: { pin: pinField },
+    toBody: passthrough(["pin"]),
+  },
+  {
+    name: "parental_controls_enable_setting",
+    apiCommand: "parental_controls_enable_setting",
+    description: "Enable or disable one Parental Controls setting.",
+    extraSchema: { setting: z.enum(PARENTAL_CONTROL_SETTINGS), enable: z.boolean() },
+    toBody: passthrough(["setting", "enable"]),
+  },
+  {
+    name: "parental_controls_set_speed_limit",
+    apiCommand: "parental_controls_set_speed_limit",
+    description: "Set the Parental Controls speed limit in MPH.",
+    extraSchema: { limit_mph: z.number().positive() },
+    toBody: passthrough(["limit_mph"]),
+  },
+  cmd("parental_controls_clear_pin_admin", "Admin-clear the Parental Controls PIN."),
   {
     name: "guest_mode",
     apiCommand: "guest_mode",
@@ -421,18 +467,18 @@ export const COMMANDS: CommandDefinition[] = [
   {
     name: "set_vehicle_name",
     apiCommand: "set_vehicle_name",
-    description: "Change the vehicle display name. Requires Vehicle Command Protocol.",
+    description: "Rename the vehicle. Needs command signing.",
     extraSchema: { vehicle_name: z.string() },
     toBody: passthrough(["vehicle_name"]),
   },
   {
     name: "set_pin_to_drive",
     apiCommand: "set_pin_to_drive",
-    description: "Enable or disable PIN to Drive. Requires Vehicle Command Protocol.",
+    description: "Set PIN to Drive on/off. Needs command signing.",
     extraSchema: { on: z.boolean(), password: pinField },
     toBody: passthrough(["on", "password"]),
   },
-  cmd("reset_pin_to_drive_pin", "Reset PIN to Drive. Requires Vehicle Command Protocol."),
+  cmd("reset_pin_to_drive_pin", "Reset PIN to Drive. Needs command signing."),
   {
     name: "clear_pin_to_drive_admin",
     apiCommand: "clear_pin_to_drive_admin",
@@ -443,15 +489,29 @@ export const COMMANDS: CommandDefinition[] = [
   {
     name: "upcoming_calendar_entries",
     apiCommand: "upcoming_calendar_entries",
+    restOnly: true,
     description: "Send upcoming calendar entries to the vehicle.",
     extraSchema: { calendar_data: z.string() },
     toBody: passthrough(["calendar_data"]),
   },
   cmd(
     "erase_user_data",
-    "Erase user data from the vehicle UI. High-danger: requires Guest Mode, park, TESLA_ALLOW_SENSITIVE_COMMANDS=1, and confirm: true.",
+    "Erase user data. High-danger: needs Guest Mode, park, sensitive commands on.",
   ),
 ];
+
+// A time is only sent when its flag is on; callers that omit the flags get them derived from the times.
+function chargeScheduleBody(args: Record<string, unknown>): Record<string, unknown> {
+  const startEnabled = args.start_enabled ?? args.start_time !== undefined;
+  const endEnabled = args.end_enabled ?? args.end_time !== undefined;
+  return {
+    ...passthrough(["days_of_week", "enabled", "lat", "lon", "one_time", "id", "name"])(args),
+    start_enabled: startEnabled,
+    end_enabled: endEnabled,
+    ...(startEnabled ? passthrough(["start_time"])(args) : {}),
+    ...(endEnabled ? passthrough(["end_time"])(args) : {}),
+  };
+}
 
 function cmd(name: string, description: string): CommandDefinition {
   return {
@@ -484,6 +544,7 @@ export const REQUIRED_COMMAND_NAMES = [
   "media_next_fav",
   "media_prev_fav",
   "media_volume_down",
+  "media_volume_up",
   "adjust_volume",
   "auto_conditioning_start",
   "auto_conditioning_stop",
@@ -498,6 +559,7 @@ export const REQUIRED_COMMAND_NAMES = [
   "remote_steering_wheel_heater_request",
   "remote_steering_wheel_heat_level",
   "set_bioweapon_mode",
+  "remote_auto_steering_wheel_heat_climate_request",
   "charge_start",
   "charge_stop",
   "charge_port_door_open",
@@ -526,6 +588,12 @@ export const REQUIRED_COMMAND_NAMES = [
   "speed_limit_deactivate",
   "speed_limit_set_limit",
   "speed_limit_clear_pin",
+  "speed_limit_clear_pin_admin",
+  "parental_controls_activate",
+  "parental_controls_deactivate",
+  "parental_controls_enable_setting",
+  "parental_controls_set_speed_limit",
+  "parental_controls_clear_pin_admin",
   "guest_mode",
   "trigger_homelink",
   "remote_start_drive",

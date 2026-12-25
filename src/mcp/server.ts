@@ -4,13 +4,14 @@ import * as z from "zod/v4";
 import type { Runtime } from "../runtime.js";
 import { registerTools } from "./register.js";
 import { registerResourcesAndPrompts } from "./resources.js";
+import type { ToolAnnotations } from "./tool-metadata.js";
 
 const EMPTY_INPUT_SCHEMA = { type: "object", properties: {} };
 
 export function createMcpServer(runtime: Runtime): McpServer {
   const server = new McpServer({
     name: "tesla-fleet",
-    version: "1.2.0",
+    version: "1.3.0",
   });
   registerTools(server, runtime);
   registerResourcesAndPrompts(server, runtime);
@@ -26,7 +27,7 @@ function compactToolListings(server: McpServer): void {
         {
           description?: string;
           inputSchema?: unknown;
-          annotations?: unknown;
+          annotations?: ToolAnnotations;
           enabled: boolean;
         }
       >;
@@ -40,9 +41,31 @@ function compactToolListings(server: McpServer): void {
         name,
         description: tool.description,
         inputSchema: compactInputSchema(tool.inputSchema),
-        annotations: tool.annotations,
+        annotations: compactAnnotations(tool.annotations),
       })),
   }));
+}
+
+// Omitted hints keep their spec defaults, and destructive/idempotent hints mean nothing on read-only tools.
+function compactAnnotations(annotations: ToolAnnotations | undefined): Partial<ToolAnnotations> | undefined {
+  if (!annotations) {
+    return undefined;
+  }
+  if (annotations.readOnlyHint) {
+    return { readOnlyHint: true };
+  }
+  return {
+    readOnlyHint: false,
+    destructiveHint: annotations.destructiveHint,
+    ...(annotations.idempotentHint ? { idempotentHint: true } : {}),
+  };
+}
+
+// z.int() emits the safe-integer limits as bounds, which say nothing a client can use.
+function dropSafeIntegerBounds(key: string, value: unknown): unknown {
+  return (key === "minimum" || key === "maximum") && typeof value === "number" && Math.abs(value) === Number.MAX_SAFE_INTEGER
+    ? undefined
+    : value;
 }
 
 function compactInputSchema(schema: unknown): Record<string, unknown> {
@@ -51,5 +74,5 @@ function compactInputSchema(schema: unknown): Record<string, unknown> {
   }
   const json = z.toJSONSchema(schema as z.ZodType, { target: "draft-7", io: "input" }) as Record<string, unknown>;
   delete json.$schema;
-  return json;
+  return JSON.parse(JSON.stringify(json, dropSafeIntegerBounds)) as Record<string, unknown>;
 }

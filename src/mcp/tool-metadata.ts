@@ -34,28 +34,45 @@ const BILLED_READ_TOOLS = new Set([
   "get_vehicle_data",
   "get_vehicle_location",
   "vehicle_specs",
+  "nearby_charging_sites",
 ]);
 
-const PROXY_COMMANDS = new Set(COMMANDS.filter((command) => command.name !== "wake_up").map((command) => command.name));
+const PROXY_TOOLS = new Set([
+  ...COMMANDS.filter((command) => command.name !== "wake_up" && !command.restOnly).map((command) => command.name),
+  "fleet_telemetry_config_create",
+]);
 
 const READ_DESCRIPTIONS: Record<string, string> = {
   list_vehicles: "List allowed vehicles as VehicleSummary objects.",
   get_vehicle: "Get vehicle details for a selected vehicle.",
   get_vehicle_data:
-    "Live vehicle_data while online. Never wakes. Cached fallback if offline or over cap. No location.",
+    "Live vehicle_data; cached if offline or over cap. No wake or location.",
   get_vehicle_data_cached:
     "Free last-reported cached vehicle data. Works while asleep. Never wakes.",
   get_vehicle_snapshot:
-    "Freshness-checked snapshot. Re-reads cache when older than TESLA_FRESH_MAX_AGE_MS. Never wakes.",
+    "Snapshot, re-read from cache when stale. Never wakes.",
   get_vehicle_location: "Live location_data while online. Never wakes. Shows a location-sharing icon on the car.",
   get_api_usage: "Local billed Fleet call counts for today and this month.",
-  fleet_status: "Fleet status for one or more VINs, including Vehicle Command Protocol requirement.",
+  fleet_status: "Fleet status and command-signing requirement per VIN.",
   mobile_enabled: "Check whether mobile access is enabled.",
   nearby_charging_sites: "List nearby charging sites.",
   recent_alerts: "List recent vehicle alerts.",
   release_notes: "Get firmware release notes.",
   service_data: "Get vehicle service status.",
   share_invites: "List active share invites.",
+  share_invite_create: "Create a single-use driver share invite.",
+  share_invite_redeem: "Redeem a share invite code. Refused for vehicle-allowlisted clients.",
+  share_invite_revoke: "Revoke a share invite.",
+  service_history: "Service history records.",
+  service_history_visit: "One service visit.",
+  drivers_remove: "Remove a driver's access.",
+  fleet_telemetry_config_create: "Configure fleet telemetry for up to 100 VINs.",
+  fleet_telemetry_config_delete: "Remove a vehicle's fleet telemetry config.",
+  fleet_telemetry_error_vins: "VINs with fleet telemetry errors.",
+  energy_site_status: "Energy site status.",
+  energy_charger_live_status: "Wall Connector live status.",
+  energy_backup_time_remaining: "Powerwall backup time remaining.",
+  energy_tariff_rate: "Energy site tariff rate.",
   vehicle_specs: "Get vehicle specs. Partner token; billed.",
   warranty_details: "Get warranty details.",
   drivers: "List allowed drivers.",
@@ -68,35 +85,35 @@ const READ_DESCRIPTIONS: Record<string, string> = {
   user_region: "Get the user's region and Fleet API base URL.",
   user_feature_config: "Get user feature flags.",
   user_orders: "Get active user orders.",
-  charging_history: "Paginated charging history. Accepts camelCase or snake_case filters.",
+  charging_history: "Paginated charging history.",
   charging_invoice: "Download a charging invoice PDF as base64.",
   charging_sessions: "Charging sessions. Business fleet accounts only.",
   energy_products: "List Tesla energy products.",
   energy_live_status: "Live energy site status.",
   energy_site_info: "Energy site info.",
   energy_calendar_history: "Energy site calendar history.",
-  energy_backup_reserve: "Set backup reserve percent. Requires confirm: true.",
-  energy_operation_mode: "Set energy operation mode. Requires confirm: true.",
-  energy_storm_mode: "Enable or disable Storm Watch. Requires confirm: true.",
-  energy_time_of_use_settings: "Update time-of-use tariff settings. Requires confirm: true.",
-  energy_off_grid_vehicle_charging_reserve: "Set off-grid vehicle charging reserve. Requires confirm: true.",
-  energy_grid_import_export: "Configure grid charging and export rules. Requires confirm: true.",
+  energy_backup_reserve: "Set backup reserve percent. Needs confirm.",
+  energy_operation_mode: "Set energy operation mode. Needs confirm.",
+  energy_storm_mode: "Enable or disable Storm Watch. Needs confirm.",
+  energy_time_of_use_settings: "Update time-of-use tariff settings. Needs confirm.",
+  energy_off_grid_vehicle_charging_reserve: "Set off-grid vehicle charging reserve. Needs confirm.",
+  energy_grid_import_export: "Configure grid charging and export rules. Needs confirm.",
   energy_charge_history: "Wall Connector charge history.",
   partner_public_key: "Registered partner public key for a domain.",
   partner_telemetry_errors: "Partner-level fleet telemetry errors.",
-  tesla_status: "Config health, proxy reachability, and token expiry. Never returns secrets. Optional fresh refresh.",
+  tesla_status: "Config, proxy, and token health. No secrets.",
   fleet_summary: "Zero-wake fleet digest from fresh cached snapshots.",
   check_trip_readiness: "Zero-wake trip check from cached range. Stale cache is not ready.",
-  check_overnight_readiness: "Zero-wake overnight audit. Audits every allowed vehicle in parallel when vin is omitted.",
-  estimate_charge_time: "Zero-wake charge-time estimate from cached SOC and charger power.",
-  get_api_budget_report: "Zero-wake local billed-call budget from published Tesla rates.",
+  check_overnight_readiness: "Zero-wake overnight audit; all vehicles if vin omitted.",
+  estimate_charge_time: "Zero-wake charge-time estimate from cache.",
+  get_api_budget_report: "Zero-wake billed-call budget estimate.",
   get_charging_summary: "Charging history rollup plus cached SoC. Never wakes.",
-  get_command_audit_log: "Redacted write-command audit log. Restricted clients see own entries.",
+  get_command_audit_log: "Redacted write audit log.",
   prepare_for_departure:
-    "Compound departure workflow. Pre-flights every command. Does not wake unless wake_if_asleep is true.",
+    "Departure workflow with pre-flight. No wake unless wake_if_asleep.",
   secure_vehicle:
-    "Compound overnight secure workflow. Window close needs lat/lon or a fresh cached location. Does not wake unless wake_if_asleep is true.",
-  prepare_drive: "Cached range check, optional climate, then destination. Confirm required. No auto-wake.",
+    "Overnight secure workflow. Window close needs lat/lon or cached location. No wake unless wake_if_asleep.",
+  prepare_drive: "Range check, optional climate, then destination. No auto-wake.",
 };
 
 const SENSITIVE_SET = new Set<string>(SENSITIVE_COMMANDS);
@@ -145,7 +162,7 @@ function buildMetadata(name: ToolName): ToolMetadata {
     BILLED_READ_TOOLS.has(name) ||
     Boolean(command) ||
     (REQUIRED_WORKFLOW_COMMAND_TOOLS as readonly string[]).includes(name);
-  const needs_proxy = PROXY_COMMANDS.has(name) || (REQUIRED_WORKFLOW_COMMAND_TOOLS as readonly string[]).includes(name);
+  const needs_proxy = PROXY_TOOLS.has(name) || (REQUIRED_WORKFLOW_COMMAND_TOOLS as readonly string[]).includes(name);
   const description = command
     ? commandDescription(name, command.description)
     : (READ_DESCRIPTIONS[name] ?? name);

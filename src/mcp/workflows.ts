@@ -30,7 +30,7 @@ const TYPICAL_AC_CHARGER_KW = 7.6;
 const vinField = z
   .string()
   .optional()
-  .describe("VIN, display name, or substring. Alias of vehicle. Falls back to the client default vehicle.");
+  .describe("Alias of vehicle.");
 
 interface CachedVehicleView {
   vehicle: VehicleSummary;
@@ -130,7 +130,7 @@ export function registerWorkflowTools(server: McpServer, runtime: Runtime): void
         destination: z
           .union([z.string(), z.object({ lat: latField, lon: lonField })])
           .optional()
-          .describe("Address string uses navigation_request. {lat, lon} uses navigation_gps_request."),
+          .describe("Address text or {lat, lon}."),
         precondition_climate: z.boolean().optional(),
         target_temp_f: z.number().min(59).max(82).optional(),
         target_temp_c: z.number().min(15).max(28).optional(),
@@ -767,7 +767,7 @@ async function executeStep(runtime: Runtime, vin: string, step: PlannedStep): Pr
     await waitUntilVehicleOnline(runtime, vin, result);
     return result;
   }
-  return runtime.client.sendCommand(vin, command.apiCommand, command.toBody(step.args));
+  return runtime.client.sendCommand(vin, command.apiCommand, command.toBody(step.args), { restOnly: command.restOnly });
 }
 
 const WAKE_WAIT_INTERVAL_MS = 500;
