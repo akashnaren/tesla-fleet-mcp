@@ -33,6 +33,8 @@ const KEEP_ALIVE_OPTIONS = {
   scheduling: "lifo" as const,
 };
 
+const PROXY_TIMEOUT_MESSAGE = "Tesla proxy request timed out.";
+
 export class TeslaHttp {
   private proxyAgent: https.Agent | undefined;
   private proxyAgentReady: Promise<void> | undefined;
@@ -185,7 +187,7 @@ export class TeslaHttp {
       return fetchWithTimeout(this.fetchImpl, url, init, this.timeoutMs, "tesla_timeout", timeoutMessage);
     }
     const agent = url.protocol === "http:" ? this.upstreamHttpAgent : this.upstreamHttpsAgent;
-    return nodeRequest(url, init, agent, this.timeoutMs);
+    return nodeRequest(url, init, agent, this.timeoutMs, timeoutMessage);
   }
 
   private async proxyFetch(url: URL, init: RequestInit): Promise<Response> {
@@ -196,12 +198,12 @@ export class TeslaHttp {
         init,
         this.timeoutMs,
         "tesla_timeout",
-        "Tesla proxy request timed out.",
+        PROXY_TIMEOUT_MESSAGE,
       );
     }
     await this.ensureProxyAgent();
     const agent = url.protocol === "http:" ? this.upstreamHttpAgent : this.proxyAgent;
-    return nodeRequest(url, init, agent, this.timeoutMs);
+    return nodeRequest(url, init, agent, this.timeoutMs, PROXY_TIMEOUT_MESSAGE);
   }
 
   private async ensureProxyAgent(): Promise<void> {
@@ -228,6 +230,7 @@ function nodeRequest(
   init: RequestInit,
   agent: http.Agent | https.Agent | undefined,
   timeoutMs: number,
+  timeoutMessage: string,
 ): Promise<Response> {
   const transport = url.protocol === "http:" ? http : https;
   const headers = headersToRecord(init.headers);
@@ -281,7 +284,7 @@ function nodeRequest(
     );
     const timer = setTimeout(() => {
       req.destroy();
-      fail(new AppError("tesla_timeout", "Tesla proxy request timed out."));
+      fail(new AppError("tesla_timeout", timeoutMessage));
     }, timeoutMs);
     req.on("error", fail);
     if (body) {

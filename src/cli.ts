@@ -63,6 +63,15 @@ function installShutdown(runtime: Runtime, server?: Server, mcp?: McpServer): vo
         process.exit(1);
       });
   };
+  // A stdio client that closes stdin drains the event loop without sending a signal.
+  process.once("beforeExit", () => {
+    if (!shuttingDown) {
+      void closeRuntime(runtime).catch((error: unknown) => {
+        logError(error instanceof Error ? error.message : String(error));
+        process.exitCode = 1;
+      });
+    }
+  });
   process.on("SIGTERM", () => shutdown("SIGTERM"));
   process.on("SIGINT", () => shutdown("SIGINT"));
 }

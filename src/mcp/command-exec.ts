@@ -1,6 +1,6 @@
 import { snapshotDataIsFresh } from "../freshness.js";
 import { elapsedMs } from "../latency.js";
-import { fetchCachedVehicleData } from "../live-reads.js";
+import { ensureFreshSnapshot, fetchCachedVehicleData } from "../live-reads.js";
 import type { Runtime } from "../runtime.js";
 import type { ServedSnapshot } from "../snapshot-store.js";
 import { AppError, type VehicleSummary } from "../types.js";
@@ -14,6 +14,7 @@ export async function executeVehicleCommand(
   vehicle: VehicleSummary,
   name: string,
   args: Record<string, unknown>,
+  options: { stateIsFresh?: boolean } = {},
 ): Promise<unknown> {
   const command = COMMANDS.find((item) => item.name === name);
   if (!command) {
@@ -26,7 +27,7 @@ export async function executeVehicleCommand(
 
   if (name === "wake_up") {
     const precheckStarted = Date.now();
-    const live = await resolveWakeState(runtime, vehicle);
+    const live = options.stateIsFresh ? vehicle : await runtime.client.resolveVehicle(vehicle.vin, { fresh: true });
     precheckMs = elapsedMs(precheckStarted);
     if (live.state === "online") {
       runtime.latency.record({
@@ -65,7 +66,7 @@ export async function executeVehicleCommand(
   }
 
   if (name === "actuate_trunk") {
-    const trunkSkip = skipIfTrunkIntentSatisfied(runtime, vehicle, args);
+    const trunkSkip = await skipIfTrunkIntentSatisfied(runtime, vehicle, args);
     if (trunkSkip) {
       runtime.latency.record({
         tool: name,
@@ -91,11 +92,6 @@ export async function executeVehicleCommand(
     total_ms: elapsedMs(started),
   });
   return maybeVerify(runtime, vehicle, args, { vehicle, result });
-}
-
-async function resolveWakeState(runtime: Runtime, vehicle: VehicleSummary): Promise<VehicleSummary> {
-  const vehicles = await runtime.client.listVehicles();
-  return vehicles.find((item) => item.vin.toUpperCase() === vehicle.vin.toUpperCase()) ?? vehicle;
 }
 
 function maybeSkipRedundant(
@@ -127,16 +123,16 @@ function maybeSkipRedundant(
   return undefined;
 }
 
-function skipIfTrunkIntentSatisfied(
+async function skipIfTrunkIntentSatisfied(
   runtime: Runtime,
   vehicle: VehicleSummary,
   args: Record<string, unknown>,
-): unknown | undefined {
+): Promise<unknown | undefined> {
   const intent = args.intent;
   if (intent !== "open" && intent !== "close") {
     return undefined;
   }
-  const snapshot = localFreshSnapshot(runtime, vehicle);
+  const snapshot = await trunkSnapshot(runtime, vehicle);
   const fields = snapshot ? extractCachedFields(snapshot) : null;
   const open = fields ? (args.which_trunk === "front" ? fields.frunk_open : fields.trunk_open) : null;
   if (open === null) {
@@ -174,6 +170,16 @@ async function maybeVerify(
         message: error instanceof Error ? error.message : String(error),
       },
     };
+  }
+}
+
+// actuate_trunk toggles, so an intent needs known state even at the cost of an unbilled cached read.
+async function trunkSnapshot(runtime: Runtime, vehicle: VehicleSummary): Promise<ServedSnapshot | null> {
+  try {
+    const snapshot = await ensureFreshSnapshot(runtime, vehicle, { allowLive: false });
+    return snapshotDataIsFresh(snapshot, runtime.config, new Date()) ? snapshot : null;
+  } catch {
+    return localFreshSnapshot(runtime, vehicle);
   }
 }
 

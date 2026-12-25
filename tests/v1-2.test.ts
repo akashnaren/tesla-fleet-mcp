@@ -1,20 +1,26 @@
-import { mkdtemp, readFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createServer as createHttpServer } from "node:http";
 import { createServer } from "node:https";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { describe, expect, it } from "vitest";
 import { OAuthClient } from "../src/auth/oauth.js";
 import { FileTokenStore, MemoryTokenStore } from "../src/auth/token-store.js";
 import { loadConfig } from "../src/config.js";
 import { ensureFreshSnapshot } from "../src/live-reads.js";
 import { executeVehicleCommand } from "../src/mcp/command-exec.js";
+import { createMcpServer } from "../src/mcp/server.js";
 import { prepareForDeparture, waitUntilVehicleOnline } from "../src/mcp/workflows.js";
-import { closeRuntime } from "../src/runtime.js";
+import { closeRuntime, type Runtime } from "../src/runtime.js";
 import { snapshotFromCachedResponse } from "../src/snapshot-store.js";
 import { TeslaHttp } from "../src/tesla/http.js";
 import { UsageStore } from "../src/usage-store.js";
 import { AuditLog } from "../src/audit-log.js";
+import type { VehicleSummary } from "../src/types.js";
 import {
   SAMPLE_VEHICLES,
   createMockFetch,
@@ -39,7 +45,7 @@ describe("v1.2 latency, reliability, and scalability", () => {
     expect(listCalls(calls)).toHaveLength(1);
   });
 
-  it("updates dynamic online state in place after wake_up without a second list", async () => {
+  it("checks state with one fresh list on wake_up and updates it in place", async () => {
     let state = "asleep";
     const { runtime, calls } = createTestRuntime((call) => {
       if (isVehicleList(call)) {
@@ -59,6 +65,7 @@ describe("v1.2 latency, reliability, and scalability", () => {
     if (!vehicle) {
       throw new Error("missing vehicle");
     }
+    calls.length = 0;
     const result = (await executeVehicleCommand(runtime, vehicle, "wake_up", { confirm: true })) as {
       skipped?: boolean;
     };
@@ -178,7 +185,170 @@ describe("v1.2 latency, reliability, and scalability", () => {
       }),
     ).rejects.toMatchObject({ code: "trunk_state_unknown" });
     expect(calls.some((call) => call.url.includes("/command/actuate_trunk"))).toBe(false);
-    expect(calls.some((call) => call.url.includes("/vehicle_data_cached"))).toBe(false);
+    expect(calls.filter((call) => call.url.includes("/vehicle_data_cached"))).toHaveLength(1);
+  });
+
+  it.each([
+    ["rear", "open", { rt: 0 }],
+    ["front", "open", { ft: 0 }],
+  ])("falls back to vehicle_data_cached for actuate_trunk %s intent", async (which, intent, trunkFields) => {
+    const { runtime, calls } = createTestRuntime(trunkHandler(trunkFields), { TESLA_POLLER: "0" });
+    const vehicle = await onlineVehicle(runtime);
+    const result = (await executeVehicleCommand(runtime, vehicle, "actuate_trunk", {
+      confirm: true,
+      which_trunk: which,
+      intent,
+    })) as { skipped?: boolean };
+    expect(result.skipped).not.toBe(true);
+    expect(calls.filter((call) => call.url.includes("/vehicle_data_cached"))).toHaveLength(1);
+    expect(calls.filter((call) => call.url.includes("/command/actuate_trunk"))).toHaveLength(1);
+  });
+
+  it("refreshes a stale local snapshot from cache before acting on trunk intent", async () => {
+    const staleTs = Date.now() - 10 * 60_000;
+    const { runtime, calls } = createTestRuntime(trunkHandler({ rt: 1 }));
+    const vehicle = await onlineVehicle(runtime);
+    runtime.snapshots.set(
+      snapshotFromCachedResponse(
+        vehicle,
+        { response: { vehicle_state: { rt: 0, timestamp: staleTs } } },
+        new Date(staleTs),
+      ),
+    );
+    const result = await executeVehicleCommand(runtime, vehicle, "actuate_trunk", {
+      confirm: true,
+      which_trunk: "rear",
+      intent: "open",
+    });
+    expect(result).toMatchObject({ skipped: true, reason: "already_open" });
+    expect(calls.filter((call) => call.url.includes("/vehicle_data_cached"))).toHaveLength(1);
+    expect(calls.some((call) => call.url.includes("/command/actuate_trunk"))).toBe(false);
+  });
+
+  it("keeps lock, unlock, and charge pre-command checks zero-network", async () => {
+    const { runtime, calls } = createTestRuntime(cachedHandler, { TESLA_ALLOW_SENSITIVE_COMMANDS: "1" });
+    const vehicle = await onlineVehicle(runtime);
+    calls.length = 0;
+    for (const name of ["door_lock", "door_unlock", "charge_start", "charge_stop"]) {
+      await executeVehicleCommand(runtime, vehicle, name, { confirm: true });
+    }
+    expect(calls.map((call) => call.url.split("/command/")[1])).toEqual([
+      "door_lock",
+      "door_unlock",
+      "charge_start",
+      "charge_stop",
+    ]);
+  });
+
+  it("wakes a sleeping car even when the cached state says online", async () => {
+    let state = "online";
+    const { runtime, calls } = createTestRuntime((call) => (isVehicleList(call) ? vehicleList(state) : defaultFleetHandler(call)));
+    const vehicle = await onlineVehicle(runtime);
+    state = "asleep";
+    calls.length = 0;
+    const result = (await executeVehicleCommand(runtime, vehicle, "wake_up", { confirm: true })) as {
+      skipped?: boolean;
+    };
+    expect(result.skipped).not.toBe(true);
+    expect(listCalls(calls)).toHaveLength(1);
+    expect(calls.filter((call) => call.url.endsWith("/wake_up"))).toHaveLength(1);
+  });
+
+  it.each(["cold", "warm"])("makes exactly one fresh list for the wake_up tool with a %s cache", async (cache) => {
+    let state = "online";
+    const { runtime, calls } = createTestRuntime((call) => (isVehicleList(call) ? vehicleList(state) : defaultFleetHandler(call)));
+    if (cache === "warm") {
+      await runtime.client.listVehicles();
+    }
+    state = "asleep";
+    calls.length = 0;
+    const client = new Client({ name: "wake-test", version: "0" });
+    const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+    const server = createMcpServer(runtime);
+    await server.connect(serverSide);
+    await client.connect(clientSide);
+    try {
+      await client.callTool({ name: "wake_up", arguments: { vehicle: ONLINE_VIN, confirm: true } });
+    } finally {
+      await client.close();
+      await server.close();
+    }
+    expect(listCalls(calls)).toHaveLength(1);
+    expect(calls.filter((call) => call.url.endsWith("/wake_up"))).toHaveLength(1);
+  });
+
+  it("plans a workflow wake_up from fresh state, not a cached online", async () => {
+    let state = "online";
+    const { runtime, calls } = createTestRuntime((call) => {
+      if (isVehicleList(call)) {
+        return vehicleList(state);
+      }
+      if (call.url.endsWith("/wake_up")) {
+        return jsonResponse({ response: { result: true, state: "online" } });
+      }
+      return cachedHandler(call);
+    });
+    await runtime.client.listVehicles();
+    state = "asleep";
+    calls.length = 0;
+    await prepareForDeparture(runtime, {
+      vin: ONLINE_VIN,
+      precondition_climate: true,
+      wake_if_asleep: true,
+      confirm: true,
+    });
+    expect(listCalls(calls)).toHaveLength(1);
+    expect(calls.filter((call) => call.url.endsWith("/wake_up"))).toHaveLength(1);
+  });
+
+  it.each([
+    [false, "Tesla API request timed out for GET /api/1/vehicles"],
+    [true, "Tesla proxy request timed out."],
+  ])("names the upstream in timeout errors (proxy: %s)", async (useProxy, message) => {
+    const stalled = createHttpServer(() => undefined);
+    await new Promise<void>((resolve) => stalled.listen(0, "127.0.0.1", () => resolve()));
+    const address = stalled.address();
+    if (!address || typeof address === "string") {
+      throw new Error("server failed to bind");
+    }
+    const http = new TeslaHttp(fetch, { timeoutMs: 40 });
+    try {
+      await expect(
+        http.request(
+          { method: "GET", path: "/api/1/vehicles", token: "access-token-value", baseUrl: `http://127.0.0.1:${address.port}` },
+          useProxy,
+        ),
+      ).rejects.toMatchObject({ code: "tesla_timeout", message });
+    } finally {
+      http.close();
+      stalled.closeAllConnections();
+      await new Promise<void>((resolve) => stalled.close(() => resolve()));
+    }
+  });
+
+  it("retries a failed background usage and audit write without new writes", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "tesla-retry-"));
+    const blocker = join(dir, "blocker");
+    await writeFile(blocker, "not a directory");
+    const usage = new UsageStore(join(blocker, "usage.json"), 20);
+    const audit = new AuditLog(join(blocker, "audit.jsonl"));
+    await usage.recordBilled("command");
+    await audit.record({ tool: "door_lock", vin: ONLINE_VIN, outcome: "ok" });
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    await rm(blocker);
+    await waitFor(() => existsSync(join(blocker, "usage.json")) && existsSync(join(blocker, "audit.jsonl")));
+  });
+
+  it("keeps unsaved data after a failed flush and writes it on the next one", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "tesla-flush-fail-"));
+    const blocker = join(dir, "blocker");
+    await writeFile(blocker, "not a directory");
+    const audit = new AuditLog(join(blocker, "audit.jsonl"));
+    await audit.record({ tool: "door_lock", vin: ONLINE_VIN, outcome: "ok" });
+    await expect(audit.flush()).rejects.toThrow();
+    await rm(blocker);
+    await audit.flush();
+    expect((await readFile(join(blocker, "audit.jsonl"), "utf8")).trim().split("\n")).toHaveLength(1);
   });
 
   it("polls vehicle state after wake_up inside a compound workflow", async () => {
@@ -414,6 +584,27 @@ function isVehicleList(call: MockCall): boolean {
 
 function listCalls(calls: MockCall[]): MockCall[] {
   return calls.filter(isVehicleList);
+}
+
+function vehicleList(state: string): Response {
+  return jsonResponse({
+    response: SAMPLE_VEHICLES.response.map((vehicle) => (vehicle.vin === ONLINE_VIN ? { ...vehicle, state } : vehicle)),
+  });
+}
+
+function trunkHandler(trunkFields: Record<string, number>) {
+  return (call: MockCall): Response =>
+    call.url.includes("/vehicle_data_cached")
+      ? jsonResponse({ response: { vehicle_state: { ...trunkFields, timestamp: Date.now() } } })
+      : defaultFleetHandler(call);
+}
+
+async function onlineVehicle(runtime: Runtime): Promise<VehicleSummary> {
+  const vehicle = (await runtime.client.listVehicles()).find((item) => item.vin === ONLINE_VIN);
+  if (!vehicle) {
+    throw new Error("missing vehicle");
+  }
+  return vehicle;
 }
 
 function cachedHandler(call: MockCall) {

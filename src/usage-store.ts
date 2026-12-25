@@ -1,5 +1,6 @@
 import { readJsonFile, writeFileAtomic } from "./atomic-json.js";
 import type { BilledCallKind } from "./billed-calls.js";
+import { CoalescedWriter } from "./coalesced-writer.js";
 import { AppError } from "./types.js";
 
 export interface UsageCounts {
@@ -34,10 +35,8 @@ const EMPTY_COUNTS: UsageCounts = {
 
 export class UsageStore {
   private loaded = false;
-  private writeChain: Promise<void> = Promise.resolve();
   private liveReadChain: Promise<void> = Promise.resolve();
-  private persistTimer: ReturnType<typeof setTimeout> | undefined;
-  private dirty = false;
+  private readonly writer = new CoalescedWriter("Usage", () => this.writeAtomic());
   private days = new Map<string, UsageCounts>();
   private months = new Map<string, UsageCounts>();
   private liveReads = new Map<string, number>();
@@ -192,47 +191,18 @@ export class UsageStore {
   }
 
   async flush(): Promise<void> {
-    if (this.persistTimer) {
-      clearTimeout(this.persistTimer);
-      this.persistTimer = undefined;
-    }
-    if (this.dirty) {
-      await this.persist();
-    }
-    await this.writeChain;
+    await this.writer.flush();
   }
 
   private schedulePersist(): void {
-    if (!this.path) {
-      return;
+    if (this.path) {
+      this.writer.schedule();
     }
-    this.dirty = true;
-    if (this.persistTimer) {
-      return;
-    }
-    this.persistTimer = setTimeout(() => {
-      this.persistTimer = undefined;
-      void this.persist();
-    }, 25);
-    this.persistTimer.unref();
   }
 
   private periodKeys(): { day: string; month: string } {
     const iso = this.now().toISOString();
     return { day: iso.slice(0, 10), month: iso.slice(0, 7) };
-  }
-
-  private async persist(): Promise<void> {
-    if (!this.path) {
-      return;
-    }
-    this.dirty = false;
-    const run = this.writeChain.then(() => this.writeAtomic());
-    this.writeChain = run.catch(() => undefined);
-    await run;
-    if (this.dirty) {
-      await this.persist();
-    }
   }
 
   private async writeAtomic(): Promise<void> {

@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { getClientContext } from "./client-context.js";
 import { writeFileAtomic } from "./atomic-json.js";
+import { CoalescedWriter } from "./coalesced-writer.js";
 import { redactText } from "./redact.js";
 
 export interface AuditEntry {
@@ -25,9 +26,7 @@ const DEFAULT_MAX_ENTRIES = 2_000;
 
 export class AuditLog {
   private loaded = false;
-  private writeChain: Promise<void> = Promise.resolve();
-  private persistTimer: ReturnType<typeof setTimeout> | undefined;
-  private dirty = false;
+  private readonly writer = new CoalescedWriter("Audit log", () => this.writeAtomic());
   private entries: AuditEntry[] = [];
 
   constructor(
@@ -84,29 +83,13 @@ export class AuditLog {
   }
 
   async flush(): Promise<void> {
-    if (this.persistTimer) {
-      clearTimeout(this.persistTimer);
-      this.persistTimer = undefined;
-    }
-    if (this.dirty) {
-      await this.persist();
-    }
-    await this.writeChain;
+    await this.writer.flush();
   }
 
   private schedulePersist(): void {
-    if (!this.path) {
-      return;
+    if (this.path) {
+      this.writer.schedule();
     }
-    this.dirty = true;
-    if (this.persistTimer) {
-      return;
-    }
-    this.persistTimer = setTimeout(() => {
-      this.persistTimer = undefined;
-      void this.persist();
-    }, 25);
-    this.persistTimer.unref();
   }
 
   private rotate(): void {
@@ -118,18 +101,8 @@ export class AuditLog {
     }
   }
 
-  private async persist(): Promise<void> {
-    if (!this.path) {
-      return;
-    }
-    this.dirty = false;
-    const snapshot = serializeEntries(this.entries);
-    const run = this.writeChain.then(() => writeFileAtomic(this.path!, snapshot));
-    this.writeChain = run.catch(() => undefined);
-    await run;
-    if (this.dirty) {
-      await this.persist();
-    }
+  private async writeAtomic(): Promise<void> {
+    await writeFileAtomic(this.path!, serializeEntries(this.entries));
   }
 }
 

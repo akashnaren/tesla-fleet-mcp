@@ -802,7 +802,8 @@ export async function waitUntilVehicleOnline(
 async function resolveWorkflowVehicle(runtime: Runtime, args: Record<string, unknown>): Promise<VehicleSummary> {
   const selector =
     typeof args.vin === "string" ? args.vin : typeof args.vehicle === "string" ? args.vehicle : undefined;
-  const vehicle = await runtime.client.resolveVehicle(selector);
+  // The wake_up step is planned from this state, so it must not come from the cache.
+  const vehicle = await runtime.client.resolveVehicle(selector, { fresh: args.wake_if_asleep === true });
   await runtime.client.assertVinAllowed(vehicle.vin);
   return vehicle;
 }

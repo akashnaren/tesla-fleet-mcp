@@ -73,7 +73,13 @@ export function createRuntime(
 export async function closeRuntime(runtime: Runtime): Promise<void> {
   runtime.oauth.stopBackgroundRefresh();
   runtime.http.close();
-  await runtime.usage.flush();
-  await runtime.snapshots.flush();
-  await runtime.audit.flush();
+  const results = await Promise.allSettled([
+    runtime.usage.flush(),
+    runtime.snapshots.flush(),
+    runtime.audit.flush(),
+  ]);
+  const failed = results.find((result) => result.status === "rejected");
+  if (failed) {
+    throw failed.reason;
+  }
 }

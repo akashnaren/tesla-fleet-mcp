@@ -5,10 +5,10 @@
 ### Changed
 
 - Vehicle identity is cached separately from short-lived online/asleep state. Commands no longer invalidate the vehicle list or refetch `GET /vehicles` after every write.
-- `wake_up` resolves vehicle state once, and compound workflows poll lightweight vehicle state after wake until the car is online.
-- Pre-command redundant-action checks use only a fresh in-memory snapshot. Explicit cached reads still honor the 120s freshness window.
+- `wake_up` checks state with exactly one fresh `GET /vehicles` and never skips on cached state. Compound workflows with `wake_if_asleep` also plan from a fresh state. They poll lightweight vehicle state after wake until the car is online.
+- Lock, unlock, and charge redundant-action checks use only a fresh in-memory snapshot. `actuate_trunk` with `intent` still reads `vehicle_data_cached` when that snapshot is missing or stale.
 - Live `vehicle_data` fallbacks request only the needed endpoints. Tesla HTTP and proxy calls reuse keep-alive connections.
-- Usage and audit writes stay authoritative in memory and flush asynchronously, with a guaranteed flush on shutdown.
+- Usage and audit writes stay authoritative in memory and flush asynchronously, with bounded retries after a failed write and a flush on shutdown, including when a stdio client closes stdin.
 - OAuth access tokens refresh in the background before expiry, and partner tokens are cached until shortly before expiry.
 
 ## 1.1.0 (upcoming)
