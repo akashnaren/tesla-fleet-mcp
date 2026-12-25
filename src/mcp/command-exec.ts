@@ -14,14 +14,15 @@ export async function executeVehicleCommand(
   vehicle: VehicleSummary,
   name: string,
   args: Record<string, unknown>,
-  options: { stateIsFresh?: boolean } = {},
+  options: { stateIsFresh?: boolean; resolveStartedAt?: number } = {},
 ): Promise<unknown> {
   const command = COMMANDS.find((item) => item.name === name);
   if (!command) {
     throw new AppError("unknown_command", `No command named '${name}'.`);
   }
 
-  const started = Date.now();
+  const started = options.resolveStartedAt ?? Date.now();
+  const resolveMs = options.resolveStartedAt === undefined ? 0 : elapsedMs(options.resolveStartedAt);
   let precheckMs = 0;
   let upstreamMs = 0;
 
@@ -32,7 +33,7 @@ export async function executeVehicleCommand(
     if (live.state === "online") {
       runtime.latency.record({
         tool: name,
-        resolve_ms: 0,
+        resolve_ms: resolveMs,
         precheck_ms: precheckMs,
         upstream_ms: 0,
         total_ms: elapsedMs(started),
@@ -44,7 +45,7 @@ export async function executeVehicleCommand(
     upstreamMs = elapsedMs(upstreamStarted);
     runtime.latency.record({
       tool: name,
-      resolve_ms: 0,
+      resolve_ms: resolveMs,
       precheck_ms: precheckMs,
       upstream_ms: upstreamMs,
       total_ms: elapsedMs(started),
@@ -57,7 +58,7 @@ export async function executeVehicleCommand(
   if (skip) {
     runtime.latency.record({
       tool: name,
-      resolve_ms: 0,
+      resolve_ms: resolveMs,
       precheck_ms: elapsedMs(precheckStarted),
       upstream_ms: 0,
       total_ms: elapsedMs(started),
@@ -70,7 +71,7 @@ export async function executeVehicleCommand(
     if (trunkSkip) {
       runtime.latency.record({
         tool: name,
-        resolve_ms: 0,
+        resolve_ms: resolveMs,
         precheck_ms: elapsedMs(precheckStarted),
         upstream_ms: 0,
         total_ms: elapsedMs(started),
@@ -82,11 +83,13 @@ export async function executeVehicleCommand(
 
   const body = command.toBody(args);
   const upstreamStarted = Date.now();
-  const result = await runtime.client.sendCommand(vehicle.vin, command.apiCommand, body);
+  const result = await runtime.client.sendCommand(vehicle.vin, command.apiCommand, body, {
+    restOnly: command.restOnly,
+  });
   upstreamMs = elapsedMs(upstreamStarted);
   runtime.latency.record({
     tool: name,
-    resolve_ms: 0,
+    resolve_ms: resolveMs,
     precheck_ms: precheckMs,
     upstream_ms: upstreamMs,
     total_ms: elapsedMs(started),

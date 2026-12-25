@@ -336,6 +336,31 @@ export class TeslaClient {
     return result.data;
   }
 
+  async fleetDelete(path: string, query?: Record<string, string>): Promise<unknown> {
+    assertEnergyPathAllowed(path);
+    const result = await this.userRequest({
+      method: "DELETE",
+      path,
+      query,
+      baseUrl: this.config.fleetApiBase,
+    });
+    return result.data;
+  }
+
+  // tesla-http-proxy signs the config, so this goes through the proxy when one is configured.
+  async createFleetTelemetryConfig(body: { vins: string[]; config: unknown }): Promise<unknown> {
+    const result = await this.userRequest(
+      {
+        method: "POST",
+        path: "/api/1/vehicles/fleet_telemetry_config",
+        body,
+        baseUrl: this.config.proxyUrl ?? this.config.fleetApiBase,
+      },
+      Boolean(this.config.proxyUrl),
+    );
+    return result.data;
+  }
+
   async partnerGet(path: string, query?: Record<string, string | number | boolean | undefined>): Promise<unknown> {
     const token = await this.oauth.partnerToken();
     const result = await this.http.request({
@@ -366,11 +391,16 @@ export class TeslaClient {
     return result.data;
   }
 
-  async sendCommand(vin: string, command: string, body: Record<string, unknown> = {}): Promise<unknown> {
+  async sendCommand(
+    vin: string,
+    command: string,
+    body: Record<string, unknown> = {},
+    options: { restOnly?: boolean | undefined } = {},
+  ): Promise<unknown> {
     if (!/^[a-z0-9_]+$/.test(command)) {
       throw new AppError("invalid_command", "Command name is invalid.");
     }
-    if (this.config.proxyUrl) {
+    if (this.config.proxyUrl && !options.restOnly) {
       const result = await this.userRequest(
         {
           method: "POST",
@@ -392,7 +422,7 @@ export class TeslaClient {
       });
       return result.data;
     } catch (error) {
-      if (error instanceof AppError && looksLikeSigningRequired(error)) {
+      if (!options.restOnly && error instanceof AppError && looksLikeSigningRequired(error)) {
         throw new AppError(
           "proxy_required",
           `Command '${command}' requires Tesla Vehicle Command Protocol signing. Set TESLA_PROXY_URL to a running tesla-http-proxy that holds your virtual-key private key, then retry.`,

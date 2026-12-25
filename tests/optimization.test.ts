@@ -66,8 +66,8 @@ describe("optimization regressions", () => {
   it("keeps 115 tool names and vin aliases, and matches the README tier table", async () => {
     expect(ALL_TOOL_NAMES.length).toBeGreaterThanOrEqual(115);
     expect(Object.keys(TOOL_METADATA).length).toBeGreaterThanOrEqual(115);
-    expect(ALL_TOOL_NAMES).toHaveLength(118);
-    expect(Object.keys(TOOL_METADATA)).toHaveLength(118);
+    expect(ALL_TOOL_NAMES).toHaveLength(139);
+    expect(Object.keys(TOOL_METADATA)).toHaveLength(139);
     const readme = await readFile(join(root, "README.md"), "utf8");
     expect(readme).toContain(readmeTierTable());
     for (const name of ALL_TOOL_NAMES) {
@@ -386,7 +386,7 @@ describe("optimization regressions", () => {
         result?: { tools?: Array<{ name: string; annotations?: unknown; outputSchema?: unknown }> };
       };
       expect(Buffer.byteLength(listedText)).toBeLessThan(55_000);
-      expect(listedBody.result?.tools).toHaveLength(118);
+      expect(listedBody.result?.tools).toHaveLength(139);
       expect(listedBody.result?.tools?.every((tool) => tool.annotations)).toBe(true);
       expect(listedBody.result?.tools?.some((tool) => tool.outputSchema)).toBe(false);
 

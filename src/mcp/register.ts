@@ -11,10 +11,11 @@ import type { Runtime } from "../runtime.js";
 import { assertSafeToExecute, safetyLevelFor } from "../safety.js";
 import { AppError } from "../types.js";
 import { assertVin } from "../vehicle-selector.js";
+import { registerAccountWriteTools } from "./account-tools.js";
 import { executeVehicleCommand } from "./command-exec.js";
 import { COMMANDS, commandInputSchema } from "./commands.js";
 import { errorResult, jsonResult } from "./result.js";
-import { confirmField, endpointsField, parseVehicleDataEndpoints, vehicleField } from "./schemas.js";
+import { confirmField, endpointsField, parseVehicleDataEndpoints, resourceIdField, vehicleField } from "./schemas.js";
 import {
   REQUIRED_READ_TOOLS,
   REQUIRED_WORKFLOW_COMMAND_TOOLS,
@@ -183,11 +184,39 @@ export function registerTools(server: McpServer, runtime: Runtime): void {
   );
 
   vehicleGet(server, runtime, "mobile_enabled", "mobile_enabled");
-  vehicleGet(server, runtime, "nearby_charging_sites", "nearby_charging_sites");
+  vehicleGet(server, runtime, "nearby_charging_sites", "nearby_charging_sites", {
+    count: z.number().int().positive().optional(),
+    detail: z.boolean().optional(),
+    radius: z.number().positive().optional(),
+  });
   vehicleGet(server, runtime, "recent_alerts", "recent_alerts");
-  vehicleGet(server, runtime, "release_notes", "release_notes");
+  vehicleGet(server, runtime, "release_notes", "release_notes", {
+    language: z.string().optional(),
+    staged: z.boolean().optional(),
+  });
   vehicleGet(server, runtime, "service_data", "service_data");
-  vehicleGet(server, runtime, "share_invites", "invitations");
+  vehicleGet(server, runtime, "share_invites", "invitations", {
+    page: z.number().int().positive().optional(),
+    per_page: z.number().int().min(1).max(25).optional(),
+  });
+  vehicleGet(server, runtime, "service_history", "service_history", {
+    page: z.number().int().positive().optional(),
+    per_page: z.number().int().min(1).max(50).optional(),
+  });
+  server.registerTool(
+    "service_history_visit",
+    toolConfig("service_history_visit", {
+      inputSchema: { vehicle: vehicleField, service_visit_id: resourceIdField },
+    }),
+    async ({ vehicle, service_visit_id }) =>
+      read(async () => {
+        const selected = await client.resolveVehicle(vehicle);
+        await client.assertVinAllowed(selected.vin);
+        return client.fleetGet(
+          `/api/1/vehicles/${encodeURIComponent(selected.vin)}/service_history/${encodeURIComponent(service_visit_id)}`,
+        );
+      }),
+  );
   vehicleGet(server, runtime, "drivers", "drivers");
   vehicleGet(server, runtime, "fleet_telemetry_config_get", "fleet_telemetry_config");
   vehicleGet(server, runtime, "fleet_telemetry_errors", "fleet_telemetry_errors");
@@ -304,6 +333,10 @@ export function registerTools(server: McpServer, runtime: Runtime): void {
 
   energyGet(server, runtime, "energy_live_status", "live_status");
   energyGet(server, runtime, "energy_site_info", "site_info");
+  energyGet(server, runtime, "energy_site_status", "site_status");
+  energyGet(server, runtime, "energy_charger_live_status", "charger_live_status");
+  energyGet(server, runtime, "energy_backup_time_remaining", "backup_time_remaining");
+  energyGet(server, runtime, "energy_tariff_rate", "tariff_rate");
 
   server.registerTool(
     "energy_calendar_history",
@@ -393,11 +426,17 @@ export function registerTools(server: McpServer, runtime: Runtime): void {
     async () => read(async () => client.partnerGet("/api/1/partner_accounts/fleet_telemetry_errors"), "account"),
   );
 
+  server.registerTool("fleet_telemetry_error_vins", toolConfig("fleet_telemetry_error_vins"), async () =>
+    read(async () => client.partnerGet("/api/1/partner_accounts/fleet_telemetry_error_vins")),
+  );
+
+  registerAccountWriteTools(server, runtime);
+
   server.registerTool(
     "tesla_status",
     toolConfig("tesla_status", {
       inputSchema: {
-        fresh: z.boolean().optional().describe("When true, refresh the vehicle list and stale snapshots without waking."),
+        fresh: z.boolean().optional().describe("Refresh list and stale snapshots; no wake."),
       },
     }),
     async ({ fresh }) =>
@@ -437,12 +476,14 @@ export function registerTools(server: McpServer, runtime: Runtime): void {
             confirm,
           );
           const fresh = command.name === "wake_up";
+          const resolveStartedAt = Date.now();
           const selected = await client.resolveVehicle(typeof args.vehicle === "string" ? args.vehicle : undefined, {
             fresh,
           });
           await client.assertVinAllowed(selected.vin);
           const result = await executeVehicleCommand(runtime, selected, command.name, args as Record<string, unknown>, {
             stateIsFresh: fresh,
+            resolveStartedAt,
           });
           const skipped = Boolean(result && typeof result === "object" && "skipped" in result && (result as { skipped?: boolean }).skipped);
           await runtime.audit.record({
@@ -501,17 +542,22 @@ function vehicleGet(
   runtime: Runtime,
   name: string,
   suffix: string,
+  query: z.ZodRawShape = {},
 ): void {
   server.registerTool(
     name,
-    toolConfig(name, { inputSchema: { vehicle: vehicleField } }),
-    async ({ vehicle }) => {
+    toolConfig(name, { inputSchema: { vehicle: vehicleField, ...query } }),
+    async (args: Record<string, unknown>) => {
       try {
-        const selected = await runtime.client.resolveVehicle(vehicle);
+        const { vehicle, ...params } = args;
+        const selected = await runtime.client.resolveVehicle(typeof vehicle === "string" ? vehicle : undefined);
         await runtime.client.assertVinAllowed(selected.vin);
         return jsonResult(
           await runtime.client.restrictToAllowedVehicles(
-            await runtime.client.fleetGet(`/api/1/vehicles/${encodeURIComponent(selected.vin)}/${suffix}`),
+            await runtime.client.fleetGet(
+              `/api/1/vehicles/${encodeURIComponent(selected.vin)}/${suffix}`,
+              params as Record<string, string | number | boolean | undefined>,
+            ),
           ),
         );
       } catch (error) {

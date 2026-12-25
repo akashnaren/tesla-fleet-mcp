@@ -406,12 +406,89 @@ def prove_quotas_and_audit() -> None:
     prove_sat("audit.broken_scope_rule_is_caught", broken_audit)
 
 
+def prove_v13() -> None:
+    symbols = safety_symbols()
+    gate = command_allowed(**{key: symbols[key] for key in (
+        "blocked",
+        "level_read",
+        "level_sensitive",
+        "global_ro",
+        "client_ro_set",
+        "client_ro",
+        "global_sens",
+        "client_sens_set",
+        "client_sens",
+        "confirm",
+    )})
+    restricted = Bool("vin_restricted")
+    redeem = And(gate, symbols["level_sensitive"], Not(restricted))
+
+    escape = Solver()
+    add_safety_domain(escape, symbols)
+    escape.add(restricted, redeem)
+    prove_unsat("redeem.restricted_client_never_redeems", escape)
+
+    ungated = Solver()
+    add_safety_domain(ungated, symbols)
+    ungated.add(redeem, Or(effective_read_only(symbols["global_ro"], symbols["client_ro_set"], symbols["client_ro"]),
+                           Not(symbols["global_sens"]), Not(symbols["confirm"])))
+    prove_unsat("redeem.keeps_sensitive_and_read_only_gates", ungated)
+
+    usable = Solver()
+    add_safety_domain(usable, symbols)
+    usable.add(Not(restricted), redeem)
+    prove_sat("redeem.unrestricted_client_can_redeem", usable)
+
+    present = [Bool(f"vin_present_{i}") for i in range(4)]
+    permitted = [Bool(f"vin_permitted_{i}") for i in range(4)]
+    every_vin = And(*[Or(Not(present[i]), Not(restricted), permitted[i]) for i in range(4)])
+    sent = And(Or(*present), every_vin)
+
+    partial = Solver()
+    partial.add(restricted, present[2], Not(permitted[2]), sent)
+    prove_unsat("telemetry.one_disallowed_vin_sends_nothing", partial)
+
+    whole = Solver()
+    whole.add(restricted, present[0], present[1], permitted[0], permitted[1], sent)
+    prove_sat("telemetry.all_allowed_vins_can_send", whole)
+
+    any_vin = And(Or(*present), Or(*[And(present[i], permitted[i]) for i in range(4)]))
+    broken_list = Solver()
+    broken_list.add(present[0], permitted[0], present[1], Not(permitted[1]), any_vin)
+    prove_sat("telemetry.broken_any_vin_rule_is_caught", broken_list)
+
+    flag_set, flag, has_time = Bool("flag_set"), Bool("flag"), Bool("has_time")
+    enabled = If(flag_set, flag, has_time)
+    time_sent = And(enabled, has_time)
+
+    disabled = Solver()
+    disabled.add(flag_set, Not(flag), time_sent)
+    prove_unsat("schedule.disabled_time_is_omitted", disabled)
+
+    legacy = Solver()
+    legacy.add(Not(flag_set), has_time, Not(time_sent))
+    prove_unsat("schedule.supplied_time_is_kept_without_flag", legacy)
+
+    status = Int("status")
+    billed = status < 500
+    server_error = Solver()
+    server_error.add(status >= 500, billed)
+    prove_unsat("meter.server_errors_are_not_counted", server_error)
+
+    retry_after, reset = Int("retry_after"), Int("reset")
+    delay = If(retry_after > reset, retry_after, reset)
+    early = Solver()
+    early.add(Or(delay < retry_after, delay < reset))
+    prove_unsat("ratelimit.delay_never_shorter_than_either_header", early)
+
+
 def main() -> int:
     prove_safety()
     prove_auth()
     prove_oauth()
     prove_workflows()
     prove_quotas_and_audit()
+    prove_v13()
     print(f"verified {len(PROOFS)} checks")
     return 0
 

@@ -1,5 +1,34 @@
 # Changelog
 
+## 1.3.0 (upcoming)
+
+### Fixed
+
+- `remote_seat_heater_request` sends `seat_position` instead of `heater`, which Tesla rejected with HTTP 400.
+- Navigation commands and `upcoming_calendar_entries` failed through `tesla-http-proxy`. They now go straight to the regional Fleet REST API with the user's OAuth token, including from compound workflows.
+- `remote_seat_cooler_request` and `remote_auto_seat_climate_request` accept seat `2` (front right); Tesla numbers front left `1` and front right `2`.
+- `remote_seat_heater_request` accepts the documented seats `6` to `8`.
+
+### Added
+
+- `service_history` and `service_history_visit`.
+- `media_volume_up`, `remote_auto_steering_wheel_heat_climate_request`, `speed_limit_clear_pin_admin`, and the `parental_controls_*` commands.
+- `drivers_remove`, `share_invite_create`, `share_invite_redeem`, and `share_invite_revoke`. All are sensitive. Redeem is refused for vehicle-allowlisted clients.
+- `fleet_telemetry_config_create`, `fleet_telemetry_config_delete`, and `fleet_telemetry_error_vins`.
+- `energy_site_status`, `energy_charger_live_status`, `energy_backup_time_remaining`, and `energy_tariff_rate`.
+- `charge_schedule_data` and `preconditioning_schedule_data` vehicle_data endpoints.
+- `start_enabled` and `end_enabled` on `add_charge_schedule`, derived from the supplied times when omitted.
+- Query parameters: `count`, `detail`, `radius` on `nearby_charging_sites`; `language`, `staged` on `release_notes`; `page`, `per_page` on `share_invites`.
+
+### Changed
+
+- `navigation_gps_request` and `navigation_sc_request` send `order: 1` when it is omitted.
+- `set_bioweapon_mode` and `set_preconditioning_max` send `manual_override: false`, and `set_cabin_overheat_protection` sends `fan_only: false`, when omitted.
+- `nearby_charging_sites` is counted as a billed device data call.
+- HTTP 429 delays honor `RateLimit-*-Reset` headers alongside `Retry-After`.
+- Command latency records the measured `resolve_ms`.
+- `tools/list` omits annotation hints that equal their defaults or do not apply, and uses shorter descriptions.
+
 ## 1.2.0 (upcoming)
 
 ### Changed
