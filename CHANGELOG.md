@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.2.0 (upcoming)
+
+### Changed
+
+- Vehicle identity is cached separately from short-lived online/asleep state. Commands no longer invalidate the vehicle list or refetch `GET /vehicles` after every write.
+- `wake_up` resolves vehicle state once, and compound workflows poll lightweight vehicle state after wake until the car is online.
+- Pre-command redundant-action checks use only a fresh in-memory snapshot. Explicit cached reads still honor the 120s freshness window.
+- Live `vehicle_data` fallbacks request only the needed endpoints. Tesla HTTP and proxy calls reuse keep-alive connections.
+- Usage and audit writes stay authoritative in memory and flush asynchronously, with a guaranteed flush on shutdown.
+- OAuth access tokens refresh in the background before expiry, and partner tokens are cached until shortly before expiry.
+
 ## 1.1.0 (upcoming)
 
 ### Added

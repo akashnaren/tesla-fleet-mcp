@@ -22,6 +22,7 @@ export async function fetchOnDemandVehicleData(
     const data = await runtime.client.fleetGet(`/api/1/vehicles/${encodeURIComponent(vehicle.vin)}/vehicle_data`, {
       endpoints,
     });
+    runtime.client.updateVehicleState(vehicle.vin, "online");
     return stripVehicleLocation(data);
   } catch (error) {
     await runtime.usage.releaseLiveRead(quota.clientId);
@@ -48,6 +49,7 @@ export async function fetchVehicleLocation(runtime: Runtime, vehicle: VehicleSum
     const data = await runtime.client.fleetGet(`/api/1/vehicles/${encodeURIComponent(vehicle.vin)}/vehicle_data`, {
       endpoints: "location_data",
     });
+    runtime.client.updateVehicleState(vehicle.vin, "online");
     return {
       location_sharing_icon: true,
       note: "A live location_data read shows a location-sharing icon on the car.",
@@ -89,7 +91,10 @@ export async function ensureFreshSnapshot(
   const quota = liveReadQuota();
   if (options.allowLive && vehicle.state === "online" && (await runtime.usage.tryReserveLiveRead(quota.clientId, quota.clientCap))) {
     try {
-      const data = await runtime.client.fleetGet(`/api/1/vehicles/${encodeURIComponent(vehicle.vin)}/vehicle_data`);
+      const data = await runtime.client.fleetGet(`/api/1/vehicles/${encodeURIComponent(vehicle.vin)}/vehicle_data`, {
+        endpoints: "charge_state;climate_state;closures_state;gui_settings;vehicle_state",
+      });
+      runtime.client.updateVehicleState(vehicle.vin, "online");
       const snapshot = snapshotFromCachedResponse(vehicle, stripVehicleLocation(data), new Date());
       runtime.snapshots.set(snapshot);
       return serveSnapshot(snapshot, runtime.config, new Date());

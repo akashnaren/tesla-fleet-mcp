@@ -104,4 +104,4 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: tesla-fleet-plugin
-          path: artifacts/tesla-fleet-plugin-1.1.0.tgz
+          path: artifacts/tesla-fleet-plugin-1.2.0.tgz

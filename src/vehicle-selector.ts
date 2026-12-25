@@ -2,7 +2,7 @@ import { AppError, type VehicleSummary } from "./types.js";
 
 const VIN_PATTERN = /^[A-HJ-NPR-Z0-9]{17}$/i;
 
-function isVin(value: string): boolean {
+export function isVin(value: string): boolean {
   return VIN_PATTERN.test(value.trim());
 }
 

@@ -10,6 +10,8 @@ Cached reads use Tesla's last-reported `vehicle_data_cached` payload and never w
 
 `GET /api/1/vehicles` and `vehicle_data_cached` are not billed. Live `vehicle_data`, commands, and wakes are billed. `TESLA_LIVE_READ_DAILY_CAP` defaults to 20 live reads per UTC day. Failed live reads refund the reserved cap slot. The optional poller stays off unless `TESLA_POLLER=1` and never calls `wake_up`.
 
+Vehicle identity is cached for `TESLA_VEHICLE_IDENTITY_TTL_MS` (default 20 minutes). Online/asleep state uses the shorter `TESLA_VEHICLE_LIST_TTL_MS` window (default 45 seconds). Commands reuse that cache instead of listing vehicles after every write.
+
 | Read | Source | Wakes the car | Billed by Tesla |
 | --- | --- | --- | --- |
 | `get_vehicle_data_cached`, `get_vehicle_snapshot` | Last cached subset, refreshed when older than 2 minutes | No | No |

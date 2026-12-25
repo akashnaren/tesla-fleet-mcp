@@ -36,6 +36,8 @@ export class UsageStore {
   private loaded = false;
   private writeChain: Promise<void> = Promise.resolve();
   private liveReadChain: Promise<void> = Promise.resolve();
+  private persistTimer: ReturnType<typeof setTimeout> | undefined;
+  private dirty = false;
   private days = new Map<string, UsageCounts>();
   private months = new Map<string, UsageCounts>();
   private liveReads = new Map<string, number>();
@@ -70,12 +72,21 @@ export class UsageStore {
   }
 
   async recordBilled(kind: BilledCallKind): Promise<void> {
+    const run = this.liveReadChain.then(() => this.recordBilledOnce(kind));
+    this.liveReadChain = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+
+  private async recordBilledOnce(kind: BilledCallKind): Promise<void> {
     await this.load();
     const { day, month } = this.periodKeys();
     this.days.set(day, addCount(this.days.get(day), kind));
     this.months.set(month, addCount(this.months.get(month), kind));
     this.pruneHistory(day, month);
-    await this.persist();
+    this.schedulePersist();
   }
 
   async tryReserveLiveRead(clientId?: string, clientCap?: number): Promise<boolean> {
@@ -108,7 +119,7 @@ export class UsageStore {
       this.clientLiveReads.set(day, dayMap);
     }
     this.pruneHistory(day, this.periodKeys().month);
-    await this.persist();
+    this.schedulePersist();
     return true;
   }
 
@@ -136,7 +147,7 @@ export class UsageStore {
         dayMap.set(clientId, clientCount - 1);
       }
     }
-    await this.persist();
+    this.schedulePersist();
   }
 
   async liveReadsToday(): Promise<number> {
@@ -181,7 +192,29 @@ export class UsageStore {
   }
 
   async flush(): Promise<void> {
+    if (this.persistTimer) {
+      clearTimeout(this.persistTimer);
+      this.persistTimer = undefined;
+    }
+    if (this.dirty) {
+      await this.persist();
+    }
     await this.writeChain;
+  }
+
+  private schedulePersist(): void {
+    if (!this.path) {
+      return;
+    }
+    this.dirty = true;
+    if (this.persistTimer) {
+      return;
+    }
+    this.persistTimer = setTimeout(() => {
+      this.persistTimer = undefined;
+      void this.persist();
+    }, 25);
+    this.persistTimer.unref();
   }
 
   private periodKeys(): { day: string; month: string } {
@@ -193,9 +226,13 @@ export class UsageStore {
     if (!this.path) {
       return;
     }
+    this.dirty = false;
     const run = this.writeChain.then(() => this.writeAtomic());
     this.writeChain = run.catch(() => undefined);
     await run;
+    if (this.dirty) {
+      await this.persist();
+    }
   }
 
   private async writeAtomic(): Promise<void> {

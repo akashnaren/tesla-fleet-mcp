@@ -114,6 +114,18 @@ describe("optimization regressions", () => {
     if (!vehicle) {
       throw new Error("missing vehicle");
     }
+    runtime.snapshots.set(
+      snapshotFromCachedResponse(
+        vehicle,
+        {
+          response: {
+            charge_state: { charging_state: "Complete", battery_level: 72, timestamp: Date.now() },
+            vehicle_state: { locked: true, timestamp: Date.now() },
+          },
+        },
+        new Date(),
+      ),
+    );
     const result = (await executeVehicleCommand(runtime, vehicle, "door_lock", { confirm: true })) as {
       skipped?: boolean;
       reason?: string;

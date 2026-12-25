@@ -4,7 +4,7 @@ import type { Server } from "node:http";
 import { runAuthCli } from "./auth/cli.js";
 import { runClientCli } from "./auth/client-cli.js";
 import { logError, logInfo } from "./logger.js";
-import { createRuntime, type Runtime } from "./runtime.js";
+import { closeRuntime, createRuntime, type Runtime } from "./runtime.js";
 import { closeHttp, startHttp } from "./transports/http.js";
 import { startStdio } from "./transports/stdio.js";
 import { AppError } from "./types.js";
@@ -29,6 +29,7 @@ async function main(): Promise<void> {
   await runtime.usage.load();
   await runtime.snapshots.load();
   await runtime.audit.load();
+  runtime.oauth.startBackgroundRefresh();
   if (runtime.config.snapshotWebhookUrl) {
     await assertSafeWebhookUrl(runtime.config.snapshotWebhookUrl);
   }
@@ -76,9 +77,7 @@ async function gracefulShutdown(runtime: Runtime, server?: Server, mcp?: McpServ
   }
   await runtime.oauth.waitForIdle();
   await runtime.store.flush?.();
-  await runtime.usage.flush();
-  await runtime.snapshots.flush();
-  await runtime.audit.flush();
+  await closeRuntime(runtime);
 }
 
 function installProcessGuards(): void {

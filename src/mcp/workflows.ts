@@ -7,6 +7,7 @@ import { ensureFreshSnapshot } from "../live-reads.js";
 import type { Runtime } from "../runtime.js";
 import { assertSafeToExecute, safetyLevelFor } from "../safety.js";
 import type { ServedSnapshot } from "../snapshot-store.js";
+import { vehicleStateFromPayload } from "../tesla/client.js";
 import { AppError, type VehicleSummary } from "../types.js";
 import type { UsageCounts } from "../usage-store.js";
 import {
@@ -762,9 +763,40 @@ async function executeStep(runtime: Runtime, vin: string, step: PlannedStep): Pr
   }
   await runtime.client.assertVinAllowed(vin);
   if (step.name === "wake_up") {
-    return runtime.client.wakeUp(vin);
+    const result = await runtime.client.wakeUp(vin);
+    await waitUntilVehicleOnline(runtime, vin, result);
+    return result;
   }
   return runtime.client.sendCommand(vin, command.apiCommand, command.toBody(step.args));
+}
+
+const WAKE_WAIT_INTERVAL_MS = 500;
+const WAKE_WAIT_DEADLINE_MS = 20_000;
+
+export async function waitUntilVehicleOnline(
+  runtime: Runtime,
+  vin: string,
+  wakeResult?: unknown,
+  options: { intervalMs?: number; deadlineMs?: number; sleep?: (ms: number) => Promise<void> } = {},
+): Promise<void> {
+  const intervalMs = options.intervalMs ?? WAKE_WAIT_INTERVAL_MS;
+  const deadlineMs = options.deadlineMs ?? WAKE_WAIT_DEADLINE_MS;
+  const sleep = options.sleep ?? ((ms: number) => new Promise((resolve) => setTimeout(resolve, ms)));
+  if (vehicleStateFromPayload(wakeResult) === "online") {
+    runtime.client.updateVehicleState(vin, "online");
+    return;
+  }
+  const deadline = Date.now() + deadlineMs;
+  while (Date.now() < deadline) {
+    const vehicles = await runtime.client.listVehicles({ fresh: true });
+    const match = vehicles.find((vehicle) => vehicle.vin.toUpperCase() === vin.toUpperCase());
+    if (match?.state === "online") {
+      runtime.client.updateVehicleState(vin, "online");
+      return;
+    }
+    await sleep(intervalMs);
+  }
+  throw new AppError("vehicle_offline", "The vehicle did not come online before the wake-wait deadline.");
 }
 
 async function resolveWorkflowVehicle(runtime: Runtime, args: Record<string, unknown>): Promise<VehicleSummary> {

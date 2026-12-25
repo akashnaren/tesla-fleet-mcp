@@ -26,6 +26,8 @@ const DEFAULT_MAX_ENTRIES = 2_000;
 export class AuditLog {
   private loaded = false;
   private writeChain: Promise<void> = Promise.resolve();
+  private persistTimer: ReturnType<typeof setTimeout> | undefined;
+  private dirty = false;
   private entries: AuditEntry[] = [];
 
   constructor(
@@ -66,7 +68,7 @@ export class AuditLog {
     };
     this.entries.push(entry);
     this.rotate();
-    await this.persist();
+    this.schedulePersist();
   }
 
   async listForCaller(limit = 50): Promise<{ entries: AuditEntry[]; scoped: "own" | "all" }> {
@@ -82,7 +84,29 @@ export class AuditLog {
   }
 
   async flush(): Promise<void> {
+    if (this.persistTimer) {
+      clearTimeout(this.persistTimer);
+      this.persistTimer = undefined;
+    }
+    if (this.dirty) {
+      await this.persist();
+    }
     await this.writeChain;
+  }
+
+  private schedulePersist(): void {
+    if (!this.path) {
+      return;
+    }
+    this.dirty = true;
+    if (this.persistTimer) {
+      return;
+    }
+    this.persistTimer = setTimeout(() => {
+      this.persistTimer = undefined;
+      void this.persist();
+    }, 25);
+    this.persistTimer.unref();
   }
 
   private rotate(): void {
@@ -98,9 +122,14 @@ export class AuditLog {
     if (!this.path) {
       return;
     }
-    const run = this.writeChain.then(() => writeFileAtomic(this.path!, serializeEntries(this.entries)));
+    this.dirty = false;
+    const snapshot = serializeEntries(this.entries);
+    const run = this.writeChain.then(() => writeFileAtomic(this.path!, snapshot));
     this.writeChain = run.catch(() => undefined);
     await run;
+    if (this.dirty) {
+      await this.persist();
+    }
   }
 }
 
