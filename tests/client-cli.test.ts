@@ -7,7 +7,7 @@ import { runClientCli } from "../src/auth/client-cli.js";
 import { resetAuthRateLimiter, startHttp } from "../src/transports/http.js";
 import { createTestRuntime, defaultFleetHandler, testEnv } from "./helpers.js";
 
-const VIN = "5YJ3E1EA1KF000001";
+const VIN = "7SAYGDEE5PA042427";
 
 describe("MCP client helper", () => {
   afterEach(() => {

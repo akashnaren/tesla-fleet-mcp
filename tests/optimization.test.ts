@@ -18,14 +18,15 @@ import {
   SAMPLE_VEHICLES,
   createTestRuntime,
   defaultFleetHandler,
+  grantDadAccess,
   jsonResponse,
   testEnv,
   type MockCall,
 } from "./helpers.js";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
-const ONLINE_VIN = "5YJ3E1EA1KF000001";
-const ASLEEP_VIN = "5YJ3E1EA1KF000002";
+const ONLINE_VIN = "7SAYGDEE5PA042427";
+const ASLEEP_VIN = "7SAYGDEE1RF152509";
 
 describe("optimization regressions", () => {
   it("defaults TESLA_FRESH_MAX_AGE_MS to 120000 and treats older snapshots as stale", () => {
@@ -145,6 +146,7 @@ describe("optimization regressions", () => {
 
   it("audits overnight readiness in parallel without waking", async () => {
     const { runtime, calls } = createTestRuntime(cachedHandler);
+    await grantDadAccess(runtime);
     const result = (await checkOvernightReadiness(runtime, {})) as { vehicles: unknown[] };
     expect(result.vehicles).toHaveLength(2);
     expect(calls.some((call) => call.url.endsWith("/wake_up"))).toBe(false);
@@ -208,7 +210,7 @@ describe("optimization regressions", () => {
       const text = await readFile(join(root, file), "utf8");
       expect(text).not.toMatch(/\/home\/box|\/home\/pi/);
     }
-    expect(ASLEEP_VIN).toMatch(/^5YJ/);
+    expect(ASLEEP_VIN).toMatch(/^7SA/);
   });
 
   it("treats stale Tesla telemetry as stale even when fetched_at is recent", async () => {

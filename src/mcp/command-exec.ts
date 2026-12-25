@@ -20,7 +20,7 @@ export async function executeVehicleCommand(
   }
 
   if (name === "wake_up") {
-    const live = await runtime.client.resolveVehicle(vehicle.vin, { fresh: true });
+    const live = await runtime.client.resolveVehicle(vehicle.vin, { fresh: true, access: "select" });
     if (live.state === "online") {
       return { skipped: true, reason: "already_online", vehicle: live };
     }

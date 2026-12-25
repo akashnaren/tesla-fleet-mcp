@@ -4,6 +4,7 @@
 
 ### Added
 
+- Vehicle policy for `7SAYGDEE5PA042427` (default, no approval except trunk and remote start) and `7SAYGDEE1RF152509` (approval required), with `/approve` and `tesla-fleet-mcp approve` gated by `TESLA_APPROVAL_SECRET`.
 - `prepare_drive` compound helper with the same confirm, pre-flight, and wake gates as other compound writes.
 - `get_charging_summary` for charging-history totals plus cached state of charge and time-to-limit.
 - `get_command_audit_log` plus an append-only redacted write-command audit log.

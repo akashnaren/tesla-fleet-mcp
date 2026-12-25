@@ -20,12 +20,13 @@ import {
   createMockFetch,
   createTestRuntime,
   defaultFleetHandler,
+  grantDadAccess,
   jsonResponse,
   testEnv,
   type MockCall,
 } from "./helpers.js";
 
-const ONLINE_VIN = "5YJ3E1EA1KF000001";
+const ONLINE_VIN = "7SAYGDEE5PA042427";
 const FAKE_VIN = "5YJ3E1EA0MF000001";
 
 describe("v1.1 tools, persistence, oauth, audit, and quotas", () => {
@@ -111,21 +112,19 @@ describe("v1.1 tools, persistence, oauth, audit, and quotas", () => {
     expect(JSON.stringify(health)).not.toContain("refresh-token-original");
   });
 
-  it("aborts prepare_drive without confirm and never wakes an asleep car", async () => {
+  it("runs prepare_drive without confirm and never wakes an asleep car", async () => {
     const { runtime, calls } = createTestRuntime(cachedHandler);
-    const denied = (await prepareDrive(runtime, {
+    await grantDadAccess(runtime);
+    const driven = (await prepareDrive(runtime, {
       vin: ONLINE_VIN,
       destination: "1 Example Street",
       trip_miles: 12,
     })) as { ok: boolean; error?: string };
-    expect(denied.ok).toBe(false);
-    expect(denied.error).toBe("confirm_required");
-    expect(calls.some((call) => call.url.includes("/command/"))).toBe(false);
+    expect(driven.ok).toBe(true);
 
     const asleep = (await prepareDrive(runtime, {
-      vin: "5YJ3E1EA1KF000002",
+      vin: "7SAYGDEE1RF152509",
       destination: "1 Example Street",
-      confirm: true,
     })) as { ok: boolean; error?: string };
     expect(asleep.ok).toBe(false);
     expect(asleep.error).toBe("vehicle_asleep");

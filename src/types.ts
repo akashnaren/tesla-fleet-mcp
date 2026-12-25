@@ -69,6 +69,8 @@ export interface AppConfig {
   snapshotWebhookVehicles: string[] | undefined;
   snapshotFile: string | undefined;
   auditFile: string | undefined;
+  approvalSecret: string | undefined;
+  approvalFile: string | undefined;
 }
 
 interface JsonObject {

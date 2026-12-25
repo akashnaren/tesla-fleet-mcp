@@ -5,7 +5,7 @@ export const SAMPLE_VEHICLES = {
     {
       id: 101,
       vehicle_id: 201,
-      vin: "5YJ3E1EA1KF000001",
+      vin: "7SAYGDEE5PA042427",
       display_name: "2023 Model Y",
       state: "online",
       access_type: "OWNER",
@@ -14,8 +14,8 @@ export const SAMPLE_VEHICLES = {
     {
       id: 102,
       vehicle_id: 202,
-      vin: "5YJ3E1EA1KF000002",
-      display_name: "Roadster",
+      vin: "7SAYGDEE1RF152509",
+      display_name: "2024 Model Y",
       state: "asleep",
       access_type: "DRIVER",
       api_version: 71,
@@ -67,8 +67,13 @@ export function testEnv(overrides: Record<string, string> = {}): NodeJS.ProcessE
     TESLA_REGION: "na",
     TESLA_FLEET_API_BASE: "https://fleet.test",
     TESLA_AUTH_BASE: "https://auth.test",
+    TESLA_APPROVAL_SECRET: "approval-secret-test",
     ...overrides,
   };
+}
+
+export async function grantDadAccess(runtime: Runtime): Promise<void> {
+  await runtime.approvals.grantVehicleAccess("7SAYGDEE1RF152509");
 }
 
 export function createTestRuntime(

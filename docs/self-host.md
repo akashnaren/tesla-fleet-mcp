@@ -289,7 +289,9 @@ docker compose up -d
 }
 ```
 
-If a tool call omits `vehicle`, that client's `default_vehicle` is used, then `TESLA_DEFAULT_VEHICLE`.
+If a tool call omits `vehicle`, that client's `default_vehicle` is used, then `TESLA_DEFAULT_VEHICLE`, then `7SAYGDEE5PA042427`.
+
+Set `TESLA_APPROVAL_SECRET` to a value the bot never receives. Open `/approve` on the same HTTP host, enter that secret, and approve pending requests. Prefer Tailscale Serve on the tailnet over Funnel for `/approve`. Do not publish the approval secret in MCP client config.
 
 ## Share with family (same Tesla account)
 

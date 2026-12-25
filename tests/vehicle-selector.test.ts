@@ -7,20 +7,20 @@ const vehicles = SAMPLE_VEHICLES.response.map((item) => toVehicleSummary(item));
 
 describe("vehicle selector", () => {
   it("selects by VIN case-insensitively", () => {
-    expect(selectVehicle(vehicles, "5yj3e1ea1kf000001", undefined).display_name).toBe("2023 Model Y");
+    expect(selectVehicle(vehicles, "7saygdee5pa042427", undefined).display_name).toBe("2023 Model Y");
   });
 
   it("selects by exact display name", () => {
-    expect(selectVehicle(vehicles, "roadster", undefined).vin).toBe("5YJ3E1EA1KF000002");
+    expect(selectVehicle(vehicles, "2024 model y", undefined).vin).toBe("7SAYGDEE1RF152509");
   });
 
   it("selects by case-insensitive substring", () => {
-    expect(selectVehicle(vehicles, "2023 Model Y", undefined).vin).toBe("5YJ3E1EA1KF000001");
-    expect(selectVehicle(vehicles, "model y", undefined).vin).toBe("5YJ3E1EA1KF000001");
+    expect(selectVehicle(vehicles, "2023 Model Y", undefined).vin).toBe("7SAYGDEE5PA042427");
+    expect(selectVehicle(vehicles, "2023", undefined).vin).toBe("7SAYGDEE5PA042427");
   });
 
   it("uses TESLA_DEFAULT_VEHICLE when selector is omitted", () => {
-    expect(selectVehicle(vehicles, undefined, "Roadster").vin).toBe("5YJ3E1EA1KF000002");
+    expect(selectVehicle(vehicles, undefined, "2024 Model Y").vin).toBe("7SAYGDEE1RF152509");
   });
 
   it("fails clearly when a substring is ambiguous", () => {

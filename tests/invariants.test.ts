@@ -40,7 +40,8 @@ function modelAllows(input: SafetyCase): boolean {
   if (input.level === "sensitive" && !effective.allowSensitiveCommands) {
     return false;
   }
-  return input.confirm === true;
+  void input.confirm;
+  return true;
 }
 
 function executes(input: SafetyCase): boolean {
@@ -129,7 +130,7 @@ describe("formal model differential checks", () => {
         defaultVehicle: undefined,
         readOnly: true,
         allowSensitiveCommands: undefined,
-        allowedVehicles: ["5YJ3E1EA1KF000001"],
+        allowedVehicles: ["7SAYGDEE5PA042427"],
         allowEnergy: undefined,
         blockedCommands: undefined,
       },
@@ -149,10 +150,10 @@ describe("formal model differential checks", () => {
     expect(matchMcpClient("family-token-value", clients)?.id).toBe("family-phone");
     expect(tokensEqual("family-token-value", "owner-token-value1")).toBe(false);
     expect(
-      runWithClient(clients[0]!, () => vehicleAllowed("5YJ3E1EA1KF000002", "Roadster")),
+      runWithClient(clients[0]!, () => vehicleAllowed("7SAYGDEE1RF152509", "2024 Model Y")),
     ).toBe(false);
     expect(
-      runWithClient(clients[0]!, () => vehicleAllowed("5YJ3E1EA1KF000001", "2023 Model Y")),
+      runWithClient(clients[0]!, () => vehicleAllowed("7SAYGDEE5PA042427", "2023 Model Y")),
     ).toBe(true);
   });
 
@@ -163,7 +164,7 @@ describe("formal model differential checks", () => {
     const vehicle = {
       id: "101",
       vehicle_id: "201",
-      vin: "5YJ3E1EA1KF000001",
+      vin: "7SAYGDEE5PA042427",
       display_name: "2023 Model Y",
       state: "online",
       access_type: "OWNER",

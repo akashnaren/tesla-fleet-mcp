@@ -47,7 +47,7 @@ describe("proxy TLS and CA handling", () => {
     const baseUrl = `https://127.0.0.1:${address.port}`;
     const request = {
       method: "POST" as const,
-      path: "/api/1/vehicles/5YJ3E1EA1KF000001/command/door_lock",
+      path: "/api/1/vehicles/7SAYGDEE5PA042427/command/door_lock",
       body: {},
       token: "access-token-value",
       baseUrl,

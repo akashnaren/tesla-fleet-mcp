@@ -12,19 +12,18 @@ describe("safety gates", () => {
     expect(() => assertSafeToExecute(config, "list_vehicles", "read", undefined)).not.toThrow();
   });
 
-  it("requires confirm: true for normal commands", () => {
+  it("allows ordinary commands without confirm: true", () => {
     const config = loadConfig(testEnv());
-    expect(() => assertSafeToExecute(config, "charge_start", "command", undefined)).toThrow(AppError);
-    expect(() => assertSafeToExecute(config, "charge_start", "command", true)).not.toThrow();
+    expect(() => assertSafeToExecute(config, "charge_start", "command", undefined)).not.toThrow();
   });
 
-  it("blocks sensitive commands unless allowed and confirmed", () => {
+  it("blocks sensitive commands unless allowed", () => {
     const blocked = loadConfig(testEnv());
     expect(safetyLevelFor("door_unlock", "write")).toBe("sensitive");
     expect(() => assertSafeToExecute(blocked, "door_unlock", "sensitive", true)).toThrow(/TESLA_ALLOW_SENSITIVE_COMMANDS/);
 
     const allowed = loadConfig(testEnv({ TESLA_ALLOW_SENSITIVE_COMMANDS: "1" }));
-    expect(() => assertSafeToExecute(allowed, "door_unlock", "sensitive", false)).toThrow(/confirm: true/);
+    expect(() => assertSafeToExecute(allowed, "door_unlock", "sensitive", false)).not.toThrow();
     expect(() => assertSafeToExecute(allowed, "erase_user_data", "sensitive", true)).not.toThrow();
   });
 

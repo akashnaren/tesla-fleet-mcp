@@ -10,6 +10,7 @@ import {
 import { AUTH_BASE, fleetApiBaseFor, parseRegion } from "./regions.js";
 import { parseBlockedCommandList } from "./safety.js";
 import { AppError, type AppConfig } from "./types.js";
+import { MIN_APPROVAL_SECRET_LENGTH, OWNER_VIN } from "./vehicle-policy.js";
 
 function envFlag(value: string | undefined): boolean {
   if (!value) {
@@ -41,7 +42,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     proxyUrl: optional(env.TESLA_PROXY_URL)?.replace(/\/$/, ""),
     proxyCaFile: optional(env.TESLA_PROXY_CA),
     proxyInsecure: envFlag(env.TESLA_PROXY_INSECURE),
-    defaultVehicle: optional(env.TESLA_DEFAULT_VEHICLE),
+    defaultVehicle: optional(env.TESLA_DEFAULT_VEHICLE) ?? OWNER_VIN,
     readOnly: envFlag(env.TESLA_READ_ONLY),
     allowSensitiveCommands: envFlag(env.TESLA_ALLOW_SENSITIVE_COMMANDS),
     blockedCommands: assertKnownBlockedCommands(
@@ -71,7 +72,50 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     snapshotWebhookVehicles: parseWebhookVehicles(env.TESLA_SNAPSHOT_WEBHOOK_VEHICLES),
     snapshotFile: sidecarFileFromEnv(env, "TESLA_SNAPSHOT_FILE", "snapshots.json"),
     auditFile: sidecarFileFromEnv(env, "TESLA_AUDIT_FILE", "command-audit.jsonl"),
+    approvalSecret: approvalSecretFromEnv(env),
+    approvalFile: sidecarFileFromEnv(env, "TESLA_APPROVAL_FILE", "approvals.json"),
   };
+}
+
+function approvalSecretFromEnv(env: NodeJS.ProcessEnv): string | undefined {
+  const secret = optional(env.TESLA_APPROVAL_SECRET);
+  if (!secret) {
+    return undefined;
+  }
+  if (secret.length < MIN_APPROVAL_SECRET_LENGTH) {
+    throw new AppError(
+      "approval_secret_invalid",
+      `TESLA_APPROVAL_SECRET must be at least ${MIN_APPROVAL_SECRET_LENGTH} characters.`,
+    );
+  }
+  const mcpTokens = [
+    optional(env.MCP_AUTH_TOKEN),
+    ...mcpTokenValues(env.MCP_AUTH_TOKENS),
+  ].filter((value): value is string => Boolean(value));
+  if (mcpTokens.includes(secret)) {
+    throw new AppError(
+      "approval_secret_invalid",
+      "TESLA_APPROVAL_SECRET must not match an MCP bearer token.",
+    );
+  }
+  return secret;
+}
+
+function mcpTokenValues(raw: string | undefined): string[] {
+  if (!raw?.trim()) {
+    return [];
+  }
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) {
+      return [];
+    }
+    return parsed
+      .map((item) => (item && typeof item === "object" && "token" in item ? String((item as { token: unknown }).token) : ""))
+      .filter(Boolean);
+  } catch {
+    return [];
+  }
 }
 
 export function parseWebhookVehicles(value: string | undefined): string[] | undefined {
@@ -146,5 +190,9 @@ export function configHealth(config: AppConfig): Record<string, unknown> {
     vehicle_list_ttl_ms: config.vehicleListTtlMs,
     snapshot_webhook_configured: Boolean(config.snapshotWebhookUrl),
     snapshot_webhook_vehicle_filter: config.snapshotWebhookVehicles ?? null,
+    default_vehicle: config.defaultVehicle ?? null,
+    approval_configured: Boolean(config.approvalSecret),
+    owner_vin_suffix: "2427",
+    approval_vin_suffix: "2509",
   };
 }

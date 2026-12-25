@@ -15,7 +15,7 @@ describe("fleet client", () => {
     expect(vehicles[0]).toMatchObject({
       id: "101",
       vehicle_id: "201",
-      vin: "5YJ3E1EA1KF000001",
+      vin: "7SAYGDEE5PA042427",
       display_name: "2023 Model Y",
       state: "online",
       access_type: "OWNER",
@@ -29,17 +29,17 @@ describe("fleet client", () => {
     const { runtime, calls } = createTestRuntime(defaultFleetHandler, {
       TESLA_PROXY_URL: "https://proxy.test",
     });
-    await runtime.client.sendCommand("5YJ3E1EA1KF000001", "door_lock", {});
-    expect(calls.some((call) => call.url === "https://proxy.test/api/1/vehicles/5YJ3E1EA1KF000001/command/door_lock")).toBe(
+    await runtime.client.sendCommand("7SAYGDEE5PA042427", "door_lock", {});
+    expect(calls.some((call) => call.url === "https://proxy.test/api/1/vehicles/7SAYGDEE5PA042427/command/door_lock")).toBe(
       true,
     );
   });
 
   it("falls back to direct Fleet API when signing is not required", async () => {
     const { runtime, calls } = createTestRuntime(defaultFleetHandler);
-    await runtime.client.sendCommand("5YJ3E1EA1KF000001", "door_lock", {});
+    await runtime.client.sendCommand("7SAYGDEE5PA042427", "door_lock", {});
     expect(
-      calls.some((call) => call.url === "https://fleet.test/api/1/vehicles/5YJ3E1EA1KF000001/command/door_lock"),
+      calls.some((call) => call.url === "https://fleet.test/api/1/vehicles/7SAYGDEE5PA042427/command/door_lock"),
     ).toBe(true);
   });
 
@@ -50,10 +50,10 @@ describe("fleet client", () => {
       }
       return jsonResponse({ error: "vehicle_command_protocol_required" }, 422);
     });
-    await expect(runtime.client.sendCommand("5YJ3E1EA1KF000001", "door_lock", {})).rejects.toMatchObject({
+    await expect(runtime.client.sendCommand("7SAYGDEE5PA042427", "door_lock", {})).rejects.toMatchObject({
       code: "proxy_required",
     } satisfies Partial<AppError>);
-    await expect(runtime.client.sendCommand("5YJ3E1EA1KF000001", "door_lock", {})).rejects.toThrow(/TESLA_PROXY_URL/);
+    await expect(runtime.client.sendCommand("7SAYGDEE5PA042427", "door_lock", {})).rejects.toThrow(/TESLA_PROXY_URL/);
   });
 
   it("never returns tokens from tesla_status", async () => {
@@ -225,7 +225,7 @@ describe("fleet client", () => {
         TESLA_PROXY_URL: `https://127.0.0.1:${address.port}`,
         TESLA_PROXY_CA: certFile,
       });
-      await expect(trusted.runtime.client.sendCommand("5YJ3E1EA1KF000001", "door_lock", {})).resolves.toMatchObject({
+      await expect(trusted.runtime.client.sendCommand("7SAYGDEE5PA042427", "door_lock", {})).resolves.toMatchObject({
         response: { result: true },
       });
     } finally {

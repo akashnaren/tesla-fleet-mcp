@@ -109,7 +109,7 @@ describe("hardening invariants", () => {
     await expect(
       postHttp.request({
         method: "POST",
-        path: "/api/1/vehicles/5YJ3E1EA1KF000001/command/door_lock",
+        path: "/api/1/vehicles/7SAYGDEE5PA042427/command/door_lock",
         token: "access-token-value",
         baseUrl: "https://fleet.test",
         body: {},
@@ -125,7 +125,7 @@ describe("hardening invariants", () => {
     await expect(
       http.request({
         method: "POST",
-        path: "/api/1/vehicles/5YJ3E1EA1KF000001/command/door_lock",
+        path: "/api/1/vehicles/7SAYGDEE5PA042427/command/door_lock",
         token: "access-token-value",
         baseUrl: "https://fleet.test",
         body: {},
@@ -176,17 +176,17 @@ describe("hardening invariants", () => {
   it("evicts oldest snapshots when the in-memory cache is full", () => {
     const store = new SnapshotStore(2);
     const fetchedAt = new Date();
-    store.set(snapshotFromError(vehicle("5YJ3E1EA1KF000001"), fetchedAt, "cached_data_missing", "missing"));
-    store.set(snapshotFromError(vehicle("5YJ3E1EA1KF000002"), fetchedAt, "cached_data_missing", "missing"));
+    store.set(snapshotFromError(vehicle("7SAYGDEE5PA042427"), fetchedAt, "cached_data_missing", "missing"));
+    store.set(snapshotFromError(vehicle("7SAYGDEE1RF152509"), fetchedAt, "cached_data_missing", "missing"));
     store.set(snapshotFromError(vehicle("5YJ3E1EA1KF000003"), fetchedAt, "cached_data_missing", "missing"));
     expect(store.size()).toBe(2);
-    expect(store.get("5YJ3E1EA1KF000001")).toBeUndefined();
+    expect(store.get("7SAYGDEE5PA042427")).toBeUndefined();
     expect(store.get("5YJ3E1EA1KF000003")?.vin).toBe("5YJ3E1EA1KF000003");
   });
 
   it("rejects malformed VINs", () => {
     expect(() => assertVin("not-a-vin")).toThrow(/17-character VIN/);
-    expect(assertVin("5yj3e1ea1kf000001")).toBe("5YJ3E1EA1KF000001");
+    expect(assertVin("7saygdee5pa042427")).toBe("7SAYGDEE5PA042427");
   });
 });
 

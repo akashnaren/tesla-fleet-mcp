@@ -10,13 +10,14 @@ import {
   SAMPLE_VEHICLES,
   createTestRuntime,
   defaultFleetHandler,
+  grantDadAccess,
   jsonResponse,
   testEnv,
   type MockCall,
 } from "./helpers.js";
 
-const ONLINE_VIN = "5YJ3E1EA1KF000001";
-const ASLEEP_VIN = "5YJ3E1EA1KF000002";
+const ONLINE_VIN = "7SAYGDEE5PA042427";
+const ASLEEP_VIN = "7SAYGDEE1RF152509";
 const FAMILY_TOKEN = "family-token-value";
 
 describe("install and publishing readiness", () => {
@@ -85,10 +86,10 @@ describe("install and publishing readiness", () => {
 
     const snapshots = [
       snapshotFromCachedResponse(vehicle(ONLINE_VIN, "2023 Model Y"), { response: {} }, new Date()),
-      snapshotFromCachedResponse(vehicle(ASLEEP_VIN, "Roadster"), { response: {} }, new Date()),
+      snapshotFromCachedResponse(vehicle(ASLEEP_VIN, "2024 Model Y"), { response: {} }, new Date()),
     ].map((snapshot) => ({ ...snapshot, age_ms: 0, stale: false, cadence_ms: 1 }));
     expect(filterWebhookSnapshots(snapshots, [ONLINE_VIN]).map((item) => item.vin)).toEqual([ONLINE_VIN]);
-    expect(filterWebhookSnapshots(snapshots, ["roadster"]).map((item) => item.vin)).toEqual([ASLEEP_VIN]);
+    expect(filterWebhookSnapshots(snapshots, ["2024 model y"]).map((item) => item.vin)).toEqual([ASLEEP_VIN]);
   });
 
   it("blocks IPv4-mapped private webhook addresses and pins the checked DNS result", async () => {
@@ -137,6 +138,7 @@ describe("install and publishing readiness", () => {
       ]),
     });
     runtime.config.port = 0;
+    await grantDadAccess(runtime);
     await runtime.poller.tick();
     expect(runtime.snapshots.list()).toHaveLength(2);
 

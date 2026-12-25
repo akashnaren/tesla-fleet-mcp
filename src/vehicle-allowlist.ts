@@ -118,7 +118,8 @@ function filterArrayItem(item: unknown, allowlist: VehicleAllowlist, mode: Allow
   if (shouldDropRecord(record, allowlist, mode)) {
     return DROP;
   }
-  return filterValue(record, allowlist, mode === "products" ? "default" : mode, false, undefined);
+  const childMode = mode === "products" || mode === "charging" || mode === "account" ? "default" : mode;
+  return filterValue(record, allowlist, childMode, false, undefined);
 }
 
 function shouldDropRecord(record: Record<string, unknown>, allowlist: VehicleAllowlist, mode: AllowlistFilterMode): boolean {

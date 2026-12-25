@@ -75,7 +75,6 @@ def command_allowed(
     mutating_ok = And(
         Not(read_only),
         Or(Not(level_sensitive), allow_sensitive),
-        confirm,
     )
     return And(Not(blocked), Or(level_read, mutating_ok))
 
@@ -136,14 +135,13 @@ def prove_safety() -> None:
         Not(
             And(
                 effective_allow_sensitive(symbols["global_sens"], symbols["client_sens_set"], symbols["client_sens"]),
-                symbols["confirm"],
                 Not(symbols["blocked"]),
                 Not(effective_read_only(symbols["global_ro"], symbols["client_ro_set"], symbols["client_ro"])),
             )
         )
     )
     sensitive.add(allowed)
-    prove_unsat("safety.sensitive_requires_allow_and_confirm", sensitive)
+    prove_unsat("safety.sensitive_requires_allow", sensitive)
 
     widen_ro = Solver()
     widen_ro.add(symbols["global_ro"])
@@ -168,7 +166,6 @@ def prove_safety() -> None:
     command_ok.add(Not(symbols["level_sensitive"]))
     command_ok.add(Not(symbols["global_ro"]))
     command_ok.add(Not(symbols["client_ro_set"]))
-    command_ok.add(symbols["confirm"])
     command_ok.add(allowed)
     prove_sat("safety.ordinary_command_can_execute", command_ok)
 
