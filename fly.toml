@@ -13,6 +13,7 @@ primary_region = "iad"
 [env]
   MCP_TRANSPORT = "http"
   PORT = "3000"
+  MCP_BIND_HOST = "0.0.0.0"
   TESLA_REGION = "na"
   TESLA_TOKENS_FILE = "/data/tokens.json"
   TESLA_USAGE_FILE = "/data/usage.json"

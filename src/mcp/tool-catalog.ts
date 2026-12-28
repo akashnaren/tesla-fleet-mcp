@@ -69,6 +69,7 @@ export const REQUIRED_READ_TOOLS = [
   "energy_charge_history",
   "partner_public_key",
   "partner_telemetry_errors",
+  "partner_register",
   "tesla_status",
   ...REQUIRED_WORKFLOW_READ_TOOLS,
 ] as const;

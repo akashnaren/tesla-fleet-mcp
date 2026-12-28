@@ -46,7 +46,18 @@ export function assertEnergyAccess(): void {
   );
 }
 
-export function vehicleAllowed(vin: string, displayName: string): boolean {
+export function vehicleAllowed(vin: string, displayName: string, globalAllowed?: string[]): boolean {
+  if (globalAllowed?.length) {
+    const vinUpper = vin.toUpperCase();
+    const nameLower = displayName.toLowerCase();
+    const globallyAllowed = globalAllowed.some((entry) => {
+      const value = entry.trim();
+      return value.toUpperCase() === vinUpper || value.toLowerCase() === nameLower;
+    });
+    if (!globallyAllowed) {
+      return false;
+    }
+  }
   const allowed = getClientContext()?.allowedVehicles;
   if (!allowed?.length) {
     return true;

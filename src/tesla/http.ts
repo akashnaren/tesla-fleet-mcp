@@ -14,6 +14,7 @@ export interface TeslaRequest {
   token: string;
   baseUrl: string;
   accept?: string | undefined;
+  timeoutMs?: number | undefined;
 }
 
 export interface TeslaResponse {
@@ -110,9 +111,10 @@ export class TeslaHttp {
       init.body = JSON.stringify(input.body);
     }
 
+    const timeoutMs = input.timeoutMs ?? this.timeoutMs;
     const response = viaProxy
-      ? await this.proxyFetch(url, init)
-      : await this.upstreamFetch(url, init, `Tesla API request timed out for ${input.method} ${input.path}`);
+      ? await this.proxyFetch(url, init, timeoutMs)
+      : await this.upstreamFetch(url, init, `Tesla API request timed out for ${input.method} ${input.path}`, timeoutMs);
 
     const contentType = response.headers.get("content-type") ?? "";
     const headerMap: Record<string, string> = {};
@@ -182,28 +184,28 @@ export class TeslaHttp {
     }
   }
 
-  private async upstreamFetch(url: URL, init: RequestInit, timeoutMessage: string): Promise<Response> {
+  private async upstreamFetch(url: URL, init: RequestInit, timeoutMessage: string, timeoutMs = this.timeoutMs): Promise<Response> {
     if (!this.usingDefaultFetch) {
-      return fetchWithTimeout(this.fetchImpl, url, init, this.timeoutMs, "tesla_timeout", timeoutMessage);
+      return fetchWithTimeout(this.fetchImpl, url, init, timeoutMs, "tesla_timeout", timeoutMessage);
     }
     const agent = url.protocol === "http:" ? this.upstreamHttpAgent : this.upstreamHttpsAgent;
-    return nodeRequest(url, init, agent, this.timeoutMs, timeoutMessage);
+    return nodeRequest(url, init, agent, timeoutMs, timeoutMessage);
   }
 
-  private async proxyFetch(url: URL, init: RequestInit): Promise<Response> {
+  private async proxyFetch(url: URL, init: RequestInit, timeoutMs = this.timeoutMs): Promise<Response> {
     if (!this.usingDefaultFetch) {
       return fetchWithTimeout(
         this.fetchImpl,
         url,
         init,
-        this.timeoutMs,
+        timeoutMs,
         "tesla_timeout",
         PROXY_TIMEOUT_MESSAGE,
       );
     }
     await this.ensureProxyAgent();
     const agent = url.protocol === "http:" ? this.upstreamHttpAgent : this.proxyAgent;
-    return nodeRequest(url, init, agent, this.timeoutMs, PROXY_TIMEOUT_MESSAGE);
+    return nodeRequest(url, init, agent, timeoutMs, PROXY_TIMEOUT_MESSAGE);
   }
 
   private async ensureProxyAgent(): Promise<void> {

@@ -69,7 +69,8 @@ export const SENSITIVE_COMMANDS = [
   "share_invite_revoke",
   "fleet_telemetry_config_create",
   "fleet_telemetry_config_delete",
-] as const;
+  "partner_register",
+] as const
 
 export function safetyLevelFor(
   toolName: string,

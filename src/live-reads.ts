@@ -3,12 +3,14 @@ import { snapshotDataIsFresh } from "./freshness.js";
 import { assertVehicleDataEndpointsSafe, stripVehicleLocation } from "./location-guard.js";
 import type { Runtime } from "./runtime.js";
 import { serveSnapshot, snapshotFromCachedResponse, type ServedSnapshot } from "./snapshot-store.js";
+import { compactVehicleData } from "./compact-vehicle-data.js";
 import { AppError, type VehicleSummary } from "./types.js";
 
 export async function fetchOnDemandVehicleData(
   runtime: Runtime,
   vehicle: VehicleSummary,
   endpoints?: string,
+  options: { raw?: boolean } = {},
 ): Promise<unknown> {
   assertVehicleDataEndpointsSafe(endpoints);
   if (vehicle.state !== "online") {
@@ -23,7 +25,8 @@ export async function fetchOnDemandVehicleData(
       endpoints,
     });
     runtime.client.updateVehicleState(vehicle.vin, "online");
-    return stripVehicleLocation(data);
+    const stripped = stripVehicleLocation(data);
+    return options.raw === true ? stripped : compactVehicleData(stripped);
   } catch (error) {
     await runtime.usage.releaseLiveRead(quota.clientId);
     throw error;

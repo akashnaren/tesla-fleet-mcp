@@ -28,6 +28,13 @@ export function redactText(text: string): string {
   return text.replace(SECRET_VALUE_PATTERN, "[REDACTED]").replace(SECRET_ASSIGNMENT_PATTERN, "$1$2$3[REDACTED]$3");
 }
 
+export function redactError(error: unknown): string {
+  if (error instanceof Error) {
+    return redactText(`${error.message}${error.stack ? `\n${error.stack}` : ""}`);
+  }
+  return redactText(String(error));
+}
+
 export function containsSecret(value: unknown, secrets: readonly string[]): boolean {
   const haystack = JSON.stringify(value);
   return secrets.some((secret) => secret.length > 0 && haystack.includes(secret));

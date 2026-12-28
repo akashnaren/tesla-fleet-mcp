@@ -770,8 +770,8 @@ async function executeStep(runtime: Runtime, vin: string, step: PlannedStep): Pr
   return runtime.client.sendCommand(vin, command.apiCommand, command.toBody(step.args), { restOnly: command.restOnly });
 }
 
-const WAKE_WAIT_INTERVAL_MS = 500;
-const WAKE_WAIT_DEADLINE_MS = 20_000;
+const WAKE_WAIT_INTERVAL_MS = 250;
+const WAKE_WAIT_DEADLINE_MS = 12_000;
 
 export async function waitUntilVehicleOnline(
   runtime: Runtime,
@@ -780,13 +780,14 @@ export async function waitUntilVehicleOnline(
   options: { intervalMs?: number; deadlineMs?: number; sleep?: (ms: number) => Promise<void> } = {},
 ): Promise<void> {
   const intervalMs = options.intervalMs ?? WAKE_WAIT_INTERVAL_MS;
-  const deadlineMs = options.deadlineMs ?? WAKE_WAIT_DEADLINE_MS;
+  const deadlineMs = options.deadlineMs ?? runtime.config.wakeWaitDeadlineMs ?? WAKE_WAIT_DEADLINE_MS;
   const sleep = options.sleep ?? ((ms: number) => new Promise((resolve) => setTimeout(resolve, ms)));
   if (vehicleStateFromPayload(wakeResult) === "online") {
     runtime.client.updateVehicleState(vin, "online");
     return;
   }
   const deadline = Date.now() + deadlineMs;
+  let waitMs = intervalMs;
   while (Date.now() < deadline) {
     const vehicles = await runtime.client.listVehicles({ fresh: true });
     const match = vehicles.find((vehicle) => vehicle.vin.toUpperCase() === vin.toUpperCase());
@@ -794,7 +795,8 @@ export async function waitUntilVehicleOnline(
       runtime.client.updateVehicleState(vin, "online");
       return;
     }
-    await sleep(intervalMs);
+    await sleep(Math.min(waitMs, Math.max(0, deadline - Date.now())));
+    waitMs = Math.min(waitMs * 2, 2_000);
   }
   throw new AppError("vehicle_offline", "The vehicle did not come online before the wake-wait deadline.");
 }

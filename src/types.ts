@@ -29,6 +29,7 @@ export interface McpClientProfile {
   allowEnergy: boolean | undefined;
   blockedCommands: string[] | undefined;
   liveReadDailyCap?: number | undefined;
+  toolsets?: string[] | undefined;
 }
 
 export interface AppConfig {
@@ -70,6 +71,14 @@ export interface AppConfig {
   snapshotWebhookVehicles: string[] | undefined;
   snapshotFile: string | undefined;
   auditFile: string | undefined;
+  allowedVins: string[] | undefined;
+  vehicleNicknames: Record<string, string> | undefined;
+  toolsets: string[] | undefined;
+  telemetryReceiverEnabled: boolean;
+  telemetryReceiverToken: string | undefined;
+  bindHost: string;
+  wakeTimeoutMs: number;
+  wakeWaitDeadlineMs: number;
 }
 
 interface JsonObject {

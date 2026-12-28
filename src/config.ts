@@ -13,7 +13,9 @@ import {
 } from "./poller-schedule.js";
 import { AUTH_BASE, fleetApiBaseFor, parseRegion } from "./regions.js";
 import { parseBlockedCommandList } from "./safety.js";
+import { parseToolsets } from "./toolsets.js";
 import { AppError, type AppConfig } from "./types.js";
+import { loadXdgConfig, xdgConfigToEnv } from "./xdg-config.js";
 
 function envFlag(value: string | undefined): boolean {
   if (!value) {
@@ -29,6 +31,14 @@ function optional(value: string | undefined): string | undefined {
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
+  const fileEnv = xdgConfigToEnv(loadXdgConfig(env) ?? {});
+  const merged: NodeJS.ProcessEnv = { ...fileEnv };
+  for (const [key, value] of Object.entries(env)) {
+    if (value !== undefined && value !== "") {
+      merged[key] = value;
+    }
+  }
+  env = merged;
   const region = parseRegion(env.TESLA_REGION);
   const transportRaw = (env.MCP_TRANSPORT ?? "stdio").trim().toLowerCase();
   const transport = transportRaw === "http" ? "http" : "stdio";
@@ -45,7 +55,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     proxyUrl: optional(env.TESLA_PROXY_URL)?.replace(/\/$/, ""),
     proxyCaFile: optional(env.TESLA_PROXY_CA),
     proxyInsecure: envFlag(env.TESLA_PROXY_INSECURE),
-    defaultVehicle: optional(env.TESLA_DEFAULT_VEHICLE),
+    defaultVehicle: optional(env.TESLA_DEFAULT_VIN) ?? optional(env.TESLA_DEFAULT_VEHICLE),
     readOnly: envFlag(env.TESLA_READ_ONLY),
     allowSensitiveCommands: envFlag(env.TESLA_ALLOW_SENSITIVE_COMMANDS),
     blockedCommands: assertKnownBlockedCommands(
@@ -76,7 +86,51 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     snapshotWebhookVehicles: parseWebhookVehicles(env.TESLA_SNAPSHOT_WEBHOOK_VEHICLES),
     snapshotFile: sidecarFileFromEnv(env, "TESLA_SNAPSHOT_FILE", "snapshots.json"),
     auditFile: sidecarFileFromEnv(env, "TESLA_AUDIT_FILE", "command-audit.jsonl"),
+    allowedVins: parseAllowedVins(env.TESLA_ALLOWED_VINS),
+    vehicleNicknames: parseNicknames(env.TESLA_VEHICLE_NICKNAMES),
+    toolsets: parseToolsets(env.TESLA_TOOLSETS),
+    telemetryReceiverEnabled: envFlag(env.TESLA_TELEMETRY_RECEIVER),
+    telemetryReceiverToken: optional(env.TESLA_TELEMETRY_TOKEN),
+    bindHost: optional(env.MCP_BIND_HOST) ?? "127.0.0.1",
+    wakeTimeoutMs: parsePositiveInt(env.TESLA_WAKE_TIMEOUT_MS, 8_000),
+    wakeWaitDeadlineMs: parsePositiveInt(env.TESLA_WAKE_WAIT_DEADLINE_MS, 12_000),
   };
+}
+
+function parseAllowedVins(value: string | undefined): string[] | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  const trimmed = value.trim();
+  if (!trimmed) {
+    return undefined;
+  }
+  const vins = trimmed.split(",").map((item) => item.trim().toUpperCase()).filter(Boolean);
+  if (vins.length === 0) {
+    throw new AppError("allowed_vins_invalid", "TESLA_ALLOWED_VINS must be a comma-separated list of VINs.");
+  }
+  return vins;
+}
+
+function parseNicknames(value: string | undefined): Record<string, string> | undefined {
+  if (!value?.trim()) {
+    return undefined;
+  }
+  try {
+    const parsed = JSON.parse(value) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new Error("invalid");
+    }
+    const nicknames: Record<string, string> = {};
+    for (const [vin, name] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof name === "string" && name.trim()) {
+        nicknames[vin.trim().toUpperCase()] = name.trim();
+      }
+    }
+    return nicknames;
+  } catch {
+    throw new AppError("nicknames_invalid", "TESLA_VEHICLE_NICKNAMES must be a JSON object of VIN to nickname.");
+  }
 }
 
 export function parseWebhookVehicles(value: string | undefined): string[] | undefined {

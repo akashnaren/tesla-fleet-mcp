@@ -50,6 +50,7 @@ export class TeslaClient {
   private readonly dynamicState = new Map<string, DynamicState>();
   private listInflight: Promise<VehicleSummary[]> | undefined;
   private readonly cachedDataInflight = new Map<string, Promise<unknown>>();
+  private readonly getInflight = new Map<string, Promise<unknown>>();
 
   invalidateVehicleList(): void {
     this.identityCache = undefined;
@@ -74,9 +75,9 @@ export class TeslaClient {
   }
 
   async listVehicles(options: { fresh?: boolean } = {}): Promise<VehicleSummary[]> {
-    return (await this.fetchVehicleSummaries(options)).filter((vehicle) =>
-      vehicleAllowed(vehicle.vin, vehicle.display_name),
-    );
+    return (await this.fetchVehicleSummaries(options))
+      .map((vehicle) => applyNickname(vehicle, this.config.vehicleNicknames))
+      .filter((vehicle) => vehicleAllowed(vehicle.vin, vehicle.display_name, this.config.allowedVins));
   }
 
   async resolveVehicle(selector?: string, options: { fresh?: boolean } = {}): Promise<VehicleSummary> {
@@ -101,11 +102,14 @@ export class TeslaClient {
   }
 
   async assertVinAllowed(vin: string): Promise<void> {
+    const normalized = vin.trim().toUpperCase();
+    if (this.config.allowedVins?.length && !this.config.allowedVins.includes(normalized)) {
+      throw new AppError("vehicle_not_allowed", `Vehicle ${normalized} is not allowed for this server.`);
+    }
     if (!hasVehicleAllowlist()) {
       return;
     }
-    const normalized = vin.trim().toUpperCase();
-    if (vehicleAllowed(normalized, "")) {
+    if (vehicleAllowed(normalized, "", this.config.allowedVins)) {
       return;
     }
     const allowed = await this.allowedVinSet();
@@ -221,12 +225,21 @@ export class TeslaClient {
   }
 
   private async loadVehicleSummaries(): Promise<VehicleSummary[]> {
-    const data = await this.fleetGet("/api/1/vehicles");
-    const response = extractResponse(data);
-    const list = Array.isArray(response) ? response : [];
-    return list
-      .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === "object")
-      .map((item) => toVehicleSummary(item));
+    const vehicles: VehicleSummary[] = [];
+    for (let page = 1; page <= 20; page += 1) {
+      const data = await this.fleetGet("/api/1/vehicles", page === 1 ? undefined : { page, per_page: 100 });
+      const response = extractResponse(data);
+      const list = Array.isArray(response) ? response : [];
+      vehicles.push(
+        ...list
+          .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === "object")
+          .map((item) => toVehicleSummary(item)),
+      );
+      if (list.length < 100) {
+        break;
+      }
+    }
+    return vehicles;
   }
 
   async assertInvoiceAllowed(invoiceId: string): Promise<void> {
@@ -302,13 +315,26 @@ export class TeslaClient {
 
   async fleetGet(path: string, query?: Record<string, string | number | boolean | undefined>): Promise<unknown> {
     assertEnergyPathAllowed(path);
-    const result = await this.userRequest({
+    const key = `${path}?${JSON.stringify(query ?? {})}`;
+    const existing = this.getInflight.get(key);
+    if (existing) {
+      return existing;
+    }
+    const run = this.userRequest({
       method: "GET",
       path,
       query,
       baseUrl: this.config.fleetApiBase,
-    });
-    return result.data;
+    })
+      .then((result) => result.data)
+      .finally(() => {
+        if (this.getInflight.get(key) === run) {
+          this.getInflight.delete(key);
+        }
+      });
+    this.getInflight.set(key, run);
+    this.pruneInflight(this.getInflight);
+    return run;
   }
 
   async fleetGetBinary(
@@ -361,6 +387,18 @@ export class TeslaClient {
     return result.data;
   }
 
+  async partnerPost(path: string, body?: unknown): Promise<unknown> {
+    const token = await this.oauth.partnerToken();
+    const result = await this.http.request({
+      method: "POST",
+      path,
+      body: body ?? {},
+      token,
+      baseUrl: this.config.fleetApiBase,
+    });
+    return result.data;
+  }
+
   async partnerGet(path: string, query?: Record<string, string | number | boolean | undefined>): Promise<unknown> {
     const token = await this.oauth.partnerToken();
     const result = await this.http.request({
@@ -381,6 +419,7 @@ export class TeslaClient {
         path: `/api/1/vehicles/${encodeURIComponent(vin)}/wake_up`,
         body: {},
         baseUrl,
+        timeoutMs: this.config.wakeTimeoutMs,
       },
       Boolean(this.config.proxyUrl),
     );
@@ -441,6 +480,7 @@ export class TeslaClient {
       body?: unknown;
       baseUrl: string;
       accept?: string;
+      timeoutMs?: number;
     },
     viaProxy = false,
     retried = false,
@@ -629,6 +669,11 @@ function describeProxyReachability(ping: {
     status: ping.status ?? null,
     error: ping.error ?? null,
   };
+}
+
+function applyNickname(vehicle: VehicleSummary, nicknames: Record<string, string> | undefined): VehicleSummary {
+  const nickname = nicknames?.[vehicle.vin.toUpperCase()];
+  return nickname ? { ...vehicle, display_name: nickname } : vehicle;
 }
 
 function containsInvoiceId(data: unknown, invoiceId: string): boolean {

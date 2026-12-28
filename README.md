@@ -15,7 +15,7 @@ Vehicle identity is cached for `TESLA_VEHICLE_IDENTITY_TTL_MS` (default 20 minut
 | Read | Source | Wakes the car | Billed by Tesla |
 | --- | --- | --- | --- |
 | `get_vehicle_data_cached`, `get_vehicle_snapshot` | Last cached subset, refreshed when older than 2 minutes | No | No |
-| `get_vehicle_data` | Live `vehicle_data` while online | No | Yes |
+| `get_vehicle_data` | Live `vehicle_data` while online. Compact JSON by default; `raw: true` returns the full payload | No | Yes |
 | `get_vehicle_location` | Live `vehicle_data` with `location_data` | No | Yes |
 
 ## Safety tiers
@@ -26,7 +26,7 @@ The coded tool metadata table is the source of truth for tier, sensitivity, wake
 | --- | --- | --- |
 | `read` | `list_vehicles`, `get_vehicle`, `get_vehicle_data`, `get_vehicle_data_cached`, `get_vehicle_snapshot`, `get_vehicle_location`, `get_api_usage`, `fleet_status`, `mobile_enabled`, `nearby_charging_sites`, `recent_alerts`, `release_notes`, `service_data`, `service_history`, `service_history_visit`, `share_invites`, `vehicle_specs`, `warranty_details`, `drivers`, `fleet_telemetry_config_get`, `fleet_telemetry_error_vins`, `fleet_telemetry_errors`, `eligible_subscriptions`, `eligible_upgrades`, `options`, `user_me`, `user_region`, `user_feature_config`, `user_orders`, `charging_history`, `charging_invoice`, `charging_sessions`, `energy_products`, `energy_live_status`, `energy_site_info`, `energy_site_status`, `energy_charger_live_status`, `energy_backup_time_remaining`, `energy_tariff_rate`, `energy_calendar_history`, `energy_charge_history`, `partner_public_key`, `partner_telemetry_errors`, `tesla_status`, `fleet_summary`, `check_trip_readiness`, `check_overnight_readiness`, `estimate_charge_time`, `get_api_budget_report`, `get_charging_summary`, `get_command_audit_log` | No confirmation |
 | `command` | `energy_backup_reserve`, `energy_operation_mode`, `energy_storm_mode`, `energy_time_of_use_settings`, `energy_off_grid_vehicle_charging_reserve`, `energy_grid_import_export`, `prepare_for_departure`, `secure_vehicle`, `prepare_drive`, `wake_up`, `navigation_request`, `navigation_gps_request`, `navigation_sc_request`, `navigation_waypoints_request`, `media_toggle_playback`, `media_next_track`, `media_prev_track`, `media_next_fav`, `media_prev_fav`, `media_volume_down`, `media_volume_up`, `adjust_volume`, `auto_conditioning_start`, `auto_conditioning_stop`, `set_temps`, `set_preconditioning_max`, `set_cabin_overheat_protection`, `set_cop_temp`, `set_climate_keeper_mode`, `remote_seat_heater_request`, `remote_seat_cooler_request`, `remote_auto_seat_climate_request`, `remote_steering_wheel_heater_request`, `remote_steering_wheel_heat_level`, `set_bioweapon_mode`, `remote_auto_steering_wheel_heat_climate_request`, `charge_start`, `charge_stop`, `charge_port_door_close`, `set_charge_limit`, `set_charging_amps`, `charge_standard`, `charge_max_range`, `set_scheduled_charging`, `set_scheduled_departure`, `add_charge_schedule`, `remove_charge_schedule`, `add_precondition_schedule`, `remove_precondition_schedule`, `door_lock`, `sun_roof_control`, `flash_lights`, `honk_horn`, `set_sentry_mode`, `guest_mode`, `remote_boombox`, `schedule_software_update`, `cancel_software_update`, `set_vehicle_name`, `upcoming_calendar_entries` | `confirm: true` |
-| `sensitive` | `share_invite_create`, `share_invite_redeem`, `share_invite_revoke`, `drivers_remove`, `fleet_telemetry_config_create`, `fleet_telemetry_config_delete`, `charge_port_door_open`, `door_unlock`, `actuate_trunk`, `window_control`, `set_valet_mode`, `reset_valet_pin`, `speed_limit_activate`, `speed_limit_deactivate`, `speed_limit_set_limit`, `speed_limit_clear_pin`, `speed_limit_clear_pin_admin`, `parental_controls_activate`, `parental_controls_deactivate`, `parental_controls_enable_setting`, `parental_controls_set_speed_limit`, `parental_controls_clear_pin_admin`, `trigger_homelink`, `remote_start_drive`, `set_pin_to_drive`, `reset_pin_to_drive_pin`, `clear_pin_to_drive_admin`, `erase_user_data` | `TESLA_ALLOW_SENSITIVE_COMMANDS=1` and `confirm: true` |
+| `sensitive` | `share_invite_create`, `share_invite_redeem`, `share_invite_revoke`, `drivers_remove`, `fleet_telemetry_config_create`, `fleet_telemetry_config_delete`, `partner_register`, `charge_port_door_open`, `door_unlock`, `actuate_trunk`, `window_control`, `set_valet_mode`, `reset_valet_pin`, `speed_limit_activate`, `speed_limit_deactivate`, `speed_limit_set_limit`, `speed_limit_clear_pin`, `speed_limit_clear_pin_admin`, `parental_controls_activate`, `parental_controls_deactivate`, `parental_controls_enable_setting`, `parental_controls_set_speed_limit`, `parental_controls_clear_pin_admin`, `trigger_homelink`, `remote_start_drive`, `set_pin_to_drive`, `reset_pin_to_drive_pin`, `clear_pin_to_drive_admin`, `erase_user_data` | `TESLA_ALLOW_SENSITIVE_COMMANDS=1` and `confirm: true` |
 
 `sun_roof_control` with `state: "vent"` and `set_sentry_mode` with `on: false` are also sensitive. Workflow reads never wake the car. Compound writes pre-flight every underlying command with the same gates as the individual tools, then stop on the first car-side failure. Pre-flight is atomic; execution is not.
 
@@ -36,7 +36,7 @@ The coded tool metadata table is the source of truth for tier, sensitivity, wake
 
 ## Tool coverage
 
-The server registers 139 tools. Version 1.3.0 added service history, driver removal, share invite create, redeem, and revoke, fleet telemetry configuration writes, parental controls, and more energy site reads.
+The server registers 140 tools. Version 1.4.0 adds `partner_register`, an `init` wizard, XDG config, VIN allowlists, toolset profiles, and an optional telemetry receiver.
 
 - `share_invite_redeem` is refused for any client with `allowed_vehicles`, because the vehicle behind an invite code is unknown until Tesla accepts it. `share_invite_create` returns the share link to the caller; it is never written to logs or the audit log.
 - `fleet_telemetry_config_create` needs every VIN in `vins` to be allowed, and goes through `tesla-http-proxy` when `TESLA_PROXY_URL` is set so the proxy can sign the config.
@@ -47,7 +47,7 @@ The server registers 139 tools. Version 1.3.0 added service history, driver remo
 
 ## Quick start
 
-Node 22 or newer is required. Copy `.env.example` to `.env` and fill in secrets. Never commit tokens, client secrets, or private keys.
+Node 22 or newer is required. Run `npx tesla-fleet-mcp init` or copy `.env.example` to `.env`. Config lives in `~/.config/tesla-fleet-mcp/config.json` or `TESLA_CONFIG_PATH`, mode `0600`, outside git. Precedence is CLI flags, then environment variables, then the XDG file, then fail-closed defaults. Never commit tokens, client secrets, VINs, or private keys.
 
 A Tesla developer application, hosted public key, partner registration, and virtual-key pairing are required before commands work. Pairing and proxy setup are in [docs/self-host.md](docs/self-host.md).
 
@@ -79,10 +79,12 @@ Docker Compose on a Raspberry Pi or amd64 host is the primary path. Fly.io uses 
 
 ```bash
 cp .env.example .env
+# Put tls-cert.pem and mode 0600 tls-key.pem and fleet-key.pem in ./config
 docker compose up --build -d
+curl -fsS http://127.0.0.1:3000/healthz
 ```
 
-Set `MCP_TRANSPORT=http`. Authenticate `/mcp` with a bearer token of at least 16 characters. Share one server with several people by setting `MCP_AUTH_TOKENS` or `MCP_AUTH_TOKENS_FILE`. `MCP_AUTH_TOKEN` remains the single-client fallback. `tesla-fleet-mcp client add|list|revoke` writes the tokens file.
+Compose reads secrets from `.env` and starts MCP with `tesla-http-proxy`. The image runs as `node`. The server binds `127.0.0.1` unless `MCP_BIND_HOST` is set. Compose sets `MCP_BIND_HOST=0.0.0.0` inside the container and still publishes `127.0.0.1:3000`. Put reverse-proxy and Funnel hostnames in `MCP_ALLOWED_ORIGINS`. Authenticate `/mcp` with a bearer token of at least 16 characters. `/healthz` reports process readiness and proxy reachability. Key generation and OAuth are in [docs/self-host.md](docs/self-host.md).
 
 ```bash
 MCP_AUTH_TOKENS=[{"id":"family-phone","token":"replace-with-16plus-chars","read_only":true},{"id":"owner-laptop","token":"replace-with-another-16plus","allow_sensitive_commands":false}]

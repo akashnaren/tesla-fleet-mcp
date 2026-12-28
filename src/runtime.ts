@@ -7,7 +7,7 @@ import { VehiclePoller } from "./poller.js";
 import { SnapshotStore } from "./snapshot-store.js";
 import { TeslaClient } from "./tesla/client.js";
 import { TeslaHttp } from "./tesla/http.js";
-import type { AppConfig } from "./types.js";
+import { AppError, type AppConfig } from "./types.js";
 import { UsageStore } from "./usage-store.js";
 
 export interface Runtime {
@@ -67,6 +67,9 @@ export function createRuntime(
     http,
   } as Runtime;
   runtime.poller = new VehiclePoller(runtime, fetchImpl);
+  if (runtime.config.telemetryReceiverEnabled && !runtime.config.telemetryReceiverToken) {
+    throw new AppError("telemetry_unconfigured", "TESLA_TELEMETRY_RECEIVER=1 requires TESLA_TELEMETRY_TOKEN.");
+  }
   return runtime;
 }
 
