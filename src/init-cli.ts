@@ -6,13 +6,17 @@ import { defaultConfigPath, writeXdgConfig, type XdgConfigFile } from "./xdg-con
 import type { Runtime } from "./runtime.js";
 import { AppError } from "./types.js";
 
-export async function runInitCli(runtime: Runtime, argv: string[]): Promise<void> {
+export async function runInitCli(
+  runtime: Runtime,
+  argv: string[],
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<void> {
   const nonInteractive = argv.includes("--non-interactive");
-  const configPath = flag(argv, "--config") ?? defaultConfigPath(process.env);
+  const configPath = flag(argv, "--config") ?? defaultConfigPath(env);
   const tokensFile = flag(argv, "--tokens-file") ?? join(configPath, "..", "tokens.json");
 
   const answers = nonInteractive
-    ? nonInteractiveAnswers(argv, tokensFile)
+    ? nonInteractiveAnswers(argv, tokensFile, runtime, env)
     : await interactiveAnswers(runtime, tokensFile);
 
   if (answers.code) {
@@ -109,12 +113,17 @@ async function interactiveAnswers(runtime: Runtime, tokensFile: string): Promise
   }
 }
 
-function nonInteractiveAnswers(argv: string[], tokensFile: string): InitAnswers {
-  const clientId = flag(argv, "--client-id") ?? process.env.TESLA_CLIENT_ID;
+function nonInteractiveAnswers(
+  argv: string[],
+  tokensFile: string,
+  runtime: Runtime,
+  env: NodeJS.ProcessEnv,
+): InitAnswers {
+  const clientId = flag(argv, "--client-id") ?? env.TESLA_CLIENT_ID ?? runtime.config.clientId;
   if (!clientId) {
     throw new AppError("missing_client_id", "TESLA_CLIENT_ID is required.");
   }
-  const allowed = (flag(argv, "--allowed-vins") ?? "")
+  const allowed = (flag(argv, "--allowed-vins") ?? env.TESLA_ALLOWED_VINS ?? runtime.config.allowedVins?.join(",") ?? "")
     .split(",")
     .map((item) => item.trim().toUpperCase())
     .filter(Boolean);
@@ -122,24 +131,30 @@ function nonInteractiveAnswers(argv: string[], tokensFile: string): InitAnswers 
   const nicknames = nicknamesRaw ? (JSON.parse(nicknamesRaw) as Record<string, string>) : {};
   return {
     clientId,
-    ...(flag(argv, "--client-secret") || process.env.TESLA_CLIENT_SECRET
-      ? { clientSecret: flag(argv, "--client-secret") ?? process.env.TESLA_CLIENT_SECRET }
+    ...(flag(argv, "--client-secret") || env.TESLA_CLIENT_SECRET || runtime.config.clientSecret
+      ? { clientSecret: flag(argv, "--client-secret") ?? env.TESLA_CLIENT_SECRET ?? runtime.config.clientSecret }
       : {}),
-    region: flag(argv, "--region") ?? process.env.TESLA_REGION ?? "na",
+    region: flag(argv, "--region") ?? env.TESLA_REGION ?? runtime.config.region ?? "na",
     tokensFile: flag(argv, "--tokens-file") ?? tokensFile,
-    ...(flag(argv, "--proxy-url") ? { proxyUrl: flag(argv, "--proxy-url") } : {}),
+    ...(flag(argv, "--proxy-url") || runtime.config.proxyUrl
+      ? { proxyUrl: flag(argv, "--proxy-url") ?? runtime.config.proxyUrl }
+      : {}),
     ...(flag(argv, "--code") ? { code: flag(argv, "--code") } : {}),
     redirectUri: flag(argv, "--redirect-uri") ?? DEFAULT_REDIRECT_URI,
     allowedVins: allowed,
     nicknames,
-    ...(flag(argv, "--default-vin") ? { defaultVin: flag(argv, "--default-vin") } : {}),
+    ...(flag(argv, "--default-vin") || env.TESLA_DEFAULT_VIN || runtime.config.defaultVehicle
+      ? { defaultVin: flag(argv, "--default-vin") ?? env.TESLA_DEFAULT_VIN ?? runtime.config.defaultVehicle }
+      : {}),
     readOnly: argv.includes("--read-only") || !argv.includes("--read-write"),
     allowSensitive: argv.includes("--allow-sensitive"),
     blockedCommands: (flag(argv, "--blocked-commands") ?? "actuate_trunk,remote_start_drive")
       .split(",")
       .map((item) => item.trim())
       .filter(Boolean),
-    toolsets: (flag(argv, "--toolsets") ?? "full").split(",").map((item) => item.trim()),
+    toolsets: (flag(argv, "--toolsets") ?? env.TESLA_TOOLSETS ?? runtime.config.toolsets?.join(",") ?? "full")
+      .split(",")
+      .map((item) => item.trim()),
     skipDiscover: argv.includes("--skip-discover") || allowed.length > 0,
   };
 }

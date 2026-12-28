@@ -154,7 +154,7 @@ export function registerTools(server: McpServer, runtime: Runtime): void {
           (snapshot) =>
             snapshot &&
             allowed.some((item) => item.vin === snapshot.vin) &&
-            vehicleAllowed(snapshot.vin, snapshot.display_name),
+            vehicleAllowed(snapshot.vin, snapshot.display_name, config.allowedVins),
         );
       }),
   );
@@ -555,7 +555,7 @@ async function allowedSnapshotCount(runtime: Runtime): Promise<number> {
     .filter(
       (snapshot) =>
         allowed.some((vehicle) => vehicle.vin === snapshot.vin) &&
-        vehicleAllowed(snapshot.vin, snapshot.display_name),
+        vehicleAllowed(snapshot.vin, snapshot.display_name, runtime.config.allowedVins),
     ).length;
 }
 

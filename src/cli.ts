@@ -36,7 +36,10 @@ async function main(): Promise<void> {
   }
 
   if (argv[0] === "init") {
-    await runInitCli(runtime, argv.slice(1));
+    const raw = process.argv.slice(2);
+    const initIndex = raw.indexOf("init");
+    const initArgv = initIndex >= 0 ? [...raw.slice(0, initIndex), ...raw.slice(initIndex + 1)] : argv.slice(1);
+    await runInitCli(runtime, initArgv, env);
     return;
   }
 

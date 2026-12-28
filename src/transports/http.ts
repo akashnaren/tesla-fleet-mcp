@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { assertHttpAuthConfigured, loadMcpClients, matchMcpClient } from "../auth/mcp-clients.js";
@@ -133,14 +133,14 @@ async function handle(
     return;
   }
 
-  if (url.pathname === "/telemetry") {
-    await handleTelemetryPush(runtime, req, res);
-    return;
-  }
-
   if (!hostAllowed(req, runtime.config.mcpAllowedOrigins)) {
     res.writeHead(403, { "content-type": "application/json" });
     res.end(JSON.stringify({ error: "forbidden_host" }));
+    return;
+  }
+
+  if (url.pathname === "/telemetry") {
+    await handleTelemetryPush(runtime, req, res);
     return;
   }
 
@@ -172,13 +172,13 @@ async function handle(
   if (!client) {
     recordAuthFailure(ip);
     if (presented) {
-      recordAuthFailure(`token:${presented.slice(0, 12)}`);
+      recordAuthFailure(tokenFailureKey(presented));
     }
     res.writeHead(401, { "content-type": "application/json", "www-authenticate": "Bearer" });
     res.end(JSON.stringify({ error: "unauthorized" }));
     return;
   }
-  if (presented && authFailures.isLimited(`token:${presented.slice(0, 12)}`)) {
+  if (presented && authFailures.isLimited(tokenFailureKey(presented))) {
     res.writeHead(429, { "content-type": "application/json" });
     res.end(JSON.stringify({ error: "rate_limited" }));
     return;
@@ -448,6 +448,10 @@ function isRateLimited(ip: string): boolean {
 
 function recordAuthFailure(ip: string): void {
   authFailures.record(ip);
+}
+
+function tokenFailureKey(token: string): string {
+  return `token:${createHash("sha256").update(token).digest("hex")}`;
 }
 
 export function authRateLimiterSize(): number {
