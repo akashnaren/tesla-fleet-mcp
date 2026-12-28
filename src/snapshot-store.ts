@@ -1,6 +1,7 @@
 import { readJsonFile, writeFileAtomic } from "./atomic-json.js";
 import { pollerIntervalMs, snapshotIsStale } from "./poller-schedule.js";
 import type { AppConfig, VehicleSummary } from "./types.js";
+import { labeledUnitsFromSnapshot, type LabeledUnits } from "./units.js";
 
 type CachedBlockName = "charge_state" | "climate_state" | "gui_settings" | "vehicle_state";
 
@@ -24,6 +25,7 @@ export interface ServedSnapshot extends VehicleSnapshot {
   age_ms: number;
   stale: boolean;
   cadence_ms: number;
+  units: LabeledUnits;
 }
 
 const DEFAULT_SNAPSHOT_MAX = 64;
@@ -187,6 +189,7 @@ export function serveSnapshot(snapshot: VehicleSnapshot, config: AppConfig, now:
     age_ms: ageMs,
     stale: !Number.isFinite(fetchedAtMs) || snapshotIsStale(fetchedAtMs, now.getTime(), cadenceMs),
     cadence_ms: cadenceMs,
+    units: labeledUnitsFromSnapshot(snapshot),
   };
 }
 

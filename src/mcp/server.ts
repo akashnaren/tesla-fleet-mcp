@@ -11,7 +11,7 @@ const EMPTY_INPUT_SCHEMA = { type: "object", properties: {} };
 export function createMcpServer(runtime: Runtime): McpServer {
   const server = new McpServer({
     name: "tesla-fleet",
-    version: "1.4.0",
+    version: "1.5.0",
   });
   registerTools(server, runtime);
   registerResourcesAndPrompts(server, runtime);
@@ -52,12 +52,16 @@ function compactAnnotations(annotations: ToolAnnotations | undefined): Partial<T
     return undefined;
   }
   if (annotations.readOnlyHint) {
-    return { readOnlyHint: true };
+    return {
+      readOnlyHint: true,
+      ...(annotations.openWorldHint === false ? { openWorldHint: false } : {}),
+    };
   }
   return {
     readOnlyHint: false,
     destructiveHint: annotations.destructiveHint,
     ...(annotations.idempotentHint ? { idempotentHint: true } : {}),
+    ...(annotations.openWorldHint === false ? { openWorldHint: false } : {}),
   };
 }
 
@@ -74,5 +78,10 @@ function compactInputSchema(schema: unknown): Record<string, unknown> {
   }
   const json = z.toJSONSchema(schema as z.ZodType, { target: "draft-7", io: "input" }) as Record<string, unknown>;
   delete json.$schema;
-  return JSON.parse(JSON.stringify(json, dropSafeIntegerBounds)) as Record<string, unknown>;
+  const compacted = JSON.parse(JSON.stringify(json, dropSafeIntegerBounds)) as Record<string, unknown>;
+  const properties = compacted.properties;
+  if (properties && typeof properties === "object" && "vehicle" in properties && "vin" in properties) {
+    delete (properties as Record<string, unknown>).vin;
+  }
+  return compacted;
 }

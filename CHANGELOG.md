@@ -1,5 +1,26 @@
 # Changelog
 
+## 1.5.0 (upcoming)
+
+### Added
+
+- `tesla-fleet-mcp doctor` checks config permissions, env precedence, proxy and OAuth reachability, and VIN allowlist sanity.
+- `tesla-fleet-mcp print-config` prints Claude Desktop, Cursor, and ChatGPT/Codex snippets with secrets redacted.
+- MCP registry `server.json` matching the packaged version.
+- Structured MCP errors with `code`, `message`, `hint`, and `retryable`.
+- `structuredContent` on key read and status tools.
+- Labeled units for `% SoC`, miles, km, °C, and °F on cached and compact vehicle reads.
+
+### Fixed
+
+- `init --allowed-vins=VIN` and other `--flag=value` forms parse the same as the space-separated form.
+- Leak check also flags tailnet hostnames and IDs.
+
+### Changed
+
+- README is a short onboard path. Safety, setup, and tool tables moved to `docs/`.
+- When exactly one allowed car is on the account, vehicle tools can omit `vehicle` or `vin`.
+
 ## 1.4.0 (upcoming)
 
 ### Added

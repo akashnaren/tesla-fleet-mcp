@@ -17,7 +17,7 @@ import {
   type CachedVehicleFields,
 } from "./cached-fields.js";
 import { COMMANDS } from "./commands.js";
-import { errorResult, jsonResult } from "./result.js";
+import { errorResult, jsonResult, structuredResult } from "./result.js";
 import { confirmField, latField, lonField, optionalLatField, optionalLonField, vehicleField } from "./schemas.js";
 import { REQUIRED_WORKFLOW_COMMAND_TOOLS, REQUIRED_WORKFLOW_READ_TOOLS } from "./tool-catalog.js";
 import { metadataFor } from "./tool-metadata.js";
@@ -59,7 +59,13 @@ export function registerWorkflowTools(server: McpServer, runtime: Runtime): void
   server.registerTool(
     "fleet_summary",
     { description: metadataFor("fleet_summary").description, annotations: metadataFor("fleet_summary").annotations },
-    async () => runTool(() => fleetSummary(runtime)),
+    async () => {
+      try {
+        return structuredResult(await fleetSummary(runtime));
+      } catch (error) {
+        return errorResult(error);
+      }
+    },
   );
 
   server.registerTool(
@@ -911,7 +917,9 @@ function summarizeVehicle(view: CachedVehicleView): Record<string, unknown> {
     display_name: view.vehicle.display_name,
     state: view.vehicle.state,
     battery_level: fields?.battery_level ?? null,
+    battery_level_percent: fields?.battery_level ?? null,
     rated_range_miles: fields?.rated_range_miles ?? null,
+    rated_range_km: fields?.rated_range_miles == null ? null : Math.round(fields.rated_range_miles * 1.609344 * 10) / 10,
     charging_state: fields?.charging_state ?? null,
     charge_limit_soc: fields?.charge_limit_soc ?? null,
     plugged_in: fields?.plugged_in ?? null,
@@ -922,6 +930,7 @@ function summarizeVehicle(view: CachedVehicleView): Record<string, unknown> {
     inside_temp_c: fields?.inside_temp_c ?? null,
     software_version: fields?.software_version ?? null,
     odometer_miles: fields?.odometer_miles ?? null,
+    odometer_km: fields?.odometer_miles == null ? null : Math.round(fields.odometer_miles * 1.609344 * 10) / 10,
     snapshot_age_seconds: view.snapshot_age_seconds,
     stale: view.stale,
     cache_error: view.cache_error,

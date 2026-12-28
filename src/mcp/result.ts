@@ -1,6 +1,34 @@
 import { AppError } from "../types.js";
 import { redactSecrets, redactText } from "../redact.js";
 
+export interface StructuredError {
+  [key: string]: unknown;
+  error: string;
+  code: string;
+  message: string;
+  hint: string;
+  retryable: boolean;
+  details: unknown;
+}
+
+const HINTS: Record<string, string> = {
+  confirm_required: "Ask the operator, then retry with confirm: true.",
+  sensitive_blocked: "Set TESLA_ALLOW_SENSITIVE_COMMANDS=1 and pass confirm: true.",
+  read_only: "This server is read-only. Unset TESLA_READ_ONLY to allow writes.",
+  command_blocked: "This tool is blocked by TESLA_BLOCKED_COMMANDS or the client profile.",
+  proxy_required: "Set TESLA_PROXY_URL to tesla-http-proxy before sending signed commands.",
+  vehicle_required: "Pass vehicle or vin, or leave exactly one allowed car on the account.",
+  vehicle_ambiguous: "Pass a full VIN or a unique nickname. Do not guess among matches.",
+  vehicle_not_found: "Use list_vehicles and pass a VIN, nickname, or display name from that list.",
+  vehicle_not_allowed: "Use a VIN allowed by TESLA_ALLOWED_VINS or the client allowlist.",
+  vehicle_offline: "Wait until the car is online. Cached reads never wake the car.",
+  live_read_cap: "Wait for the next UTC day or use a cached read.",
+  invalid_vin: "Pass a 17-character VIN.",
+  partner_domain_required: "Pass domain or set TESLA_PARTNER_DOMAIN.",
+};
+
+const RETRYABLE = new Set(["vehicle_offline", "timeout", "rate_limited", "tesla_unavailable"]);
+
 export function jsonResult(data: unknown): {
   content: Array<{ type: "text"; text: string }>;
 } {
@@ -10,30 +38,59 @@ export function jsonResult(data: unknown): {
   };
 }
 
+export function structuredResult(data: unknown): {
+  content: Array<{ type: "text"; text: string }>;
+  structuredContent: Record<string, unknown>;
+} {
+  const redacted = redactSecrets(data);
+  const structured =
+    redacted && typeof redacted === "object" && !Array.isArray(redacted)
+      ? (redacted as Record<string, unknown>)
+      : { value: redacted };
+  return {
+    content: [{ type: "text", text: JSON.stringify(redacted) }],
+    structuredContent: structured,
+  };
+}
+
 export function errorResult(error: unknown): {
   isError: true;
   content: Array<{ type: "text"; text: string }>;
+  structuredContent: StructuredError;
 } {
+  const payload = structuredError(error);
+  return {
+    isError: true,
+    content: [{ type: "text", text: JSON.stringify(payload) }],
+    structuredContent: payload,
+  };
+}
+
+export function structuredError(error: unknown): StructuredError {
   if (error instanceof AppError) {
+    const code = error.code;
+    const redacted = redactSecrets({
+      message: redactText(error.message),
+      hint: HINTS[code] ?? "Fix the inputs or config named in the message, then retry if retryable is true.",
+      retryable: RETRYABLE.has(code) || error.details?.retryable === true,
+      details: error.details ?? null,
+    }) as Pick<StructuredError, "message" | "hint" | "retryable" | "details">;
     return {
-      isError: true,
-      content: [
-        {
-          type: "text",
-          text: JSON.stringify(
-            redactSecrets({
-              error: error.code,
-              message: redactText(error.message),
-              details: error.details ?? null,
-            }),
-          ),
-        },
-      ],
+      error: code,
+      code,
+      message: redacted.message,
+      hint: redacted.hint,
+      retryable: redacted.retryable,
+      details: redacted.details,
     };
   }
   const message = redactText(error instanceof Error ? error.message : String(error));
   return {
-    isError: true,
-    content: [{ type: "text", text: JSON.stringify({ error: "internal_error", message }) }],
+    error: "internal_error",
+    code: "internal_error",
+    message,
+    hint: "Retry if the failure looks transient. Do not retry writes without a fresh confirm.",
+    retryable: false,
+    details: null,
   };
 }

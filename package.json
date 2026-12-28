@@ -1,6 +1,6 @@
 {
   "name": "tesla-fleet-mcp",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "description": "Portable Tesla Fleet API Agent Plugin and MCP server",
   "type": "module",
   "license": "MIT",
@@ -15,6 +15,7 @@
     "dist",
     "plugin.json",
     "mcp.json",
+    "server.json",
     "skills",
     "scripts/start-stdio.mjs",
     "bin/tesla-fleet-mcp",

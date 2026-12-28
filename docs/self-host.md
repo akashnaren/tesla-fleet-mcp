@@ -268,7 +268,7 @@ cloudflared tunnel --url http://127.0.0.1:3000
 
 That command prints a temporary `*.trycloudflare.com` URL. The hostname changes every time the Quick Tunnel restarts. Use a named tunnel for a stable hostname.
 
-After you know the real public hostname, set `MCP_ALLOWED_ORIGINS` in `.env` to that hostname, for example `device.tailnet.ts.net` or `mcp.example.com`. Set `MCP_TRUST_PROXY=1` so rate limiting can use `CF-Connecting-IP`, `Fly-Client-IP`, or `X-Forwarded-For`. Leave it unset to use the socket address. Restart Compose so the container picks up the new origin:
+After you know the real public hostname, set `MCP_ALLOWED_ORIGINS` in `.env` to that hostname, for example `mcp.example.ts.net` or `mcp.example.com`. Set `MCP_TRUST_PROXY=1` so rate limiting can use `CF-Connecting-IP`, `Fly-Client-IP`, or `X-Forwarded-For`. Leave it unset to use the socket address. Restart Compose so the container picks up the new origin:
 
 ```bash
 docker compose up -d

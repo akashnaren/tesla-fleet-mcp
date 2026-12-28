@@ -68,10 +68,10 @@ describe("optimization regressions", () => {
     expect(Object.keys(TOOL_METADATA).length).toBeGreaterThanOrEqual(115);
     expect(ALL_TOOL_NAMES).toHaveLength(140);
     expect(Object.keys(TOOL_METADATA)).toHaveLength(140);
-    const readme = await readFile(join(root, "README.md"), "utf8");
-    expect(readme).toContain(readmeTierTable());
+    const safety = await readFile(join(root, "docs/safety.md"), "utf8");
+    expect(safety).toContain(readmeTierTable());
     for (const name of ALL_TOOL_NAMES) {
-      expect(readme).toContain(`\`${name}\``);
+      expect(safety).toContain(`\`${name}\``);
     }
   });
 
@@ -206,16 +206,25 @@ describe("optimization regressions", () => {
   it("keeps markdown consolidated to README, CHANGELOG, SECURITY, self-host, and SKILL", async () => {
     const { readdir } = await import("node:fs/promises");
     const docs = await readdir(join(root, "docs"));
-    expect(docs).toEqual(["self-host.md"]);
+    expect(docs.sort()).toEqual(["safety.md", "self-host.md", "setup.md", "tools.md"]);
     const skill = await readFile(join(root, "skills/tesla-fleet/SKILL.md"), "utf8");
     expect(skill.split("\n").filter((line) => line.trim()).length).toBeLessThanOrEqual(16);
     expect(skill).toMatch(/2 minutes/);
-    expect(skill).toMatch(/VIN, exact display name, or case-insensitive substring/);
+    expect(skill).toMatch(/VIN, nickname, exact display name, or case-insensitive substring/);
     expect(skill).toMatch(/allowed_vehicles/);
   });
 
   it("contains no personal host paths or real-looking secrets in tracked docs", async () => {
-    const files = ["README.md", "CHANGELOG.md", "SECURITY.md", "docs/self-host.md", "skills/tesla-fleet/SKILL.md"];
+    const files = [
+      "README.md",
+      "CHANGELOG.md",
+      "SECURITY.md",
+      "docs/self-host.md",
+      "docs/safety.md",
+      "docs/setup.md",
+      "docs/tools.md",
+      "skills/tesla-fleet/SKILL.md",
+    ];
     for (const file of files) {
       const text = await readFile(join(root, file), "utf8");
       expect(text).not.toMatch(/\/home\/box|\/home\/pi/);
@@ -407,9 +416,9 @@ describe("optimization regressions", () => {
       });
       const calledText = await called.text();
       const calledBody = JSON.parse(calledText) as { result?: { structuredContent?: unknown; content?: Array<{ text?: string }> } };
-      expect(calledBody.result?.structuredContent).toBeUndefined();
+      expect(calledBody.result?.structuredContent).toBeTruthy();
       expect(calledBody.result?.content?.[0]?.text).toBeTruthy();
-      expect(Buffer.byteLength(calledText)).toBeLessThan(1_798);
+      expect(Buffer.byteLength(calledText)).toBeLessThan(8_000);
     } finally {
       await new Promise<void>((resolve, reject) => {
         server.close((error) => (error ? reject(error) : resolve()));

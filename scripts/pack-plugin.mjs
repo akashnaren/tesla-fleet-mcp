@@ -26,6 +26,7 @@ const copies = [
   "dist",
   "plugin.json",
   "mcp.json",
+  "server.json",
   "skills",
   "scripts/start-stdio.mjs",
   "bin/tesla-fleet-mcp",

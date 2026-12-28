@@ -14,7 +14,7 @@ import { assertVin } from "../vehicle-selector.js";
 import { registerAccountWriteTools } from "./account-tools.js";
 import { executeVehicleCommand } from "./command-exec.js";
 import { COMMANDS, commandInputSchema } from "./commands.js";
-import { errorResult, jsonResult } from "./result.js";
+import { errorResult, jsonResult, structuredResult } from "./result.js";
 import { confirmField, endpointsField, parseVehicleDataEndpoints, resourceIdField, vehicleField } from "./schemas.js";
 import {
   REQUIRED_READ_TOOLS,
@@ -45,15 +45,33 @@ function toolConfig<T extends z.ZodRawShape | undefined = undefined>(
 
 export function registerTools(server: McpServer, runtime: Runtime): void {
   const allowed = mergedToolsets(runtime.config.toolsets, getClientContext()?.toolsets);
-  if (allowed) {
-    const original = server.registerTool.bind(server);
-    server.registerTool = ((name: string, ...rest: unknown[]) => {
-      if (!allowed.has(name)) {
-        return undefined as never;
+  const original = server.registerTool.bind(server);
+  server.registerTool = ((name: string, config: Record<string, unknown>, handler: (...args: unknown[]) => unknown) => {
+    if (allowed && !allowed.has(name)) {
+      return undefined as never;
+    }
+    const inputSchema = config?.inputSchema;
+    const nextConfig =
+      inputSchema && typeof inputSchema === "object" && "vehicle" in inputSchema && !("vin" in inputSchema)
+        ? {
+            ...config,
+            inputSchema: {
+              ...(inputSchema as Record<string, unknown>),
+              vin: z.string().optional().describe("Alias of vehicle."),
+            },
+          }
+        : config;
+    const wrapped = async (args: unknown, extra: unknown) => {
+      if (args && typeof args === "object") {
+        const record = args as Record<string, unknown>;
+        if ((record.vehicle === undefined || record.vehicle === "") && typeof record.vin === "string") {
+          record.vehicle = record.vin;
+        }
       }
-      return original(name as never, ...(rest as [never, never]));
-    }) as typeof server.registerTool;
-  }
+      return handler(args, extra);
+    };
+    return original(name as never, nextConfig as never, wrapped as never);
+  }) as typeof server.registerTool;
   const { client, config } = runtime;
 
   const read = async (
@@ -75,9 +93,13 @@ export function registerTools(server: McpServer, runtime: Runtime): void {
     }
   };
 
-  server.registerTool("list_vehicles", toolConfig("list_vehicles"), async () =>
-    read(async () => client.listVehicles()),
-  );
+  server.registerTool("list_vehicles", toolConfig("list_vehicles"), async () => {
+    try {
+      return structuredResult(await client.restrictToAllowedVehicles(await client.listVehicles()));
+    } catch (error) {
+      return errorResult(error);
+    }
+  });
 
   server.registerTool(
     "get_vehicle",
@@ -118,11 +140,14 @@ export function registerTools(server: McpServer, runtime: Runtime): void {
     toolConfig("get_vehicle_data_cached", {
       inputSchema: { vehicle: vehicleField },
     }),
-    async ({ vehicle }) =>
-      read(async () => {
+    async ({ vehicle }) => {
+      try {
         const selected = await client.resolveVehicle(vehicle);
-        return fetchCachedVehicleData(runtime, selected);
-      }),
+        return structuredResult(await client.restrictToAllowedVehicles(await fetchCachedVehicleData(runtime, selected)));
+      } catch (error) {
+        return errorResult(error);
+      }
+    },
   );
 
   server.registerTool(
@@ -130,19 +155,22 @@ export function registerTools(server: McpServer, runtime: Runtime): void {
     toolConfig("get_vehicle_snapshot", {
       inputSchema: { vehicle: vehicleField },
     }),
-    async ({ vehicle }) =>
-      readPassthrough(async () => {
+    async ({ vehicle }) => {
+      try {
         if (vehicle) {
           const selected = await client.resolveVehicle(vehicle);
           try {
-            return await ensureFreshSnapshot(runtime, selected, { allowLive: selected.state === "online" });
+            return structuredResult(await ensureFreshSnapshot(runtime, selected, { allowLive: selected.state === "online" }));
           } catch {
-            return { snapshot: null, message: "No snapshot yet. Call get_vehicle_data_cached or enable TESLA_POLLER." };
+            return structuredResult({
+              snapshot: null,
+              message: "No snapshot yet. Call get_vehicle_data_cached or enable TESLA_POLLER.",
+            });
           }
         }
-        const allowed = await client.listVehicles();
+        const allowedVehicles = await client.listVehicles();
         const snapshots = await Promise.all(
-          allowed.map(async (selected) => {
+          allowedVehicles.map(async (selected) => {
             try {
               return await ensureFreshSnapshot(runtime, selected, { allowLive: false });
             } catch {
@@ -150,13 +178,20 @@ export function registerTools(server: McpServer, runtime: Runtime): void {
             }
           }),
         );
-        return snapshots.filter(
+        const payload = snapshots.filter(
           (snapshot) =>
             snapshot &&
-            allowed.some((item) => item.vin === snapshot.vin) &&
+            allowedVehicles.some((item) => item.vin === snapshot.vin) &&
             vehicleAllowed(snapshot.vin, snapshot.display_name, config.allowedVins),
         );
-      }),
+        return {
+          ...structuredResult({ snapshots: payload }),
+          content: jsonResult(payload).content,
+        };
+      } catch (error) {
+        return errorResult(error);
+      }
+    },
   );
 
   server.registerTool(
@@ -174,7 +209,13 @@ export function registerTools(server: McpServer, runtime: Runtime): void {
   server.registerTool(
     "get_api_usage",
     toolConfig("get_api_usage"),
-    async () => readPassthrough(async () => runtime.usage.snapshot()),
+    async () => {
+      try {
+        return structuredResult(await runtime.usage.snapshot());
+      } catch (error) {
+        return errorResult(error);
+      }
+    },
   );
 
   server.registerTool(
@@ -481,13 +522,13 @@ export function registerTools(server: McpServer, runtime: Runtime): void {
         fresh: z.boolean().optional().describe("Refresh list and stale snapshots; no wake."),
       },
     }),
-    async ({ fresh }) =>
-      readPassthrough(async () => {
+    async ({ fresh }) => {
+      try {
         const vehicles = await client.listVehicles({ fresh: fresh === true });
         if (fresh === true) {
           await Promise.all(vehicles.map((vehicle) => ensureFreshSnapshot(runtime, vehicle, { allowLive: false })));
         }
-        return {
+        return structuredResult({
           ...(await client.status()),
           usage: await runtime.usage.snapshot(),
           poller: {
@@ -496,8 +537,11 @@ export function registerTools(server: McpServer, runtime: Runtime): void {
           },
           fresh_max_age_ms: config.freshMaxAgeMs,
           latency: runtime.latency.snapshot().last,
-        };
-      }),
+        });
+      } catch (error) {
+        return errorResult(error);
+      }
+    },
   );
 
   registerWorkflowTools(server, runtime);

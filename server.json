@@ -1,0 +1,49 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.akashnaren/tesla-fleet-mcp",
+  "title": "Tesla Fleet MCP",
+  "description": "Tesla Fleet API MCP server for vehicle reads and signed commands.",
+  "version": "1.5.0",
+  "websiteUrl": "https://github.com/akashnaren/tesla-fleet-mcp",
+  "repository": {
+    "url": "https://github.com/akashnaren/tesla-fleet-mcp",
+    "source": "github"
+  },
+  "packages": [
+    {
+      "registryType": "npm",
+      "registryBaseUrl": "https://registry.npmjs.org",
+      "identifier": "tesla-fleet-mcp",
+      "version": "1.5.0",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "TESLA_CLIENT_ID",
+          "description": "Tesla developer application client ID",
+          "isRequired": true,
+          "isSecret": false
+        },
+        {
+          "name": "TESLA_CLIENT_SECRET",
+          "description": "Tesla developer application client secret",
+          "isRequired": true,
+          "isSecret": true
+        },
+        {
+          "name": "TESLA_REFRESH_TOKEN",
+          "description": "OAuth refresh token. Prefer TESLA_TOKENS_FILE.",
+          "isRequired": false,
+          "isSecret": true
+        },
+        {
+          "name": "TESLA_REGION",
+          "description": "Fleet API region: na, eu, or cn.",
+          "isRequired": false,
+          "isSecret": false
+        }
+      ]
+    }
+  ]
+}
