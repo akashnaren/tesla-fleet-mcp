@@ -1,11 +1,20 @@
-import { mkdtemp, readFile } from "node:fs/promises";
+import { statSync } from "node:fs";
+import { mkdtemp, readFile, stat } from "node:fs/promises";
 import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { CallFrictionLog, hashArgs } from "../src/call-friction-log.js";
+import {
+  CallFrictionLog,
+  SIZE_HARD_CAP_BYTES,
+  SIZE_TARGET_BYTES,
+  SIZE_WATERMARK_BYTES,
+  hashArgs,
+} from "../src/call-friction-log.js";
+import { redactSecrets } from "../src/redact.js";
 import { createMcpServer } from "../src/mcp/server.js";
 import { formatClientSnippets } from "../src/print-config.js";
 import { capStructuredBytes } from "../src/mcp/result.js";
@@ -27,9 +36,13 @@ describe("v1.5.1 friction log and CTO follow-ups", () => {
       result: { content: [{ type: "text", text: "{\"ok\":true}" }] },
     });
     const listed = log.listForCaller(10);
+    const key = await readFile(join(dir, "call-friction.key"));
     expect(listed.entries).toHaveLength(1);
-    expect(listed.entries[0]?.args_hash).toBe(hashArgs({ vehicle: "Daily", authorization: "Bearer secret-token", refresh_token: SECRET }));
+    expect(listed.entries[0]?.args_hash).toBe(
+      hashArgs({ vehicle: "Daily", authorization: "Bearer secret-token", refresh_token: SECRET }, key),
+    );
     expect(listed.entries[0]?.args_hash).toHaveLength(64);
+    expect(JSON.stringify(listed)).not.toContain(key.toString("hex"));
     const raw = await readFile(path);
     expect(raw.includes(Buffer.from(SECRET))).toBe(false);
     expect(raw.includes(Buffer.from("Bearer secret-token"))).toBe(false);
@@ -149,10 +162,136 @@ describe("v1.5.1 friction log and CTO follow-ups", () => {
     expect(log.text).toContain("tesla_status");
     expect(log.text).not.toContain(SECRET);
   });
+
+  it("hashes the same args differently with different HMAC keys", () => {
+    const args = { vehicle: "Daily" };
+    const left = hashArgs(args, Buffer.alloc(32, 1));
+    const right = hashArgs(args, Buffer.alloc(32, 2));
+    expect(left).toHaveLength(64);
+    expect(right).toHaveLength(64);
+    expect(left).not.toBe(right);
+  });
+
+  it("creates DB, WAL, SHM, and HMAC key files as mode 0600", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "tfm-friction-mode-"));
+    const path = join(dir, "call-friction.sqlite");
+    const log = new CallFrictionLog(path, () => new Date("2026-12-28T20:00:00.000Z"), plentyOfDisk, () => false);
+    log.record({
+      tool: "tesla_status",
+      args: {},
+      durationMs: 1,
+      result: { content: [{ type: "text", text: "{}" }] },
+    });
+    for (const file of [path, `${path}-wal`, `${path}-shm`, join(dir, "call-friction.key")]) {
+      expect((await stat(file)).mode & 0o777).toBe(0o600);
+    }
+    log.close();
+  });
+
+  it("returns the friction error class instead of redacting error_code", async () => {
+    expect(redactSecrets({ error_code: "schema", code: "confirm_required" })).toEqual({
+      error_code: "schema",
+      code: "[REDACTED]",
+    });
+    const { runtime } = createTestRuntime(defaultFleetHandler);
+    await callMcpTool(runtime, "door_lock", {});
+    const log = await callMcpTool(runtime, "get_call_friction_log", { limit: 20 });
+    expect(log.isError).toBe(false);
+    expect(log.text).toContain("door_lock");
+    expect(log.text).toMatch(/"error_code":"(schema|auth|empty|timeout|quota|other)"/);
+    expect(log.text).not.toContain('"error_code":"[REDACTED]"');
+  });
+
+  it("prunes past the 40 MB watermark without wiping rows in daytime", async () => {
+    const result = await fillAndPrune(false);
+    expect(result.beforeRows).toBeGreaterThan(0);
+    expect(result.afterRows).toBeGreaterThan(0);
+    expect(result.afterRows).toBeLessThan(result.beforeRows);
+    expect(result.beforeBytes).toBeGreaterThan(SIZE_WATERMARK_BYTES);
+    expect(result.afterBytes).toBeLessThanOrEqual(SIZE_HARD_CAP_BYTES);
+    expect(result.afterBytes).toBeLessThanOrEqual(SIZE_TARGET_BYTES + 1024 * 1024);
+  }, 120_000);
+
+  it("prunes past the 40 MB watermark without wiping rows in the rest window", async () => {
+    const result = await fillAndPrune(true);
+    expect(result.beforeRows).toBeGreaterThan(0);
+    expect(result.afterRows).toBeGreaterThan(0);
+    expect(result.afterRows).toBeLessThan(result.beforeRows);
+    expect(result.beforeBytes).toBeGreaterThan(SIZE_WATERMARK_BYTES);
+    expect(result.afterBytes).toBeLessThanOrEqual(SIZE_HARD_CAP_BYTES);
+    expect(result.afterBytes).toBeLessThanOrEqual(SIZE_TARGET_BYTES + 1024 * 1024);
+  }, 120_000);
 });
 
 function plentyOfDisk(): { freeBytes: number; totalBytes: number } {
   return { freeBytes: 10 * 1024 * 1024 * 1024, totalBytes: 20 * 1024 * 1024 * 1024 };
+}
+
+async function fillAndPrune(restWindow: boolean): Promise<{
+  beforeRows: number;
+  afterRows: number;
+  beforeBytes: number;
+  afterBytes: number;
+}> {
+  const dir = await mkdtemp(join(tmpdir(), restWindow ? "tfm-friction-rest-" : "tfm-friction-day-"));
+  const path = join(dir, "call-friction.sqlite");
+  const day = new Date("2026-12-28T20:00:00.000Z");
+  const night = new Date("2026-12-29T05:00:00.000Z");
+  const seed = new CallFrictionLog(path, () => day, plentyOfDisk, () => false);
+  seed.record({
+    tool: "tesla_status",
+    args: {},
+    durationMs: 1,
+    result: { content: [{ type: "text", text: "{}" }] },
+  });
+  seed.close();
+  fillPastWatermark(path);
+  const log = new CallFrictionLog(path, () => (restWindow ? night : day), plentyOfDisk, () => restWindow);
+  const beforeRows = log.rowCount();
+  const beforeBytes = log.combinedBytes();
+  log.maintain(!restWindow);
+  const afterRows = log.rowCount();
+  const afterBytes = log.combinedBytes();
+  log.close();
+  process.stdout.write(
+    `${JSON.stringify({ window: restWindow ? "rest" : "day", beforeRows, afterRows, beforeBytes, afterBytes })}\n`,
+  );
+  return { beforeRows, afterRows, beforeBytes, afterBytes };
+}
+
+function fillPastWatermark(path: string): void {
+  const db = new DatabaseSync(path);
+  const insert = db.prepare(
+    `INSERT INTO calls (ts, server, tool, args_hash, attempt_index, error_code, empty, duration_ms, client_id)
+     VALUES (?, 'tesla-fleet-mcp', 'tesla_status', ?, 0, NULL, 0, 1, 'stdio')`,
+  );
+  const hash = "a".repeat(64);
+  db.exec("BEGIN;");
+  let inserted = 0;
+  while (inserted < 400_000) {
+    insert.run("2026-12-28T20:00:00.000Z", hash);
+    inserted += 1;
+    if (inserted % 5_000 === 0) {
+      db.exec("COMMIT;");
+      db.exec("PRAGMA wal_checkpoint(TRUNCATE);");
+      const size = fileBytes(path) + fileBytes(`${path}-wal`) + fileBytes(`${path}-shm`);
+      if (size > SIZE_HARD_CAP_BYTES + 2 * 1024 * 1024) {
+        db.close();
+        return;
+      }
+      db.exec("BEGIN;");
+    }
+  }
+  db.exec("COMMIT;");
+  db.close();
+}
+
+function fileBytes(path: string): number {
+  try {
+    return statSync(path).size;
+  } catch {
+    return 0;
+  }
 }
 
 async function callMcpTool(

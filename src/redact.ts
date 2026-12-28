@@ -1,6 +1,8 @@
 const SECRET_KEY_PATTERN =
   /(access[_-]?token|refresh[_-]?token|client[_-]?secret|private[_-]?key|authorization|id_token|mcp_auth_token|password|pin|(^|[_-])code$)/i;
 
+const REDACT_ALLOW_KEYS = new Set(["error_code"]);
+
 const SECRET_VALUE_PATTERN =
   /\b(Bearer\s+[A-Za-z0-9._\-+=/]+|NA_[A-Za-z0-9]+|EU_[A-Za-z0-9]+|CN_[A-Za-z0-9]+)\b/g;
 
@@ -17,7 +19,7 @@ export function redactSecrets(value: unknown): unknown {
   if (value && typeof value === "object") {
     const output: Record<string, unknown> = {};
     for (const [key, nested] of Object.entries(value)) {
-      output[key] = SECRET_KEY_PATTERN.test(key) ? "[REDACTED]" : redactSecrets(nested);
+      output[key] = SECRET_KEY_PATTERN.test(key) && !REDACT_ALLOW_KEYS.has(key) ? "[REDACTED]" : redactSecrets(nested);
     }
     return output;
   }

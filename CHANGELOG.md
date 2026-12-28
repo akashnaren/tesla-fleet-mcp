@@ -12,6 +12,10 @@
 - `print-config` reads XDG config and does not invent `TESLA_READ_ONLY=1`.
 - Oversized HTTP bodies return 413 instead of resetting the connection.
 - `tesla_status` `structuredContent` stays under 3,500 bytes.
+- Call-friction size prune checkpoints and vacuums inside the loop so rows remain and the store shrinks toward 35 MB.
+- `args_hash` uses HMAC-SHA256 with a per-install key stored beside the tokens, mode `0600`.
+- SQLite DB, WAL, and SHM files are mode `0600`.
+- Friction-log `error_code` is no longer redacted as a secret `code` field.
 
 ### Changed
 

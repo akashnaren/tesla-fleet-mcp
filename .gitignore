@@ -13,5 +13,6 @@ usage.json
 *.sqlite-wal
 *.sqlite-shm
 call-friction.sqlite
+call-friction.key
 config/*.pem
 .DS_Store

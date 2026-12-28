@@ -1,6 +1,6 @@
-import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, statfsSync, statSync } from "node:fs";
-import { dirname } from "node:path";
+import { createHmac, randomBytes } from "node:crypto";
+import { chmodSync, existsSync, mkdirSync, readFileSync, statfsSync, statSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { getClientContext } from "./client-context.js";
 import { isAuditAdmin } from "./audit-log.js";
@@ -17,6 +17,8 @@ export const JOURNAL_SIZE_LIMIT_BYTES = 5_242_880;
 export const MIN_FREE_BYTES = 500 * 1024 * 1024;
 export const MIN_FREE_RATIO = 0.15;
 export const INCREMENTAL_VACUUM_PAGES = 32;
+export const SIZE_PRUNE_VACUUM_PAGES = 256;
+export const HASH_KEY_BYTES = 32;
 
 export type FrictionErrorClass = "schema" | "auth" | "empty" | "timeout" | "quota" | "other";
 
@@ -76,6 +78,7 @@ export class CallFrictionLog {
   private db: DatabaseSync | undefined;
   private opened = false;
   private lastCheckpointDay = "";
+  private hashKey: Buffer | undefined;
   private readonly attempts = new Map<string, number>();
 
   constructor(
@@ -83,6 +86,7 @@ export class CallFrictionLog {
     private readonly now: () => Date = () => new Date(),
     private readonly diskSpace: (dir: string) => DiskSpace = readDiskSpace,
     private readonly restWindow: (now: Date) => boolean = isPacificRestWindow,
+    private readonly keyPath: string | undefined = path ? join(dirname(path), "call-friction.key") : undefined,
   ) {}
 
   record(input: CallFrictionRecordInput): void {
@@ -95,7 +99,7 @@ export class CallFrictionLog {
         return;
       }
       const tool = sanitizeId(input.tool);
-      const argsHash = hashArgs(input.args);
+      const argsHash = hashArgs(input.args, this.requireHashKey());
       const attemptKey = `${tool}:${argsHash}`;
       const failed = isErrorResult(input.result) || input.error !== undefined;
       const attemptIndex = this.attempts.get(attemptKey) ?? 0;
@@ -123,6 +127,7 @@ export class CallFrictionLog {
           Math.max(0, Math.round(input.durationMs)),
           sanitizeId(input.clientId ?? client?.id ?? "stdio"),
         );
+      this.restrictDbFiles();
       this.maybeMaintain();
     } catch (error) {
       logError(`Call friction log write skipped: ${error instanceof Error ? error.message : String(error)}`);
@@ -179,6 +184,7 @@ export class CallFrictionLog {
         this.lastCheckpointDay = day;
       }
       this.db.exec(`PRAGMA incremental_vacuum(${INCREMENTAL_VACUUM_PAGES});`);
+      this.restrictDbFiles();
     } catch (error) {
       logError(`Call friction log maintenance skipped: ${error instanceof Error ? error.message : String(error)}`);
     }
@@ -189,6 +195,19 @@ export class CallFrictionLog {
       return 0;
     }
     return fileSize(this.path) + fileSize(`${this.path}-wal`) + fileSize(`${this.path}-shm`);
+  }
+
+  rowCount(): number {
+    try {
+      this.open();
+      if (!this.db) {
+        return 0;
+      }
+      const row = this.db.prepare(`SELECT COUNT(*) AS n FROM calls`).get() as { n?: number } | undefined;
+      return Number(row?.n ?? 0);
+    } catch {
+      return 0;
+    }
   }
 
   close(): void {
@@ -210,7 +229,13 @@ export class CallFrictionLog {
     if (this.path) {
       mkdirSync(dirname(this.path), { recursive: true, mode: 0o700 });
     }
-    const db = new DatabaseSync(target);
+    const previousUmask = process.umask(0o077);
+    let db: DatabaseSync;
+    try {
+      db = new DatabaseSync(target);
+    } finally {
+      process.umask(previousUmask);
+    }
     db.exec("PRAGMA auto_vacuum=INCREMENTAL;");
     db.exec("PRAGMA journal_mode=WAL;");
     db.exec(`PRAGMA journal_size_limit=${JOURNAL_SIZE_LIMIT_BYTES};`);
@@ -242,10 +267,30 @@ export class CallFrictionLog {
       );
       CREATE INDEX IF NOT EXISTS calls_ts ON calls (ts);
     `);
-    if (this.path) {
-      chmodSync(this.path, 0o600);
-    }
     this.db = db;
+    this.restrictDbFiles();
+    this.requireHashKey();
+  }
+
+  private restrictDbFiles(): void {
+    if (!this.path) {
+      return;
+    }
+    for (const file of [this.path, `${this.path}-wal`, `${this.path}-shm`]) {
+      try {
+        chmodSync(file, 0o600);
+      } catch {
+        // WAL/SHM appear after the first write.
+      }
+    }
+  }
+
+  private requireHashKey(): Buffer {
+    if (this.hashKey) {
+      return this.hashKey;
+    }
+    this.hashKey = loadOrCreateHashKey(this.keyPath);
+    return this.hashKey;
   }
 
   private writesAllowed(): boolean {
@@ -326,13 +371,35 @@ export class CallFrictionLog {
       return;
     }
     while (this.combinedBytes() > SIZE_TARGET_BYTES) {
+      const before = this.combinedBytes();
       const deleted = this.db.prepare(`DELETE FROM calls WHERE id IN (SELECT id FROM calls ORDER BY id ASC LIMIT 500)`).run();
       if (Number(deleted.changes ?? 0) === 0) {
-        this.db.prepare(`DELETE FROM rollups WHERE rowid IN (SELECT rowid FROM rollups ORDER BY period ASC LIMIT 100)`).run();
+        const rolled = this.db.prepare(`DELETE FROM rollups WHERE rowid IN (SELECT rowid FROM rollups ORDER BY period ASC LIMIT 100)`).run();
+        if (Number(rolled.changes ?? 0) === 0) {
+          break;
+        }
+      }
+      this.reclaimSpace();
+      this.restrictDbFiles();
+      if (this.combinedBytes() >= before && Number(deleted.changes ?? 0) === 0) {
         break;
       }
     }
-    this.db.exec(`PRAGMA incremental_vacuum(${INCREMENTAL_VACUUM_PAGES});`);
+  }
+
+  private reclaimSpace(): void {
+    if (!this.db) {
+      return;
+    }
+    this.db.exec("PRAGMA wal_checkpoint(TRUNCATE);");
+    for (let step = 0; step < 64; step += 1) {
+      this.db.exec(`PRAGMA incremental_vacuum(${SIZE_PRUNE_VACUUM_PAGES});`);
+      const freelist = this.db.prepare(`PRAGMA freelist_count`).get() as { freelist_count?: number } | undefined;
+      if (Number(freelist?.freelist_count ?? 0) === 0) {
+        break;
+      }
+    }
+    this.db.exec("PRAGMA wal_checkpoint(TRUNCATE);");
   }
 }
 
@@ -348,9 +415,31 @@ interface RawRow {
   client_id: string;
 }
 
-export function hashArgs(args: unknown): string {
+export function hashArgs(args: unknown, key: Buffer | string): string {
   const redacted = redactSecrets(stripSecretHeaders(args ?? {}));
-  return createHash("sha256").update(stableStringify(redacted)).digest("hex");
+  return createHmac("sha256", key).update(stableStringify(redacted)).digest("hex");
+}
+
+export function loadOrCreateHashKey(keyPath: string | undefined): Buffer {
+  if (!keyPath) {
+    return randomBytes(HASH_KEY_BYTES);
+  }
+  try {
+    const existing = readFileSync(keyPath);
+    if (existing.length >= HASH_KEY_BYTES) {
+      chmodSync(keyPath, 0o600);
+      return existing;
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+      throw error;
+    }
+  }
+  mkdirSync(dirname(keyPath), { recursive: true, mode: 0o700 });
+  const created = randomBytes(HASH_KEY_BYTES);
+  writeFileSync(keyPath, created, { mode: 0o600 });
+  chmodSync(keyPath, 0o600);
+  return created;
 }
 
 export function classifyCall(result: unknown, error: unknown, empty: boolean): FrictionErrorClass | null {
