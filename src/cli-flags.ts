@@ -6,6 +6,14 @@ export interface CliFlags {
   configPath?: string;
 }
 
+const VALUE_FLAGS: Record<string, keyof CliFlags> = {
+  "--default-vin": "defaultVin",
+  "--default-vehicle": "defaultVin",
+  "--allowed-vins": "allowedVins",
+  "--toolsets": "toolsets",
+  "--config": "configPath",
+};
+
 export function parseCliFlags(argv: string[]): { flags: CliFlags; rest: string[] } {
   const flags: CliFlags = {};
   const rest: string[] = [];
@@ -18,23 +26,17 @@ export function parseCliFlags(argv: string[]): { flags: CliFlags; rest: string[]
       flags.readOnly = true;
       continue;
     }
-    if (arg === "--default-vin" || arg === "--default-vehicle") {
-      flags.defaultVin = argv[index + 1];
-      index += 1;
-      continue;
+    const equals = splitEqualsFlag(arg);
+    if (equals) {
+      const key = VALUE_FLAGS[equals.name];
+      if (key && key !== "readOnly") {
+        flags[key] = equals.value;
+        continue;
+      }
     }
-    if (arg === "--allowed-vins") {
-      flags.allowedVins = argv[index + 1];
-      index += 1;
-      continue;
-    }
-    if (arg === "--toolsets") {
-      flags.toolsets = argv[index + 1];
-      index += 1;
-      continue;
-    }
-    if (arg === "--config") {
-      flags.configPath = argv[index + 1];
+    const key = VALUE_FLAGS[arg];
+    if (key && key !== "readOnly") {
+      flags[key] = argv[index + 1];
       index += 1;
       continue;
     }
@@ -62,4 +64,28 @@ export function applyCliFlags(env: NodeJS.ProcessEnv, flags: CliFlags): NodeJS.P
     next.TESLA_TOOLSETS = flags.toolsets.trim();
   }
   return next;
+}
+
+export function readFlag(args: string[], name: string): string | undefined {
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index];
+    if (!arg) {
+      continue;
+    }
+    if (arg === name) {
+      return args[index + 1];
+    }
+    if (arg.startsWith(`${name}=`)) {
+      return arg.slice(name.length + 1);
+    }
+  }
+  return undefined;
+}
+
+function splitEqualsFlag(arg: string): { name: string; value: string } | undefined {
+  const index = arg.indexOf("=");
+  if (index <= 0) {
+    return undefined;
+  }
+  return { name: arg.slice(0, index), value: arg.slice(index + 1) };
 }

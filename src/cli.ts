@@ -4,7 +4,9 @@ import type { Server } from "node:http";
 import { runAuthCli } from "./auth/cli.js";
 import { runClientCli } from "./auth/client-cli.js";
 import { applyCliFlags, parseCliFlags } from "./cli-flags.js";
+import { runDoctorCli } from "./doctor-cli.js";
 import { runInitCli } from "./init-cli.js";
+import { runPrintConfigCli } from "./print-config.js";
 import { warnIfLooseSecretFile } from "./file-permissions.js";
 import { logError, logInfo } from "./logger.js";
 import { redactError } from "./redact.js";
@@ -26,6 +28,11 @@ async function main(): Promise<void> {
     return;
   }
 
+  if (argv[0] === "print-config") {
+    runPrintConfigCli(env);
+    return;
+  }
+
   const runtime = createRuntime(env);
   warnIfLooseSecretFile(defaultConfigPath(env), "Config file");
   warnIfLooseSecretFile(runtime.config.tokensFile, "Token file");
@@ -33,6 +40,11 @@ async function main(): Promise<void> {
   if (argv[0] === "auth") {
     await runAuthCli(runtime, argv.slice(1));
     return;
+  }
+
+  if (argv[0] === "doctor") {
+    const code = await runDoctorCli(runtime, env);
+    process.exit(code);
   }
 
   if (argv[0] === "init") {

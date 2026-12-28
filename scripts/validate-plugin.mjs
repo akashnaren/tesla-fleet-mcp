@@ -28,6 +28,8 @@ const pluginSchema = await loadJson(join(root, "schemas/plugin.schema.json"));
 const mcpSchema = await loadJson(join(root, "schemas/mcp.schema.json"));
 const plugin = await loadJson(join(root, "plugin.json"));
 const mcp = await loadJson(join(root, "mcp.json"));
+const serverManifest = await loadJson(join(root, "server.json"));
+const pkg = await loadJson(join(root, "package.json"));
 
 validate(ajv, pluginSchema, plugin, "plugin.json");
 validate(ajv, mcpSchema, mcp, "mcp.json");
@@ -48,4 +50,11 @@ if (serialized.includes("TESLA_CLIENT_SECRET=") || /refresh-token-|BEGIN PRIVATE
   throw new Error("plugin files must not contain secret values");
 }
 
-console.log("plugin.json and mcp.json passed schema validation");
+if (serverManifest.version !== pkg.version || plugin.version !== pkg.version) {
+  throw new Error("plugin.json and server.json versions must match package.json");
+}
+if (serverManifest.name !== "io.github.akashnaren/tesla-fleet-mcp") {
+  throw new Error("server.json name must be io.github.akashnaren/tesla-fleet-mcp");
+}
+
+console.log("plugin.json, mcp.json, and server.json passed schema validation");

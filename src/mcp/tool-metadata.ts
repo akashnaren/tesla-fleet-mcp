@@ -8,6 +8,7 @@ export interface ToolAnnotations {
   readOnlyHint: boolean;
   destructiveHint: boolean;
   idempotentHint: boolean;
+  openWorldHint: boolean;
 }
 
 export interface ToolMetadata {
@@ -113,6 +114,7 @@ const READ_DESCRIPTIONS: Record<string, string> = {
 };
 
 const SENSITIVE_SET = new Set<string>(SENSITIVE_COMMANDS);
+const LOCAL_ONLY_TOOLS = new Set(["get_api_usage", "get_command_audit_log"]);
 
 function commandDescription(name: string, fallback: string): string {
   if (name === "wake_up") {
@@ -175,6 +177,7 @@ function buildMetadata(name: ToolName): ToolMetadata {
       readOnlyHint,
       destructiveHint: sensitive || name === "erase_user_data",
       idempotentHint: readOnlyHint || name === "door_lock" || name === "door_unlock" || name === "charge_start" || name === "charge_stop",
+      openWorldHint: !LOCAL_ONLY_TOOLS.has(name),
     },
   };
 }

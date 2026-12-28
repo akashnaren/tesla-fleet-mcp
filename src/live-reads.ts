@@ -4,6 +4,7 @@ import { assertVehicleDataEndpointsSafe, stripVehicleLocation } from "./location
 import type { Runtime } from "./runtime.js";
 import { serveSnapshot, snapshotFromCachedResponse, type ServedSnapshot } from "./snapshot-store.js";
 import { compactVehicleData } from "./compact-vehicle-data.js";
+import { withLabeledUnits } from "./units.js";
 import { AppError, type VehicleSummary } from "./types.js";
 
 export async function fetchOnDemandVehicleData(
@@ -26,7 +27,7 @@ export async function fetchOnDemandVehicleData(
     });
     runtime.client.updateVehicleState(vehicle.vin, "online");
     const stripped = stripVehicleLocation(data);
-    return options.raw === true ? stripped : compactVehicleData(stripped);
+    return options.raw === true ? stripped : withLabeledUnits(compactVehicleData(stripped));
   } catch (error) {
     await runtime.usage.releaseLiveRead(quota.clientId);
     throw error;

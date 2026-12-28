@@ -1,0 +1,29 @@
+# Tools and reads
+
+The server registers 140 tools. Version 1.5.0 adds `doctor`, `print-config`, MCP registry `server.json`, structured errors, and labeled units.
+
+## Reads
+
+| Read | Source | Wakes the car | Billed by Tesla |
+| --- | --- | --- | --- |
+| `get_vehicle_data_cached`, `get_vehicle_snapshot` | Last cached subset, refreshed when older than 2 minutes | No | No |
+| `get_vehicle_data` | Live `vehicle_data` while online. Compact JSON by default; `raw: true` returns the full payload | No | Yes |
+| `get_vehicle_location` | Live `vehicle_data` with `location_data` | No | Yes |
+
+A snapshot is fresh only when Tesla telemetry timestamps are at most `TESLA_FRESH_MAX_AGE_MS` old (default 2 minutes). The server never wakes a car automatically or on a schedule.
+
+`GET /api/1/vehicles` and `vehicle_data_cached` are not billed. Live `vehicle_data`, commands, and wakes are billed. `TESLA_LIVE_READ_DAILY_CAP` defaults to 20 live reads per UTC day.
+
+Cached and live vehicle payloads include a `units` object with `% SoC`, miles, km, °C, and °F. Original Tesla fields stay in place.
+
+## Vehicle selection
+
+Pass `vehicle` or `vin` as a VIN, nickname, or display name. If omitted, the client default is used, then `TESLA_DEFAULT_VEHICLE`. If exactly one allowed car remains, that car is used. Ambiguous selectors fail closed.
+
+## Coverage notes
+
+- `share_invite_redeem` is refused when a vehicle allowlist is set.
+- `fleet_telemetry_config_create` needs every VIN in `vins` to be allowed.
+- The pinned `tesla/vehicle-command:0.4.1` image does not handle `parental_controls_*`.
+- Navigation commands and `upcoming_calendar_entries` go to the Fleet REST API even when `TESLA_PROXY_URL` is set.
+- Key read and status tools return `structuredContent`. Errors include `code`, `message`, `hint`, and `retryable`.
