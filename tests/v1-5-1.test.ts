@@ -1,4 +1,5 @@
 import { statSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { mkdtemp, readFile, stat } from "node:fs/promises";
 import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
@@ -221,6 +222,41 @@ describe("v1.5.1 friction log and CTO follow-ups", () => {
     expect(result.afterBytes).toBeLessThanOrEqual(SIZE_HARD_CAP_BYTES);
     expect(result.afterBytes).toBeLessThanOrEqual(SIZE_TARGET_BYTES + 1024 * 1024);
   }, 120_000);
+
+  it("keeps rest-window combined size at or under 50 MB during fill and ends near 35 MB", async () => {
+    const result = await fillThroughLog(true);
+    expect(result.crossedWatermark).toBe(true);
+    expect(result.peakBytes).toBeLessThanOrEqual(SIZE_HARD_CAP_BYTES);
+    expect(result.afterRows).toBeGreaterThan(0);
+    expect(result.afterBytes).toBeLessThanOrEqual(SIZE_HARD_CAP_BYTES);
+    expect(result.afterBytes).toBeLessThanOrEqual(SIZE_TARGET_BYTES + 1024 * 1024);
+  }, 180_000);
+
+  it("keeps daytime combined size at or under 50 MB during fill and ends near 35 MB", async () => {
+    const result = await fillThroughLog(false);
+    expect(result.crossedWatermark).toBe(true);
+    expect(result.peakBytes).toBeLessThanOrEqual(SIZE_HARD_CAP_BYTES);
+    expect(result.afterRows).toBeGreaterThan(0);
+    expect(result.afterBytes).toBeLessThanOrEqual(SIZE_HARD_CAP_BYTES);
+    expect(result.afterBytes).toBeLessThanOrEqual(SIZE_TARGET_BYTES + 1024 * 1024);
+  }, 180_000);
+
+  it("stores the HMAC key in the token directory when the log path is custom", async () => {
+    const tokenDir = await mkdtemp(join(tmpdir(), "tfm-token-dir-"));
+    const logDir = await mkdtemp(join(tmpdir(), "tfm-log-dir-"));
+    const tokensFile = join(tokenDir, "tokens.json");
+    const logPath = join(logDir, "custom-friction.sqlite");
+    const { runtime } = createTestRuntime(defaultFleetHandler, {
+      TESLA_TOKENS_FILE: tokensFile,
+      TESLA_CALL_LOG_FILE: logPath,
+    });
+    await callMcpTool(runtime, "tesla_status", {});
+    const keyPath = join(tokenDir, "call-friction.key");
+    expect(existsSync(keyPath)).toBe(true);
+    expect(existsSync(join(logDir, "call-friction.key"))).toBe(false);
+    expect((await stat(keyPath)).mode & 0o777).toBe(0o600);
+    runtime.callLog.close();
+  });
 });
 
 function plentyOfDisk(): { freeBytes: number; totalBytes: number } {
@@ -284,6 +320,49 @@ function fillPastWatermark(path: string): void {
   }
   db.exec("COMMIT;");
   db.close();
+}
+
+async function fillThroughLog(restWindow: boolean): Promise<{
+  crossedWatermark: boolean;
+  peakBytes: number;
+  afterRows: number;
+  afterBytes: number;
+}> {
+  const dir = await mkdtemp(join(tmpdir(), restWindow ? "tfm-friction-rest-fill-" : "tfm-friction-day-fill-"));
+  const path = join(dir, "call-friction.sqlite");
+  const day = new Date("2026-12-28T20:00:00.000Z");
+  const night = new Date("2026-12-29T05:00:00.000Z");
+  const log = new CallFrictionLog(path, () => (restWindow ? night : day), plentyOfDisk, () => restWindow);
+  let crossedWatermark = false;
+  for (let index = 0; index < 400_000; index += 1) {
+    log.record({
+      tool: "tesla_status",
+      args: { n: index },
+      durationMs: 1,
+      result: { content: [{ type: "text", text: "{}" }] },
+    });
+    if (log.peakCombinedBytes() > SIZE_WATERMARK_BYTES) {
+      crossedWatermark = true;
+    }
+    if (crossedWatermark && index > 1_000 && log.combinedBytes() <= SIZE_TARGET_BYTES + 1024 * 1024 && log.rowCount() > 0) {
+      break;
+    }
+  }
+  log.maintain(true);
+  const afterRows = log.rowCount();
+  const afterBytes = log.combinedBytes();
+  const peakBytes = log.peakCombinedBytes();
+  log.close();
+  process.stdout.write(
+    `${JSON.stringify({
+      window: restWindow ? "rest-fill" : "day-fill",
+      crossedWatermark,
+      peakBytes,
+      afterRows,
+      afterBytes,
+    })}\n`,
+  );
+  return { crossedWatermark, peakBytes, afterRows, afterBytes };
 }
 
 function fileBytes(path: string): number {

@@ -79,6 +79,7 @@ export class CallFrictionLog {
   private opened = false;
   private lastCheckpointDay = "";
   private hashKey: Buffer | undefined;
+  private peakBytes = 0;
   private readonly attempts = new Map<string, number>();
 
   constructor(
@@ -86,7 +87,7 @@ export class CallFrictionLog {
     private readonly now: () => Date = () => new Date(),
     private readonly diskSpace: (dir: string) => DiskSpace = readDiskSpace,
     private readonly restWindow: (now: Date) => boolean = isPacificRestWindow,
-    private readonly keyPath: string | undefined = path ? join(dirname(path), "call-friction.key") : undefined,
+    private readonly keyPath: string | undefined = undefined,
   ) {}
 
   record(input: CallFrictionRecordInput): void {
@@ -96,6 +97,9 @@ export class CallFrictionLog {
         return;
       }
       if (!this.writesAllowed()) {
+        return;
+      }
+      if (!this.reserveWrite()) {
         return;
       }
       const tool = sanitizeId(input.tool);
@@ -128,7 +132,9 @@ export class CallFrictionLog {
           sanitizeId(input.clientId ?? client?.id ?? "stdio"),
         );
       this.restrictDbFiles();
+      this.notePeak();
       this.maybeMaintain();
+      this.notePeak();
     } catch (error) {
       logError(`Call friction log write skipped: ${error instanceof Error ? error.message : String(error)}`);
     }
@@ -173,7 +179,7 @@ export class CallFrictionLog {
         return;
       }
       const now = this.now();
-      if (!force && this.restWindow(now) && this.combinedBytes() < SIZE_HARD_CAP_BYTES) {
+      if (!force && this.restWindow(now) && this.combinedBytes() <= SIZE_WATERMARK_BYTES) {
         return;
       }
       this.rollupAndPrune(now);
@@ -195,6 +201,15 @@ export class CallFrictionLog {
       return 0;
     }
     return fileSize(this.path) + fileSize(`${this.path}-wal`) + fileSize(`${this.path}-shm`);
+  }
+
+  peakCombinedBytes(): number {
+    this.notePeak();
+    return this.peakBytes;
+  }
+
+  private notePeak(): void {
+    this.peakBytes = Math.max(this.peakBytes, this.combinedBytes());
   }
 
   rowCount(): number {
@@ -289,8 +304,28 @@ export class CallFrictionLog {
     if (this.hashKey) {
       return this.hashKey;
     }
-    this.hashKey = loadOrCreateHashKey(this.keyPath);
+    this.hashKey = loadOrCreateHashKey(this.resolveKeyPath());
     return this.hashKey;
+  }
+
+  private resolveKeyPath(): string | undefined {
+    if (this.keyPath) {
+      return this.keyPath;
+    }
+    return this.path ? join(dirname(this.path), "call-friction.key") : undefined;
+  }
+
+  private reserveWrite(): boolean {
+    if (!this.path) {
+      return true;
+    }
+    if (this.combinedBytes() <= SIZE_WATERMARK_BYTES) {
+      return true;
+    }
+    this.notePeak();
+    this.maintain(true);
+    this.notePeak();
+    return this.combinedBytes() <= SIZE_WATERMARK_BYTES;
   }
 
   private writesAllowed(): boolean {
@@ -315,11 +350,11 @@ export class CallFrictionLog {
 
   private maybeMaintain(): void {
     const now = this.now();
-    const overCap = this.combinedBytes() >= SIZE_HARD_CAP_BYTES;
-    if (this.restWindow(now) && !overCap) {
+    const overWatermark = this.combinedBytes() > SIZE_WATERMARK_BYTES;
+    if (this.restWindow(now) && !overWatermark) {
       return;
     }
-    this.maintain(overCap);
+    this.maintain(overWatermark);
   }
 
   private rollupAndPrune(now: Date): void {

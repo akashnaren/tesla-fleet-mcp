@@ -13,7 +13,8 @@
 - Oversized HTTP bodies return 413 instead of resetting the connection.
 - `tesla_status` `structuredContent` stays under 3,500 bytes.
 - Call-friction size prune checkpoints and vacuums inside the loop so rows remain and the store shrinks toward 35 MB.
-- `args_hash` uses HMAC-SHA256 with a per-install key stored beside the tokens, mode `0600`.
+- `args_hash` uses HMAC-SHA256 with a per-install key stored in the token directory, mode `0600`.
+- Call-friction size prune starts at the 40 MB watermark in daytime and in the 8 PM–7 AM PT rest window.
 - SQLite DB, WAL, and SHM files are mode `0600`.
 - Friction-log `error_code` is no longer redacted as a secret `code` field.
 

@@ -1,3 +1,4 @@
+import { dirname, join } from "node:path";
 import { AuditLog } from "./audit-log.js";
 import { CallFrictionLog } from "./call-friction-log.js";
 import { LatencyTracker } from "./latency.js";
@@ -55,7 +56,13 @@ export function createRuntime(
   const usage = new UsageStore(config.usageFile, config.liveReadDailyCap);
   const snapshots = new SnapshotStore(64, config.snapshotFile);
   const audit = new AuditLog(config.auditFile);
-  const callLog = new CallFrictionLog(config.callLogFile);
+  const callLog = new CallFrictionLog(
+    config.callLogFile,
+    () => new Date(),
+    undefined,
+    undefined,
+    config.tokensFile ? join(dirname(config.tokensFile), "call-friction.key") : undefined,
+  );
   const client = new TeslaClient(config, oauth, http, usage);
   const runtime = {
     config,

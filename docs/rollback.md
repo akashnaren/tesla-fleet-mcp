@@ -35,4 +35,4 @@ Do not delete the token file unless you intend to log in again. Refresh tokens a
 
 ## Call-friction log
 
-The SQLite files `call-friction.sqlite`, `call-friction.sqlite-wal`, and `call-friction.sqlite-shm` are local only. The HMAC key file `call-friction.key` sits beside them, mode `0600`. Rolling back the server leaves them in place. Delete them only if you want to drop friction history.
+The SQLite files `call-friction.sqlite`, `call-friction.sqlite-wal`, and `call-friction.sqlite-shm` are local only. The HMAC key file `call-friction.key` sits in the token directory, mode `0600`, even when the SQLite path is elsewhere. Rolling back the server leaves them in place. Delete them only if you want to drop friction history.
