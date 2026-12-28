@@ -2,6 +2,7 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { assertKnownBlockedCommands } from "../mcp/tool-catalog.js";
 import { parseBlockedCommandArray } from "../safety.js";
+import { parseToolsets } from "../toolsets.js";
 import { AppError, type McpClientProfile } from "../types.js";
 
 const MIN_TOKEN_LENGTH = 16;
@@ -23,6 +24,7 @@ const PROFILE_KEYS = new Set([
   "blockedCommands",
   "live_read_daily_cap",
   "liveReadDailyCap",
+  "toolsets",
 ]);
 
 interface RawClientProfile {
@@ -43,6 +45,7 @@ interface RawClientProfile {
   blockedCommands?: unknown;
   live_read_daily_cap?: unknown;
   liveReadDailyCap?: unknown;
+  toolsets?: unknown;
 }
 
 export function loadMcpClients(env: NodeJS.ProcessEnv = process.env): McpClientProfile[] {
@@ -59,6 +62,7 @@ export function loadMcpClients(env: NodeJS.ProcessEnv = process.env): McpClientP
       allowEnergy: undefined,
       blockedCommands: undefined,
       liveReadDailyCap: undefined,
+      toolsets: undefined,
     });
   }
 
@@ -144,6 +148,9 @@ export function serializeMcpClientProfiles(clients: McpClientProfile[]): string 
     if (client.liveReadDailyCap !== undefined) {
       entry.live_read_daily_cap = client.liveReadDailyCap;
     }
+    if (client.toolsets) {
+      entry.toolsets = client.toolsets;
+    }
     return entry;
   });
   return `${JSON.stringify(entries, null, 2)}\n`;
@@ -197,7 +204,21 @@ function normalizeProfile(entry: unknown, index: number, env: NodeJS.ProcessEnv)
     allowEnergy: boolOrUndefined(raw.allow_energy ?? raw.allowEnergy),
     blockedCommands: parseClientBlockedCommands(raw),
     liveReadDailyCap: parseClientLiveReadCap(raw, env),
+    toolsets: parseClientToolsets(raw),
   };
+}
+
+function parseClientToolsets(raw: RawClientProfile): string[] | undefined {
+  if (!Object.prototype.hasOwnProperty.call(raw, "toolsets") || raw.toolsets === undefined) {
+    return undefined;
+  }
+  if (typeof raw.toolsets === "string") {
+    return parseToolsets(raw.toolsets);
+  }
+  if (Array.isArray(raw.toolsets) && raw.toolsets.every((item) => typeof item === "string")) {
+    return parseToolsets(raw.toolsets as string[]);
+  }
+  throw new AppError("invalid_mcp_auth_tokens", "toolsets must be an array of toolset names.");
 }
 
 function parseClientLiveReadCap(raw: RawClientProfile, env: NodeJS.ProcessEnv): number | undefined {

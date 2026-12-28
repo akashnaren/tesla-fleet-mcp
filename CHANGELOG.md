@@ -1,5 +1,32 @@
 # Changelog
 
+## 1.4.0 (upcoming)
+
+### Added
+
+- `tesla-fleet-mcp init` writes an XDG config file with mode `0600`.
+- Config precedence: CLI flags, environment variables, XDG file, then defaults. `TESLA_ALLOWED_VINS`, `TESLA_DEFAULT_VIN`, and `TESLA_TOOLSETS` are supported.
+- Per-token `toolsets` on MCP bearer profiles.
+- Optional authenticated Fleet Telemetry receiver at `/telemetry`, off by default.
+- `partner_register` for `POST /api/1/partner_accounts`.
+- `scripts/check-leaks.mjs` in `npm test` and `prepack`.
+- Compact `vehicle_data` JSON by default, with `raw: true` for the full payload.
+
+### Changed
+
+- HTTP binds `127.0.0.1` unless `MCP_BIND_HOST` is set. Docker Compose sets `0.0.0.0` in the container and still publishes `127.0.0.1:3000`.
+- `/healthz` checks Host and `tesla-http-proxy` reachability.
+- Docker image runs as `node`. Compose health-checks MCP `/healthz` and proxy TLS, and copies proxy keys as mode `0600`.
+- Wake calls use a shorter timeout and exponential backoff, capped under 15 seconds of waiting.
+- Identical in-flight Fleet GET requests are coalesced.
+- `GET /api/1/vehicles` follows pagination.
+
+### Security
+
+- POSIX startup warns when config or token files are looser than `0600`.
+- Failed bearer auth is limited per IP and per presented token prefix.
+- Logs and MCP errors redact tokens, secrets, and stack traces.
+
 ## 1.3.0 (upcoming)
 
 ### Fixed

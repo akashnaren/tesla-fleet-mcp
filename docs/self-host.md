@@ -199,7 +199,7 @@ MCP_TRUST_PROXY=1
 docker compose up --build -d
 ```
 
-Compose stores rotated Tesla tokens in the named volume `tesla-data` at `/data/tokens.json`, billed-call counts at `/data/usage.json`, and proxy key material in the named volume `proxy-config`. The poller stays off unless `TESLA_POLLER=1`. MCP listens on `127.0.0.1:3000`. The container entrypoint fixes `/data` ownership and sets `/data/tokens.json` to mode `0600` so the `node` user can read and rotate it. Keep one running stack per token file.
+Compose stores rotated Tesla tokens in the named volume `tesla-data` at `/data/tokens.json`, billed-call counts at `/data/usage.json`, and proxy key material in the named volume `proxy-config`. The poller stays off unless `TESLA_POLLER=1`. MCP listens on `127.0.0.1:3000`. The image runs as `node`. The entrypoint sets `/data/tokens.json` to mode `0600` so the server can read and rotate it. Keep one running stack per token file.
 
 On an amd64 host, place the proxy certificate and mode `0600` private keys in `./config`, then run `docker compose up --build`.
 
@@ -323,6 +323,6 @@ fly volumes create tesla_data --size 1
 ## Railway
 
 1. Create a service from this repo. Railway uses the Dockerfile.
-2. Set `MCP_TRANSPORT=http`, `PORT`, MCP bearer tokens (at least 16 characters), `MCP_ALLOWED_ORIGINS`, `MCP_TRUST_PROXY=1`, and the `TESLA_*` variables.
+2. Set `MCP_TRANSPORT=http`, `PORT`, MCP bearer tokens (at least 16 characters), `MCP_ALLOWED_ORIGINS`, `MCP_TRUST_PROXY=1`, and the `TESLA_*` variables. The process binds `127.0.0.1` unless `MCP_BIND_HOST` is set. Docker images should set `MCP_BIND_HOST=0.0.0.0` and publish the port on the host loopback or a reverse proxy.
 3. Attach a volume at `/data` and set `TESLA_TOKENS_FILE=/data/tokens.json`. Keep one replica per token file.
 4. Add a second service from `tesla/vehicle-command` with the proxy key material, and point `TESLA_PROXY_URL` at it.

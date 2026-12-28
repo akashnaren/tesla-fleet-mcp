@@ -1,6 +1,6 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import * as z from "zod/v4";
-import { assertEnergyAccess, effectiveSafety, vehicleAllowed } from "../client-context.js";
+import { assertEnergyAccess, effectiveSafety, getClientContext, vehicleAllowed } from "../client-context.js";
 import {
   ensureFreshSnapshot,
   fetchCachedVehicleData,
@@ -22,6 +22,7 @@ import {
   REQUIRED_WORKFLOW_READ_TOOLS,
 } from "./tool-catalog.js";
 import { metadataFor } from "./tool-metadata.js";
+import { mergedToolsets } from "../toolsets.js";
 import { registerWorkflowTools } from "./workflows.js";
 
 export { REQUIRED_READ_TOOLS, REQUIRED_WORKFLOW_COMMAND_TOOLS, REQUIRED_WORKFLOW_READ_TOOLS };
@@ -43,6 +44,16 @@ function toolConfig<T extends z.ZodRawShape | undefined = undefined>(
 }
 
 export function registerTools(server: McpServer, runtime: Runtime): void {
+  const allowed = mergedToolsets(runtime.config.toolsets, getClientContext()?.toolsets);
+  if (allowed) {
+    const original = server.registerTool.bind(server);
+    server.registerTool = ((name: string, ...rest: unknown[]) => {
+      if (!allowed.has(name)) {
+        return undefined as never;
+      }
+      return original(name as never, ...(rest as [never, never]));
+    }) as typeof server.registerTool;
+  }
   const { client, config } = runtime;
 
   const read = async (
@@ -86,9 +97,10 @@ export function registerTools(server: McpServer, runtime: Runtime): void {
       inputSchema: {
         vehicle: vehicleField,
         endpoints: endpointsField,
+        raw: z.boolean().optional(),
       },
     }),
-    async ({ vehicle, endpoints }) =>
+    async ({ vehicle, endpoints, raw }) =>
       read(async () => {
         const selected = await client.resolveVehicle(vehicle);
         let parsed: string | undefined;
@@ -97,7 +109,7 @@ export function registerTools(server: McpServer, runtime: Runtime): void {
         } catch (error) {
           throw new AppError("invalid_endpoints", error instanceof Error ? error.message : String(error));
         }
-        return fetchOnDemandVehicleData(runtime, selected, parsed);
+        return fetchOnDemandVehicleData(runtime, selected, parsed, { raw: raw === true });
       }),
   );
 
@@ -142,7 +154,7 @@ export function registerTools(server: McpServer, runtime: Runtime): void {
           (snapshot) =>
             snapshot &&
             allowed.some((item) => item.vin === snapshot.vin) &&
-            vehicleAllowed(snapshot.vin, snapshot.display_name),
+            vehicleAllowed(snapshot.vin, snapshot.display_name, config.allowedVins),
         );
       }),
   );
@@ -430,6 +442,36 @@ export function registerTools(server: McpServer, runtime: Runtime): void {
     read(async () => client.partnerGet("/api/1/partner_accounts/fleet_telemetry_error_vins")),
   );
 
+  server.registerTool(
+    "partner_register",
+    toolConfig("partner_register", {
+      inputSchema: {
+        domain: z.string().optional().describe("Partner domain. Defaults to TESLA_PARTNER_DOMAIN."),
+        confirm: confirmField,
+      },
+    }),
+    async ({ domain, confirm }) => {
+      try {
+        assertSafeToExecute(effectiveSafety(config), "partner_register", "sensitive", confirm);
+        const resolved = domain ?? config.partnerDomain;
+        if (!resolved) {
+          throw new AppError("partner_domain_required", "domain is required. Pass domain or set TESLA_PARTNER_DOMAIN.");
+        }
+        const data = await client.partnerPost("/api/1/partner_accounts", { domain: resolved });
+        await runtime.audit.record({ tool: "partner_register", outcome: "ok" });
+        return jsonResult(data);
+      } catch (error) {
+        const appError = error instanceof AppError ? error : undefined;
+        await runtime.audit.record({
+          tool: "partner_register",
+          outcome: appError?.code === "command_blocked" || appError?.code === "confirm_required" ? "blocked" : "error",
+          error_code: appError?.code ?? "command_failed",
+        });
+        return errorResult(error);
+      }
+    },
+  );
+
   registerAccountWriteTools(server, runtime);
 
   server.registerTool(
@@ -513,7 +555,7 @@ async function allowedSnapshotCount(runtime: Runtime): Promise<number> {
     .filter(
       (snapshot) =>
         allowed.some((vehicle) => vehicle.vin === snapshot.vin) &&
-        vehicleAllowed(snapshot.vin, snapshot.display_name),
+        vehicleAllowed(snapshot.vin, snapshot.display_name, runtime.config.allowedVins),
     ).length;
 }
 

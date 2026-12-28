@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { assertHttpAuthConfigured, loadMcpClients, matchMcpClient } from "../auth/mcp-clients.js";
@@ -7,9 +7,10 @@ import { runWithClient } from "../client-context.js";
 import { logError, logInfo } from "../logger.js";
 import { createMcpServer } from "../mcp/server.js";
 import type { Runtime } from "../runtime.js";
+import { handleTelemetryPush } from "../telemetry-receiver.js";
 import { AppError, type McpClientProfile } from "../types.js";
 
-const MAX_BODY_BYTES = 1_000_000;
+const MAX_BODY_BYTES = 256_000;
 const AUTH_FAILURE_LIMIT = 10;
 const AUTH_FAILURE_WINDOW_MS = 60_000;
 const AUTH_FAILURE_MAX_KEYS = 1_024;
@@ -57,11 +58,11 @@ export async function startHttp(runtime: Runtime): Promise<Server> {
   server.requestTimeout = 120_000;
 
   await new Promise<void>((resolve) => {
-    server.listen(runtime.config.port, "0.0.0.0", () => resolve());
+    server.listen(runtime.config.port, runtime.config.bindHost, () => resolve());
   });
   const address = server.address();
   const port = address && typeof address !== "string" ? address.port : runtime.config.port;
-  logInfo(`tesla-fleet MCP Streamable HTTP listening on port ${port}`);
+  logInfo(`tesla-fleet MCP Streamable HTTP listening on ${runtime.config.bindHost}:${port}`);
   const sweepMs = Math.min(runtime.config.mcpSessionIdleTtlMs, 30_000);
   const sweeper = setInterval(() => {
     void expireIdleSessions(sessions, runtime.config.mcpSessionIdleTtlMs);
@@ -114,14 +115,32 @@ async function handle(
   }
 
   if (req.method === "GET" && url.pathname === "/healthz") {
-    res.writeHead(200, { "content-type": "application/json" });
-    res.end(JSON.stringify({ ok: true, service: "tesla-fleet-mcp" }));
+    if (!hostAllowed(req, runtime.config.mcpAllowedOrigins)) {
+      res.writeHead(403, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: "forbidden_host" }));
+      return;
+    }
+    const proxy = runtime.config.proxyUrl ? await runtime.http.ping(runtime.config.proxyUrl, true) : undefined;
+    const ok = proxy ? proxy.ok : true;
+    res.writeHead(ok ? 200 : 503, { "content-type": "application/json" });
+    res.end(
+      JSON.stringify({
+        ok,
+        service: "tesla-fleet-mcp",
+        proxy: proxy ? { configured: true, reachable: proxy.ok, status: proxy.status ?? null } : { configured: false },
+      }),
+    );
     return;
   }
 
   if (!hostAllowed(req, runtime.config.mcpAllowedOrigins)) {
     res.writeHead(403, { "content-type": "application/json" });
     res.end(JSON.stringify({ error: "forbidden_host" }));
+    return;
+  }
+
+  if (url.pathname === "/telemetry") {
+    await handleTelemetryPush(runtime, req, res);
     return;
   }
 
@@ -148,11 +167,20 @@ async function handle(
     return;
   }
 
+  const presented = bearerToken(req);
   const client = authenticate(req, clients);
   if (!client) {
     recordAuthFailure(ip);
+    if (presented) {
+      recordAuthFailure(tokenFailureKey(presented));
+    }
     res.writeHead(401, { "content-type": "application/json", "www-authenticate": "Bearer" });
     res.end(JSON.stringify({ error: "unauthorized" }));
+    return;
+  }
+  if (presented && authFailures.isLimited(tokenFailureKey(presented))) {
+    res.writeHead(429, { "content-type": "application/json" });
+    res.end(JSON.stringify({ error: "rate_limited" }));
     return;
   }
 
@@ -236,7 +264,7 @@ async function handle(
     return;
   }
 
-  const mcp = createMcpServer(runtime);
+  const mcp = await runWithClient(client, async () => createMcpServer(runtime));
   const transport = new StreamableHTTPServerTransport({
     sessionIdGenerator: () => randomUUID(),
     enableJsonResponse: true,
@@ -307,6 +335,7 @@ function configuredClients(runtime: Runtime): McpClientProfile[] {
         allowedVehicles: undefined,
         allowEnergy: undefined,
         blockedCommands: undefined,
+        toolsets: undefined,
       },
     ];
   }
@@ -323,12 +352,20 @@ function currentClients(runtime: Runtime): McpClientProfile[] {
   });
 }
 
-function authenticate(req: IncomingMessage, clients: McpClientProfile[]): McpClientProfile | undefined {
+function bearerToken(req: IncomingMessage): string | undefined {
   const header = headerValue(req.headers.authorization);
   if (!header?.startsWith("Bearer ")) {
     return undefined;
   }
-  return matchMcpClient(header.slice("Bearer ".length), clients);
+  return header.slice("Bearer ".length);
+}
+
+function authenticate(req: IncomingMessage, clients: McpClientProfile[]): McpClientProfile | undefined {
+  const token = bearerToken(req);
+  if (!token) {
+    return undefined;
+  }
+  return matchMcpClient(token, clients);
 }
 
 function hostAllowed(req: IncomingMessage, allowedOrigins: string[]): boolean {
@@ -411,6 +448,10 @@ function isRateLimited(ip: string): boolean {
 
 function recordAuthFailure(ip: string): void {
   authFailures.record(ip);
+}
+
+function tokenFailureKey(token: string): string {
+  return `token:${createHash("sha256").update(token).digest("hex")}`;
 }
 
 export function authRateLimiterSize(): number {

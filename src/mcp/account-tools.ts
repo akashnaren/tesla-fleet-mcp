@@ -45,10 +45,10 @@ export function registerAccountWriteTools(server: McpServer, runtime: Runtime): 
 
   gatedWrite(server, runtime, "share_invite_redeem", { code: z.string().min(1).max(256) }, async (args) => {
     // The target VIN is unknown until Tesla accepts the code, so an allowlist cannot be enforced beforehand.
-    if (hasVehicleAllowlist()) {
+    if (hasVehicleAllowlist() || Boolean(runtime.config.allowedVins?.length)) {
       throw new AppError(
         "vehicle_not_allowed",
-        "share_invite_redeem is refused for MCP clients with a vehicle allowlist, because an invite can grant any vehicle.",
+        "share_invite_redeem is refused when a vehicle allowlist is set, because an invite can grant any vehicle.",
       );
     }
     try {

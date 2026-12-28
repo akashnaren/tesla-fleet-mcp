@@ -3,7 +3,12 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { Server } from "node:http";
 import { runAuthCli } from "./auth/cli.js";
 import { runClientCli } from "./auth/client-cli.js";
+import { applyCliFlags, parseCliFlags } from "./cli-flags.js";
+import { runInitCli } from "./init-cli.js";
+import { warnIfLooseSecretFile } from "./file-permissions.js";
 import { logError, logInfo } from "./logger.js";
+import { redactError } from "./redact.js";
+import { defaultConfigPath } from "./xdg-config.js";
 import { closeRuntime, createRuntime, type Runtime } from "./runtime.js";
 import { closeHttp, startHttp } from "./transports/http.js";
 import { startStdio } from "./transports/stdio.js";
@@ -12,17 +17,29 @@ import { assertSafeWebhookUrl } from "./webhook.js";
 
 async function main(): Promise<void> {
   installProcessGuards();
-  const argv = process.argv.slice(2);
+  const parsed = parseCliFlags(process.argv.slice(2));
+  const argv = parsed.rest;
+  const env = applyCliFlags(process.env, parsed.flags);
 
   if (argv[0] === "client") {
     await runClientCli(argv.slice(1));
     return;
   }
 
-  const runtime = createRuntime();
+  const runtime = createRuntime(env);
+  warnIfLooseSecretFile(defaultConfigPath(env), "Config file");
+  warnIfLooseSecretFile(runtime.config.tokensFile, "Token file");
 
   if (argv[0] === "auth") {
     await runAuthCli(runtime, argv.slice(1));
+    return;
+  }
+
+  if (argv[0] === "init") {
+    const raw = process.argv.slice(2);
+    const initIndex = raw.indexOf("init");
+    const initArgv = initIndex >= 0 ? [...raw.slice(0, initIndex), ...raw.slice(initIndex + 1)] : argv.slice(1);
+    await runInitCli(runtime, initArgv, env);
     return;
   }
 
@@ -59,7 +76,7 @@ function installShutdown(runtime: Runtime, server?: Server, mcp?: McpServer): vo
         process.exit(0);
       })
       .catch((error: unknown) => {
-        logError(error instanceof Error ? error.message : String(error));
+        logError(redactError(error));
         process.exit(1);
       });
   };
@@ -67,7 +84,7 @@ function installShutdown(runtime: Runtime, server?: Server, mcp?: McpServer): vo
   process.once("beforeExit", () => {
     if (!shuttingDown) {
       void closeRuntime(runtime).catch((error: unknown) => {
-        logError(error instanceof Error ? error.message : String(error));
+        logError(redactError(error));
         process.exitCode = 1;
       });
     }
@@ -91,19 +108,19 @@ async function gracefulShutdown(runtime: Runtime, server?: Server, mcp?: McpServ
 
 function installProcessGuards(): void {
   process.on("unhandledRejection", (reason: unknown) => {
-    logError(reason instanceof Error ? reason.message : String(reason));
+    logError(redactError(reason));
   });
   process.on("uncaughtException", (error: Error) => {
-    logError(error.message);
+    logError(redactError(error));
     process.exit(1);
   });
 }
 
 main().catch((error: unknown) => {
   if (error instanceof AppError) {
-    logError(`${error.code}: ${error.message}`);
+    logError(`${error.code}: ${redactError(error)}`);
   } else {
-    logError(error instanceof Error ? error.message : String(error));
+    logError(redactError(error));
   }
   process.exit(1);
 });

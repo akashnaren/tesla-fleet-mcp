@@ -1,4 +1,5 @@
 services:
+  # Secrets come from an external .env file. Do not hardcode tokens, VINs, or hostnames.
   proxy-keys:
     image: alpine:3.20
     user: "0:0"
@@ -13,6 +14,7 @@ services:
 
   tesla-http-proxy:
     image: tesla/vehicle-command:0.4.1@sha256:e8adac679bf5e72790c588e620bb4a7992a8f80d4c3bd98da6d1129f59daf482
+    user: "65532:65532"
     depends_on:
       proxy-keys:
         condition: service_completed_successfully
@@ -33,16 +35,40 @@ services:
       - no-new-privileges:true
     restart: unless-stopped
 
-  mcp:
-    build: .
+  # Official tesla/vehicle-command has no shell or HTTP client. This sidecar
+  # shares the proxy network namespace and health-checks TLS on :4443.
+  # tesla-http-proxy has no /healthz; HTTP 403 still proves TLS reachability.
+  proxy-health:
+    image: curlimages/curl:8.11.1
+    network_mode: "service:tesla-http-proxy"
     depends_on:
       tesla-http-proxy:
         condition: service_started
+    entrypoint: ["sleep", "infinity"]
+    healthcheck:
+      test: ["CMD", "curl", "-k", "-sS", "-o", "/dev/null", "https://127.0.0.1:4443/"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+
+  mcp:
+    build: .
+    user: "node"
+    env_file:
+      - .env
+    depends_on:
+      proxy-health:
+        condition: service_healthy
     ports:
       - "127.0.0.1:3000:3000"
     environment:
       MCP_TRANSPORT: http
       PORT: "3000"
+      MCP_BIND_HOST: ${MCP_BIND_HOST:-0.0.0.0}
       MCP_AUTH_TOKEN: ${MCP_AUTH_TOKEN:-}
       MCP_AUTH_TOKENS: ${MCP_AUTH_TOKENS:-}
       MCP_AUTH_TOKENS_FILE: ${MCP_AUTH_TOKENS_FILE:-/data/mcp-auth-tokens.json}
@@ -59,6 +85,11 @@ services:
       TESLA_PROXY_URL: https://tesla-http-proxy:4443
       TESLA_PROXY_CA: /config/tls-cert.pem
       TESLA_DEFAULT_VEHICLE: ${TESLA_DEFAULT_VEHICLE:-}
+      TESLA_DEFAULT_VIN: ${TESLA_DEFAULT_VIN:-}
+      TESLA_ALLOWED_VINS: ${TESLA_ALLOWED_VINS:-}
+      TESLA_TOOLSETS: ${TESLA_TOOLSETS:-}
+      TESLA_TELEMETRY_RECEIVER: ${TESLA_TELEMETRY_RECEIVER:-0}
+      TESLA_TELEMETRY_TOKEN: ${TESLA_TELEMETRY_TOKEN:-}
       TESLA_READ_ONLY: ${TESLA_READ_ONLY:-0}
       TESLA_ALLOW_SENSITIVE_COMMANDS: ${TESLA_ALLOW_SENSITIVE_COMMANDS:-0}
       TESLA_BLOCKED_COMMANDS: ${TESLA_BLOCKED_COMMANDS:-}
@@ -83,12 +114,6 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
-    cap_add:
-      - CHOWN
-      - FOWNER
-      - SETUID
-      - SETGID
-      - DAC_OVERRIDE
     healthcheck:
       test:
         [
@@ -100,7 +125,7 @@ services:
       interval: 30s
       timeout: 5s
       retries: 3
-      start_period: 15s
+      start_period: 20s
     restart: unless-stopped
 
 volumes:

@@ -1,6 +1,6 @@
 {
   "name": "tesla-fleet-mcp",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "description": "Portable Tesla Fleet API Agent Plugin and MCP server",
   "type": "module",
   "license": "MIT",
@@ -28,7 +28,8 @@
     "prepare": "node scripts/prepare.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "eslint .",
-    "test": "vitest run",
+    "test": "node scripts/check-leaks.mjs && vitest run",
+    "prepack": "npm run build && node scripts/check-leaks.mjs",
     "test:watch": "vitest",
     "validate:plugin": "node scripts/validate-plugin.mjs",
     "verify": "python3 verification/verify_invariants.py",
