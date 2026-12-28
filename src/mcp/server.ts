@@ -11,7 +11,7 @@ const EMPTY_INPUT_SCHEMA = { type: "object", properties: {} };
 export function createMcpServer(runtime: Runtime): McpServer {
   const server = new McpServer({
     name: "tesla-fleet",
-    version: "1.5.0",
+    version: "1.5.1",
   });
   registerTools(server, runtime);
   registerResourcesAndPrompts(server, runtime);

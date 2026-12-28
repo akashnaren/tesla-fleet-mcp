@@ -3,7 +3,7 @@
   "name": "io.github.akashnaren/tesla-fleet-mcp",
   "title": "Tesla Fleet MCP",
   "description": "Tesla Fleet API MCP server for vehicle reads and signed commands.",
-  "version": "1.5.0",
+  "version": "1.5.1",
   "websiteUrl": "https://github.com/akashnaren/tesla-fleet-mcp",
   "repository": {
     "url": "https://github.com/akashnaren/tesla-fleet-mcp",
@@ -14,7 +14,7 @@
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "tesla-fleet-mcp",
-      "version": "1.5.0",
+      "version": "1.5.1",
       "transport": {
         "type": "stdio"
       },

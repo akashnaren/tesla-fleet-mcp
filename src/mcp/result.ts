@@ -53,6 +53,43 @@ export function structuredResult(data: unknown): {
   };
 }
 
+export function capStructuredBytes(data: Record<string, unknown>, maxBytes: number): Record<string, unknown> {
+  const encoded = JSON.stringify(data);
+  if (Buffer.byteLength(encoded) <= maxBytes) {
+    return data;
+  }
+  const compact: Record<string, unknown> = {
+    ok: data.ok ?? null,
+    truncated: true,
+    read_only: nestedFlag(data.config, "read_only"),
+    proxy_configured: nestedFlag(data.config, "proxy_configured"),
+    token_present: nestedFlag(data.token, "present"),
+    poller_enabled: nestedFlag(data.poller, "enabled"),
+    snapshots: nestedNumber(data.poller, "snapshots"),
+    fresh_max_age_ms: typeof data.fresh_max_age_ms === "number" ? data.fresh_max_age_ms : null,
+  };
+  if (Buffer.byteLength(JSON.stringify(compact)) <= maxBytes) {
+    return compact;
+  }
+  return { ok: data.ok ?? null, truncated: true };
+}
+
+function nestedFlag(value: unknown, key: string): boolean | null {
+  if (!value || typeof value !== "object") {
+    return null;
+  }
+  const nested = (value as Record<string, unknown>)[key];
+  return typeof nested === "boolean" ? nested : null;
+}
+
+function nestedNumber(value: unknown, key: string): number | null {
+  if (!value || typeof value !== "object") {
+    return null;
+  }
+  const nested = (value as Record<string, unknown>)[key];
+  return typeof nested === "number" ? nested : null;
+}
+
 export function errorResult(error: unknown): {
   isError: true;
   content: Array<{ type: "text"; text: string }>;

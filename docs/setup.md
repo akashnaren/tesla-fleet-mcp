@@ -28,4 +28,4 @@ Compose reads secrets from `.env` and starts MCP with `tesla-http-proxy`. The im
 
 Share one server with several people by setting `MCP_AUTH_TOKENS` or `MCP_AUTH_TOKENS_FILE`. `tesla-fleet-mcp client add|list|revoke` writes the tokens file.
 
-OAuth, proxy keys, Fly.io, and Railway are in [self-host.md](self-host.md).
+OAuth, proxy keys, Fly.io, and Railway are in [self-host.md](self-host.md). Rollback steps are in [rollback.md](rollback.md).

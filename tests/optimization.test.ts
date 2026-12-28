@@ -66,8 +66,8 @@ describe("optimization regressions", () => {
   it("keeps 115 tool names and vin aliases, and matches the README tier table", async () => {
     expect(ALL_TOOL_NAMES.length).toBeGreaterThanOrEqual(115);
     expect(Object.keys(TOOL_METADATA).length).toBeGreaterThanOrEqual(115);
-    expect(ALL_TOOL_NAMES).toHaveLength(140);
-    expect(Object.keys(TOOL_METADATA)).toHaveLength(140);
+    expect(ALL_TOOL_NAMES).toHaveLength(141);
+    expect(Object.keys(TOOL_METADATA)).toHaveLength(141);
     const safety = await readFile(join(root, "docs/safety.md"), "utf8");
     expect(safety).toContain(readmeTierTable());
     for (const name of ALL_TOOL_NAMES) {
@@ -206,7 +206,7 @@ describe("optimization regressions", () => {
   it("keeps markdown consolidated to README, CHANGELOG, SECURITY, self-host, and SKILL", async () => {
     const { readdir } = await import("node:fs/promises");
     const docs = await readdir(join(root, "docs"));
-    expect(docs.sort()).toEqual(["safety.md", "self-host.md", "setup.md", "tools.md"]);
+    expect(docs.sort()).toEqual(["rollback.md", "safety.md", "self-host.md", "setup.md", "tools.md"]);
     const skill = await readFile(join(root, "skills/tesla-fleet/SKILL.md"), "utf8");
     expect(skill.split("\n").filter((line) => line.trim()).length).toBeLessThanOrEqual(16);
     expect(skill).toMatch(/2 minutes/);
@@ -223,6 +223,7 @@ describe("optimization regressions", () => {
       "docs/safety.md",
       "docs/setup.md",
       "docs/tools.md",
+      "docs/rollback.md",
       "skills/tesla-fleet/SKILL.md",
     ];
     for (const file of files) {
@@ -395,7 +396,7 @@ describe("optimization regressions", () => {
         result?: { tools?: Array<{ name: string; annotations?: unknown; outputSchema?: unknown }> };
       };
       expect(Buffer.byteLength(listedText)).toBeLessThan(55_000);
-      expect(listedBody.result?.tools).toHaveLength(140);
+      expect(listedBody.result?.tools).toHaveLength(141);
       expect(listedBody.result?.tools?.every((tool) => tool.annotations)).toBe(true);
       expect(listedBody.result?.tools?.some((tool) => tool.outputSchema)).toBe(false);
 

@@ -14,7 +14,7 @@ import { assertVin } from "../vehicle-selector.js";
 import { registerAccountWriteTools } from "./account-tools.js";
 import { executeVehicleCommand } from "./command-exec.js";
 import { COMMANDS, commandInputSchema } from "./commands.js";
-import { errorResult, jsonResult, structuredResult } from "./result.js";
+import { capStructuredBytes, errorResult, jsonResult, structuredResult } from "./result.js";
 import { confirmField, endpointsField, parseVehicleDataEndpoints, resourceIdField, vehicleField } from "./schemas.js";
 import {
   REQUIRED_READ_TOOLS,
@@ -68,7 +68,33 @@ export function registerTools(server: McpServer, runtime: Runtime): void {
           record.vehicle = record.vin;
         }
       }
-      return handler(args, extra);
+      const started = Date.now();
+      try {
+        const result = await handler(args, extra);
+        try {
+          runtime.callLog.record({
+            tool: name,
+            args,
+            durationMs: Date.now() - started,
+            result,
+          });
+        } catch {
+          // Logging must never fail a tool call.
+        }
+        return result;
+      } catch (error) {
+        try {
+          runtime.callLog.record({
+            tool: name,
+            args,
+            durationMs: Date.now() - started,
+            error,
+          });
+        } catch {
+          // Logging must never fail a tool call.
+        }
+        throw error;
+      }
     };
     return original(name as never, nextConfig as never, wrapped as never);
   }) as typeof server.registerTool;
@@ -95,7 +121,11 @@ export function registerTools(server: McpServer, runtime: Runtime): void {
 
   server.registerTool("list_vehicles", toolConfig("list_vehicles"), async () => {
     try {
-      return structuredResult(await client.restrictToAllowedVehicles(await client.listVehicles()));
+      const vehicles = await client.restrictToAllowedVehicles(await client.listVehicles());
+      return {
+        ...structuredResult({ vehicles }),
+        content: jsonResult(vehicles).content,
+      };
     } catch (error) {
       return errorResult(error);
     }
@@ -528,16 +558,21 @@ export function registerTools(server: McpServer, runtime: Runtime): void {
         if (fresh === true) {
           await Promise.all(vehicles.map((vehicle) => ensureFreshSnapshot(runtime, vehicle, { allowLive: false })));
         }
-        return structuredResult({
-          ...(await client.status()),
-          usage: await runtime.usage.snapshot(),
-          poller: {
-            enabled: config.pollerEnabled,
-            snapshots: await allowedSnapshotCount(runtime),
-          },
-          fresh_max_age_ms: config.freshMaxAgeMs,
-          latency: runtime.latency.snapshot().last,
-        });
+        return structuredResult(
+          capStructuredBytes(
+            {
+              ...(await client.status()),
+              usage: await runtime.usage.snapshot(),
+              poller: {
+                enabled: config.pollerEnabled,
+                snapshots: await allowedSnapshotCount(runtime),
+              },
+              fresh_max_age_ms: config.freshMaxAgeMs,
+              latency: runtime.latency.snapshot().last,
+            },
+            3_500,
+          ),
+        );
       } catch (error) {
         return errorResult(error);
       }

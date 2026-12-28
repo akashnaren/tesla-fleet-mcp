@@ -108,13 +108,14 @@ const READ_DESCRIPTIONS: Record<string, string> = {
   get_api_budget_report: "Zero-wake billed-call budget.",
   get_charging_summary: "Charging rollup plus cached SoC.",
   get_command_audit_log: "Redacted write audit log.",
+  get_call_friction_log: "Redacted tool-call friction log.",
   prepare_for_departure: "Departure workflow. No wake unless wake_if_asleep.",
   secure_vehicle: "Overnight secure workflow. No wake unless wake_if_asleep.",
   prepare_drive: "Range check, optional climate, then destination.",
 };
 
 const SENSITIVE_SET = new Set<string>(SENSITIVE_COMMANDS);
-const LOCAL_ONLY_TOOLS = new Set(["get_api_usage", "get_command_audit_log"]);
+const LOCAL_ONLY_TOOLS = new Set(["get_api_usage", "get_command_audit_log", "get_call_friction_log"]);
 
 function commandDescription(name: string, fallback: string): string {
   if (name === "wake_up") {

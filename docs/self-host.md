@@ -199,7 +199,7 @@ MCP_TRUST_PROXY=1
 docker compose up --build -d
 ```
 
-Compose stores rotated Tesla tokens in the named volume `tesla-data` at `/data/tokens.json`, billed-call counts at `/data/usage.json`, and proxy key material in the named volume `proxy-config`. The poller stays off unless `TESLA_POLLER=1`. MCP listens on `127.0.0.1:3000`. The image runs as `node`. The entrypoint sets `/data/tokens.json` to mode `0600` so the server can read and rotate it. Keep one running stack per token file.
+Compose stores rotated Tesla tokens in the named volume `tesla-data` at `/data/tokens.json`, billed-call counts at `/data/usage.json`, the redacted call-friction log at `/data/call-friction.sqlite`, and proxy key material in the named volume `proxy-config`. The poller stays off unless `TESLA_POLLER=1`. MCP listens on `127.0.0.1:3000`. The image runs as `node`. The entrypoint sets `/data/tokens.json` to mode `0600` so the server can read and rotate it. Keep one running stack per token file.
 
 On an amd64 host, place the proxy certificate and mode `0600` private keys in `./config`, then run `docker compose up --build`.
 

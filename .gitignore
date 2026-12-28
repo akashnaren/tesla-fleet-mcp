@@ -9,5 +9,9 @@ artifacts/
 tokens.json
 .tokens.json
 usage.json
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+call-friction.sqlite
 config/*.pem
 .DS_Store

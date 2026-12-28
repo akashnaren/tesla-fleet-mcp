@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.5.1 (upcoming)
+
+### Added
+
+- Redacted per-tool call-friction SQLite log and read-only `get_call_friction_log`. Raw args, tokens, and Authorization headers are never stored.
+
+### Fixed
+
+- `list_vehicles` and snapshot-all `structuredContent` use `{vehicles}` and `{snapshots}`.
+- `print-config` reads XDG config and does not invent `TESLA_READ_ONLY=1`.
+- Oversized HTTP bodies return 413 instead of resetting the connection.
+- `tesla_status` `structuredContent` stays under 3,500 bytes.
+
+### Changed
+
+- Rollback steps live in `docs/rollback.md`.
+
 ## 1.5.0 (upcoming)
 
 ### Added

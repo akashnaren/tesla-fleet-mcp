@@ -216,6 +216,18 @@ export function registerWorkflowTools(server: McpServer, runtime: Runtime): void
     },
     async (args) => runTool(() => runtime.audit.listForCaller(args.limit ?? 50)),
   );
+
+  server.registerTool(
+    "get_call_friction_log",
+    {
+      description: metadataFor("get_call_friction_log").description,
+      annotations: metadataFor("get_call_friction_log").annotations,
+      inputSchema: {
+        limit: z.number().int().min(1).max(200).optional(),
+      },
+    },
+    async (args) => runTool(async () => runtime.callLog.listForCaller(args.limit ?? 50)),
+  );
 }
 
 export async function fleetSummary(runtime: Runtime): Promise<unknown> {

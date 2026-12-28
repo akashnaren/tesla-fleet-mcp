@@ -1,4 +1,5 @@
 import { AuditLog } from "./audit-log.js";
+import { CallFrictionLog } from "./call-friction-log.js";
 import { LatencyTracker } from "./latency.js";
 import { OAuthClient } from "./auth/oauth.js";
 import { FileTokenStore, MemoryTokenStore, type TokenStore } from "./auth/token-store.js";
@@ -18,6 +19,7 @@ export interface Runtime {
   usage: UsageStore;
   snapshots: SnapshotStore;
   audit: AuditLog;
+  callLog: CallFrictionLog;
   poller: VehiclePoller;
   fetchImpl: typeof fetch;
   latency: LatencyTracker;
@@ -53,6 +55,7 @@ export function createRuntime(
   const usage = new UsageStore(config.usageFile, config.liveReadDailyCap);
   const snapshots = new SnapshotStore(64, config.snapshotFile);
   const audit = new AuditLog(config.auditFile);
+  const callLog = new CallFrictionLog(config.callLogFile);
   const client = new TeslaClient(config, oauth, http, usage);
   const runtime = {
     config,
@@ -62,6 +65,7 @@ export function createRuntime(
     usage,
     snapshots,
     audit,
+    callLog,
     fetchImpl,
     latency: new LatencyTracker(),
     http,
@@ -81,6 +85,7 @@ export async function closeRuntime(runtime: Runtime): Promise<void> {
     runtime.snapshots.flush(),
     runtime.audit.flush(),
   ]);
+  runtime.callLog.close();
   const failed = results.find((result) => result.status === "rejected");
   if (failed) {
     throw failed.reason;

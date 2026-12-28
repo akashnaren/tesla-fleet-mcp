@@ -9,6 +9,7 @@ export const REQUIRED_WORKFLOW_READ_TOOLS = [
   "get_api_budget_report",
   "get_charging_summary",
   "get_command_audit_log",
+  "get_call_friction_log",
 ] as const;
 
 export const REQUIRED_WORKFLOW_COMMAND_TOOLS = ["prepare_for_departure", "secure_vehicle", "prepare_drive"] as const;

@@ -86,6 +86,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     snapshotWebhookVehicles: parseWebhookVehicles(env.TESLA_SNAPSHOT_WEBHOOK_VEHICLES),
     snapshotFile: sidecarFileFromEnv(env, "TESLA_SNAPSHOT_FILE", "snapshots.json"),
     auditFile: sidecarFileFromEnv(env, "TESLA_AUDIT_FILE", "command-audit.jsonl"),
+    callLogFile: sidecarFileFromEnv(env, "TESLA_CALL_LOG_FILE", "call-friction.sqlite"),
     allowedVins: parseAllowedVins(env.TESLA_ALLOWED_VINS),
     vehicleNicknames: parseNicknames(env.TESLA_VEHICLE_NICKNAMES),
     toolsets: parseToolsets(env.TESLA_TOOLSETS),

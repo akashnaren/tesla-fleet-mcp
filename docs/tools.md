@@ -1,6 +1,6 @@
 # Tools and reads
 
-The server registers 140 tools. Version 1.5.0 adds `doctor`, `print-config`, MCP registry `server.json`, structured errors, and labeled units.
+The server registers 141 tools. Version 1.5.1 adds a redacted call-friction log and `get_call_friction_log`.
 
 ## Reads
 
@@ -27,3 +27,4 @@ Pass `vehicle` or `vin` as a VIN, nickname, or display name. If omitted, the cli
 - The pinned `tesla/vehicle-command:0.4.1` image does not handle `parental_controls_*`.
 - Navigation commands and `upcoming_calendar_entries` go to the Fleet REST API even when `TESLA_PROXY_URL` is set.
 - Key read and status tools return `structuredContent`. Errors include `code`, `message`, `hint`, and `retryable`.
+- `get_call_friction_log` returns redacted call rows: server, tool, args hash, attempt index, error class, empty flag, and duration. Raw arguments are never stored.
