@@ -214,8 +214,11 @@ async function handle(
     body = await readJson(req);
   } catch (error) {
     if (error instanceof AppError && error.code === "payload_too_large") {
-      res.writeHead(413, { "content-type": "application/json" });
-      res.end(JSON.stringify({ error: "payload_too_large" }));
+      if (!res.headersSent) {
+        res.writeHead(413, { "content-type": "application/json", connection: "close" });
+        res.end(JSON.stringify({ error: "payload_too_large" }));
+      }
+      req.resume();
       return;
     }
     res.writeHead(400, { "content-type": "application/json" });
@@ -465,8 +468,8 @@ async function readJson(req: IncomingMessage): Promise<unknown> {
     const buffer = typeof chunk === "string" ? Buffer.from(chunk) : chunk;
     size += buffer.length;
     if (size > MAX_BODY_BYTES) {
-      req.destroy();
-      throw new AppError("payload_too_large", "Request body exceeds 1 MB.");
+      req.pause();
+      throw new AppError("payload_too_large", "Request body exceeds 256000 bytes.");
     }
     chunks.push(buffer);
   }

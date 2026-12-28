@@ -1,5 +1,6 @@
 import { stdout } from "node:process";
 import { redactSecrets } from "./redact.js";
+import { loadXdgConfig, xdgConfigToEnv } from "./xdg-config.js";
 
 const REDACTED = "[REDACTED]";
 
@@ -8,7 +9,7 @@ export function runPrintConfigCli(env: NodeJS.ProcessEnv = process.env): void {
 }
 
 export function formatClientSnippets(env: NodeJS.ProcessEnv = process.env): string {
-  const snippetEnv = redactedEnv(env);
+  const snippetEnv = redactedEnv(mergePrintConfigEnv(env));
   const claude = {
     mcpServers: {
       "tesla-fleet": {
@@ -47,7 +48,23 @@ export function formatClientSnippets(env: NodeJS.ProcessEnv = process.env): stri
     JSON.stringify(chatgpt, null, 2),
     "",
     "Replace [REDACTED] with values from the XDG config or a local env file. Never paste secrets into git.",
+    "TESLA_READ_ONLY is omitted unless it is set. The server default is writable; set TESLA_READ_ONLY=1 to block writes.",
   ].join("\n");
+}
+
+export function mergePrintConfigEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  try {
+    const fileEnv = xdgConfigToEnv(loadXdgConfig(env) ?? {});
+    const merged: NodeJS.ProcessEnv = { ...fileEnv };
+    for (const [key, value] of Object.entries(env)) {
+      if (value !== undefined && value !== "") {
+        merged[key] = value;
+      }
+    }
+    return merged;
+  } catch {
+    return env;
+  }
 }
 
 function redactedEnv(env: NodeJS.ProcessEnv): Record<string, string> {
@@ -66,6 +83,9 @@ function redactedEnv(env: NodeJS.ProcessEnv): Record<string, string> {
   for (const key of keys) {
     const value = env[key]?.trim();
     if (!value) {
+      if (key === "TESLA_READ_ONLY") {
+        continue;
+      }
       output[key] = key.includes("SECRET") || key.includes("TOKEN") || key.includes("VINS") ? REDACTED : "";
       continue;
     }
@@ -74,7 +94,6 @@ function redactedEnv(env: NodeJS.ProcessEnv): Record<string, string> {
   }
   output.MCP_TRANSPORT = output.MCP_TRANSPORT || "stdio";
   output.TESLA_REGION = output.TESLA_REGION || "na";
-  output.TESLA_READ_ONLY = output.TESLA_READ_ONLY || "1";
   return output;
 }
 

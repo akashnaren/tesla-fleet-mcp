@@ -102,6 +102,7 @@ services:
       TESLA_USAGE_FILE: /data/usage.json
       TESLA_SNAPSHOT_FILE: /data/snapshots.json
       TESLA_AUDIT_FILE: /data/command-audit.jsonl
+      TESLA_CALL_LOG_FILE: /data/call-friction.sqlite
       TESLA_SNAPSHOT_WEBHOOK_URL: ${TESLA_SNAPSHOT_WEBHOOK_URL:-}
       TESLA_SNAPSHOT_WEBHOOK_VEHICLES: ${TESLA_SNAPSHOT_WEBHOOK_VEHICLES:-}
     volumes:

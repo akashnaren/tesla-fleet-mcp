@@ -58,6 +58,7 @@ async function main(): Promise<void> {
   await runtime.usage.load();
   await runtime.snapshots.load();
   await runtime.audit.load();
+  runtime.callLog.maintain();
   runtime.oauth.startBackgroundRefresh();
   if (runtime.config.snapshotWebhookUrl) {
     await assertSafeWebhookUrl(runtime.config.snapshotWebhookUrl);

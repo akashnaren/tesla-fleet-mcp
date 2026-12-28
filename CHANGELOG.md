@@ -1,5 +1,27 @@
 # Changelog
 
+## 1.5.1 (upcoming)
+
+### Added
+
+- Redacted per-tool call-friction SQLite log and read-only `get_call_friction_log`. Raw args, tokens, and Authorization headers are never stored.
+
+### Fixed
+
+- `list_vehicles` and snapshot-all `structuredContent` use `{vehicles}` and `{snapshots}`.
+- `print-config` reads XDG config and does not invent `TESLA_READ_ONLY=1`.
+- Oversized HTTP bodies return 413 instead of resetting the connection.
+- `tesla_status` `structuredContent` stays under 3,500 bytes.
+- Call-friction size prune checkpoints and vacuums inside the loop so rows remain and the store shrinks toward 35 MB.
+- `args_hash` uses HMAC-SHA256 with a per-install key stored in the token directory, mode `0600`.
+- Call-friction size prune starts at the 40 MB watermark in daytime and in the 8 PM–7 AM PT rest window.
+- SQLite DB, WAL, and SHM files are mode `0600`.
+- Friction-log `error_code` is no longer redacted as a secret `code` field.
+
+### Changed
+
+- Rollback steps live in `docs/rollback.md`.
+
 ## 1.5.0 (upcoming)
 
 ### Added
