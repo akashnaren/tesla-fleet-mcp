@@ -10,6 +10,9 @@ import { runOdometerCli } from "../src/odometer-cli.js";
 import { createTestRuntime, defaultFleetHandler, jsonResponse } from "./helpers.js";
 
 const VIN = "5YJ3E1EA1KF000001";
+// Fixed Tesla time before the CLI reset write, so a later cached 9000 cannot
+// replace the override just because Date.now() ticked forward a millisecond.
+const CACHED_READING_AT_S = 1_735_689_600;
 
 function plentyOfDisk() {
   return { freeBytes: 10 * 1024 * 1024 * 1024, totalBytes: 20 * 1024 * 1024 * 1024 };
@@ -31,8 +34,8 @@ describe("odometer correction, Tesla recency, and HMAC key create", () => {
         if (call.url.includes("/vehicle_data_cached")) {
           return jsonResponse({
             response: {
-              charge_state: { battery_level: 70, timestamp: Date.now() },
-              vehicle_state: { odometer: 9000, locked: true, timestamp: Date.now() },
+              charge_state: { battery_level: 70, timestamp: CACHED_READING_AT_S },
+              vehicle_state: { odometer: 9000, locked: true, timestamp: CACHED_READING_AT_S },
             },
           });
         }
