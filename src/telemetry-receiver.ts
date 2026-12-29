@@ -8,8 +8,10 @@ import {
   countPayloadSignals,
   localUsageUsd,
   receiveScheduleFrom,
+  armTelemetryStopRetry,
   stopStreamingWithoutWake,
   telemetryBudgetFor,
+  telemetryStopStatus,
 } from "./telemetry-budget.js";
 import { isTelemetryReceiveWindow } from "./telemetry-schedule.js";
 import type { Runtime } from "./runtime.js";
@@ -62,6 +64,9 @@ export async function handleTelemetryPush(
     res.writeHead(405, { "content-type": "application/json" });
     res.end(JSON.stringify({ error: "method_not_allowed" }));
     return;
+  }
+  if (runtime.config.longevityEnabled) {
+    armTelemetryStopRetry(runtime);
   }
   if (runtime.config.longevityEnabled && !longevityReceiveOpen(runtime)) {
     res.writeHead(503, { "content-type": "application/json" });
@@ -116,6 +121,9 @@ export async function ingestMqttTelemetry(
   const normalized = vin.trim().toUpperCase();
   if (!normalized) {
     return "ignored";
+  }
+  if (runtime.config.longevityEnabled) {
+    armTelemetryStopRetry(runtime);
   }
   if (runtime.config.longevityEnabled && !runtime.config.allowedVins?.length) {
     return "blocked";
@@ -242,7 +250,10 @@ async function applyTelemetryPayload(
       store.record(stamp ? { ...sample, ts_source: stamp.ts_source } : sample);
     }
   }
-  if (budget.shouldStopStreaming(await localUsageUsd(runtime))) {
+  if (runtime.config.longevityEnabled) {
+    armTelemetryStopRetry(runtime);
+  }
+  if (budget.shouldStopStreaming(await localUsageUsd(runtime)) || telemetryStopStatus(runtime).pending) {
     await stopStreamingWithoutWake(runtime);
   }
 }

@@ -325,7 +325,12 @@ export class SnapshotStore {
     if (!parsed.ok) {
       return;
     }
-    if (!Array.isArray(parsed.value.snapshots)) {
+    if (
+      !parsed.value ||
+      typeof parsed.value !== "object" ||
+      Array.isArray(parsed.value) ||
+      !Array.isArray(parsed.value.snapshots)
+    ) {
       await quarantineCorruptFile(pendingPath);
       return;
     }

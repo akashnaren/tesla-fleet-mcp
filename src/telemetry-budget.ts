@@ -11,6 +11,7 @@ import {
   estimateUsageUsd,
 } from "./api-pricing.js";
 import { isLongevityConfigField, LONGEVITY_CONFIG_FIELDS } from "./longevity-signals.js";
+import { logError } from "./logger.js";
 import type { Runtime } from "./runtime.js";
 import { worstCaseWindowSeconds, type ReceiveSchedule } from "./telemetry-schedule.js";
 import { AppError } from "./types.js";
@@ -42,6 +43,25 @@ interface BudgetFileShape {
     string,
     { vins: string[]; worst_case_signals: number; exp: number | null; fleet_size?: number }
   >;
+  stop?: StopFileState;
+}
+
+interface StopFileState {
+  pending?: boolean;
+  stopped?: boolean;
+  threshold_month?: string;
+  cooldown_until?: string | null;
+  cooldown_ms?: number | null;
+  failed_rounds?: number;
+}
+
+export interface TelemetryStopStatus {
+  pending: boolean;
+  stopped: boolean;
+  threshold_month: string | null;
+  cooldown_until: string | null;
+  cooldown_ms: number | null;
+  failed_rounds: number;
 }
 
 export interface BudgetSnapshot {
@@ -68,9 +88,10 @@ export interface LongevityCostPlan {
 }
 
 const memoryBudgets = new WeakMap<Runtime, TelemetryBudget>();
-const stoppedStreaming = new WeakMap<Runtime, boolean>();
-const stoppedStreamingMonth = new WeakMap<Runtime, string>();
+const stopRetryTimers = new WeakMap<Runtime, NodeJS.Timeout>();
 const STOP_RETRY_DELAYS_MS = [50, 100, 200];
+const STOP_COOLDOWN_BASE_MS = 15 * 60 * 1000;
+const STOP_COOLDOWN_CAP_MS = 6 * 60 * 60 * 1000;
 
 export class TelemetryBudget {
   private month = "";
@@ -80,6 +101,12 @@ export class TelemetryBudget {
     { vins: string[]; worst_case_signals: number; exp: number | null; fleet_size: number }
   >();
   private loaded = false;
+  private stopPending = false;
+  private stopCompleted = false;
+  private stopThresholdMonth = "";
+  private stopCooldownUntil: string | null = null;
+  private stopCooldownMs: number | null = null;
+  private stopFailedRounds = 0;
 
   private hashKey: Buffer | undefined;
 
@@ -247,6 +274,69 @@ export class TelemetryBudget {
     this.persist();
   }
 
+  stopStatus(): TelemetryStopStatus {
+    this.load();
+    return {
+      pending: this.stopPending,
+      stopped: this.stopCompleted,
+      threshold_month: this.stopThresholdMonth || null,
+      cooldown_until: this.stopCooldownUntil,
+      cooldown_ms: this.stopCooldownMs,
+      failed_rounds: this.stopFailedRounds,
+    };
+  }
+
+  beginStopRound(month: string): void {
+    this.load();
+    if (!this.stopPending) {
+      this.stopThresholdMonth = month;
+    }
+    this.persist();
+  }
+
+  markStopSucceeded(): void {
+    this.load();
+    this.stopPending = false;
+    this.stopCompleted = true;
+    this.stopCooldownUntil = null;
+    this.stopCooldownMs = null;
+    this.persist();
+  }
+
+  markStopFailed(now: Date): void {
+    this.load();
+    this.stopPending = true;
+    this.stopCompleted = false;
+    this.stopFailedRounds += 1;
+    this.stopCooldownMs = stopCooldownMs(this.stopFailedRounds);
+    this.stopCooldownUntil = new Date(now.getTime() + this.stopCooldownMs).toISOString();
+    this.persist();
+  }
+
+  clearCompletedStopIfMonthRolled(month: string): void {
+    this.load();
+    if (this.stopCompleted && !this.stopPending && this.stopThresholdMonth && this.stopThresholdMonth !== month) {
+      this.stopCompleted = false;
+      this.persist();
+    }
+  }
+
+  stopCooldownActive(now: Date): boolean {
+    this.load();
+    if (!this.stopPending || !this.stopCooldownUntil) {
+      return false;
+    }
+    return now.getTime() < Date.parse(this.stopCooldownUntil);
+  }
+
+  stopCooldownRemainingMs(now: Date): number {
+    this.load();
+    if (!this.stopCooldownUntil) {
+      return 0;
+    }
+    return Math.max(0, Date.parse(this.stopCooldownUntil) - now.getTime());
+  }
+
   private load(): void {
     if (this.loaded) {
       return;
@@ -258,6 +348,7 @@ export class TelemetryBudget {
     }
     try {
       const parsed = JSON.parse(readFileSync(this.path, "utf8")) as BudgetFileShape;
+      this.loadStopState(parsed.stop);
       if (parsed.month === this.month) {
         this.observed = Number(parsed.observed_signals) || 0;
         for (const [key, value] of Object.entries(parsed.reservations ?? {})) {
@@ -302,10 +393,43 @@ export class TelemetryBudget {
     }
     writeFileSync(
       this.path,
-      `${JSON.stringify({ month: this.month, observed_signals: this.observed, reservations }, null, 2)}\n`,
+      `${JSON.stringify(
+        {
+          month: this.month,
+          observed_signals: this.observed,
+          reservations,
+          stop: {
+            pending: this.stopPending,
+            stopped: this.stopCompleted,
+            threshold_month: this.stopThresholdMonth || undefined,
+            cooldown_until: this.stopCooldownUntil,
+            cooldown_ms: this.stopCooldownMs,
+            failed_rounds: this.stopFailedRounds,
+          },
+        },
+        null,
+        2,
+      )}\n`,
       { mode: 0o600 },
     );
   }
+
+  private loadStopState(stop: StopFileState | undefined): void {
+    if (!stop || typeof stop !== "object") {
+      return;
+    }
+    this.stopPending = stop.pending === true;
+    this.stopCompleted = stop.stopped === true;
+    this.stopThresholdMonth = typeof stop.threshold_month === "string" ? stop.threshold_month : "";
+    this.stopCooldownUntil = typeof stop.cooldown_until === "string" ? stop.cooldown_until : null;
+    this.stopCooldownMs = typeof stop.cooldown_ms === "number" ? stop.cooldown_ms : null;
+    this.stopFailedRounds = Number(stop.failed_rounds) || 0;
+  }
+}
+
+function stopCooldownMs(failedRounds: number): number {
+  const grown = STOP_COOLDOWN_BASE_MS * 2 ** Math.max(0, failedRounds - 1);
+  return Math.min(STOP_COOLDOWN_CAP_MS, grown);
 }
 
 export function telemetryBudgetFor(runtime: Runtime): TelemetryBudget {
@@ -469,11 +593,18 @@ export function countPayloadSignals(payload: unknown): number {
 }
 
 export async function stopStreamingWithoutWake(runtime: Runtime): Promise<string[]> {
-  clearStopIfMonthRolled(runtime);
-  if (stoppedStreaming.get(runtime)) {
+  const budget = telemetryBudgetFor(runtime);
+  const month = billingMonth(runtime);
+  budget.clearCompletedStopIfMonthRolled(month);
+  const status = budget.stopStatus();
+  if (status.stopped && status.threshold_month === month) {
     return [];
   }
-  const budget = telemetryBudgetFor(runtime);
+  if (status.pending && budget.stopCooldownActive(runtime.now())) {
+    armTelemetryStopRetry(runtime);
+    return [];
+  }
+  budget.beginStopRound(month);
   const stopped: string[] = [];
   let failed = false;
   for (const vin of telemetryStopVins(runtime)) {
@@ -485,22 +616,77 @@ export async function stopStreamingWithoutWake(runtime: Runtime): Promise<string
     }
   }
   if (!failed) {
-    stoppedStreaming.set(runtime, true);
-    stoppedStreamingMonth.set(runtime, billingMonth(runtime));
+    budget.markStopSucceeded();
+    clearTelemetryStopRetry(runtime);
+    return stopped;
   }
+  budget.markStopFailed(runtime.now());
+  const next = budget.stopStatus();
+  logError(
+    `Telemetry config delete failed after 4 attempts; cooling down ${Math.round((next.cooldown_ms ?? 0) / 60000)} minutes before the next stop round.`,
+  );
+  armTelemetryStopRetry(runtime);
   return stopped;
+}
+
+export function telemetryStopStatus(runtime: Runtime): TelemetryStopStatus {
+  return telemetryBudgetFor(runtime).stopStatus();
+}
+
+export function telemetryStopRetryArmed(runtime: Runtime): boolean {
+  return stopRetryTimers.has(runtime);
+}
+
+export function armTelemetryStopRetry(runtime: Runtime): void {
+  if (!runtime.config.longevityEnabled) {
+    return;
+  }
+  const budget = telemetryBudgetFor(runtime);
+  const status = budget.stopStatus();
+  if (!status.pending) {
+    clearTelemetryStopRetry(runtime);
+    return;
+  }
+  const remaining = budget.stopCooldownRemainingMs(runtime.now());
+  const existing = stopRetryTimers.get(runtime);
+  if (existing) {
+    clearTimeout(existing);
+    stopRetryTimers.delete(runtime);
+  }
+  if (remaining <= 0) {
+    void resumePendingTelemetryStop(runtime);
+    return;
+  }
+  const timer = setTimeout(() => {
+    stopRetryTimers.delete(runtime);
+    void resumePendingTelemetryStop(runtime);
+  }, remaining);
+  timer.unref();
+  stopRetryTimers.set(runtime, timer);
+}
+
+export async function resumePendingTelemetryStop(runtime: Runtime): Promise<void> {
+  const budget = telemetryBudgetFor(runtime);
+  if (!budget.stopStatus().pending) {
+    return;
+  }
+  if (budget.stopCooldownActive(runtime.now())) {
+    armTelemetryStopRetry(runtime);
+    return;
+  }
+  await stopStreamingWithoutWake(runtime);
+}
+
+export function clearTelemetryStopRetry(runtime: Runtime): void {
+  const timer = stopRetryTimers.get(runtime);
+  if (timer) {
+    clearTimeout(timer);
+    stopRetryTimers.delete(runtime);
+  }
 }
 
 function billingMonth(runtime: Runtime): string {
   return runtime.now().toISOString().slice(0, 7);
-}
-
-function clearStopIfMonthRolled(runtime: Runtime): void {
-  const stoppedMonth = stoppedStreamingMonth.get(runtime);
-  if (stoppedMonth && stoppedMonth !== billingMonth(runtime)) {
-    stoppedStreaming.delete(runtime);
-    stoppedStreamingMonth.delete(runtime);
-  }
 }
 
 async function stopVinWithoutWake(

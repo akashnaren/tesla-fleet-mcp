@@ -7,6 +7,7 @@ import { FileTokenStore, MemoryTokenStore, type TokenStore } from "./auth/token-
 import { loadConfig } from "./config.js";
 import { VehiclePoller } from "./poller.js";
 import { SnapshotStore } from "./snapshot-store.js";
+import { clearTelemetryStopRetry } from "./telemetry-budget.js";
 import { TeslaClient } from "./tesla/client.js";
 import { TeslaHttp } from "./tesla/http.js";
 import { AppError, type AppConfig } from "./types.js";
@@ -94,6 +95,7 @@ export function createRuntime(
 export async function closeRuntime(runtime: Runtime): Promise<void> {
   runtime.oauth.stopBackgroundRefresh();
   runtime.http.close();
+  clearTelemetryStopRetry(runtime);
   const results = await Promise.allSettled([
     runtime.usage.flush(),
     runtime.snapshots.shutdownFlush(),

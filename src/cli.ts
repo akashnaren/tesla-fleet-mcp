@@ -16,6 +16,7 @@ import { defaultConfigPath } from "./xdg-config.js";
 import { closeLongevityStore } from "./longevity-store.js";
 import { closeRuntime, createRuntime, type Runtime } from "./runtime.js";
 import { SNAPSHOT_DEFERRED_EXIT_CODE } from "./snapshot-store.js";
+import { armTelemetryStopRetry } from "./telemetry-budget.js";
 import { closeTelemetryMqtt, startTelemetryMqtt, type TelemetryMqttHandle } from "./telemetry-mqtt.js";
 import { closeTelemetryMtls, startTelemetryMtls } from "./telemetry-mtls.js";
 import { closeHttp, startHttp } from "./transports/http.js";
@@ -90,6 +91,9 @@ async function main(): Promise<void> {
     await assertSafeWebhookUrl(runtime.config.snapshotWebhookUrl);
   }
 
+  if (runtime.config.longevityEnabled) {
+    armTelemetryStopRetry(runtime);
+  }
   const mtls = await startTelemetryMtls(runtime);
   const mqttClient = await startTelemetryMqtt(runtime);
   if (runtime.config.transport === "http") {
