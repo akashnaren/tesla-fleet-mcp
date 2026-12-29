@@ -9,6 +9,7 @@ import {
 } from "../live-reads.js";
 import type { Runtime } from "../runtime.js";
 import { assertSafeToExecute, safetyLevelFor } from "../safety.js";
+import { telemetryStopStatus } from "../telemetry-budget.js";
 import { telemetryMqttStatus } from "../telemetry-mqtt.js";
 import { AppError } from "../types.js";
 import { assertVin } from "../vehicle-selector.js";
@@ -622,6 +623,7 @@ export function registerTools(server: McpServer, runtime: Runtime): void {
               fresh_max_age_ms: config.freshMaxAgeMs,
               latency: runtime.latency.snapshot().last,
               telemetry_mqtt: telemetryMqttStatus(runtime),
+              telemetry_stop: telemetryStopStatus(runtime),
             },
             3_500,
           ),
