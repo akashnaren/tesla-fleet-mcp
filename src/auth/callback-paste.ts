@@ -48,6 +48,7 @@ function looksLikeCallbackPaste(value: string): boolean {
 function isCallbackUrlPaste(value: string): boolean {
   return (
     value.includes("://") ||
+    value.startsWith("//") ||
     /^[^\s/]+:\d+(?:\/|\?)/.test(value) ||
     /^[^\s/?#]+\/[^\s]*\?/.test(value)
   );
@@ -59,15 +60,19 @@ function parseCallbackPaste(value: string): ParsedAuthorizationPaste {
   if (!code) {
     throw new AppError("missing_oauth_code", "Pasted callback is missing an authorization code.");
   }
-  const state = params.get("state");
-  return state === null ? { code } : { code, state };
+  const states = params.getAll("state");
+  if (states.length > 1) {
+    throw new AppError("oauth_state_duplicate", "Pasted callback includes state more than once.");
+  }
+  const state = states[0];
+  return state === undefined ? { code } : { code, state };
 }
 
 function callbackSearchParams(value: string): URLSearchParams {
-  if (value.startsWith("?") || (!value.includes("://") && !value.includes("/") && value.includes("="))) {
+  if (value.startsWith("?") || (!value.includes("://") && !value.startsWith("//") && !value.includes("/") && value.includes("="))) {
     return new URLSearchParams(value.startsWith("?") ? value.slice(1) : value);
   }
-  const href = value.includes("://") ? value : `http://${value}`;
+  const href = value.includes("://") ? value : value.startsWith("//") ? `http:${value}` : `http://${value}`;
   try {
     return new URL(href).searchParams;
   } catch {
