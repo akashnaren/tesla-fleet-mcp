@@ -47,7 +47,18 @@ const allowlist = allowlistFromVehicles(
   ],
 );
 
-function telemetryConfig(ca: string) {
+const TOOLS = [
+  "fleet_telemetry_config_get",
+  "charging_history",
+  "charging_sessions",
+  "service_history",
+] as const;
+
+function completeCertificate(body: string): string {
+  return ["-----BEGIN CERTIFICATE-----", body, "-----END CERTIFICATE-----"].join("\n");
+}
+
+function telemetryConfig(ca: unknown) {
   return {
     response: {
       synced: true,
@@ -63,8 +74,8 @@ function telemetryConfig(ca: string) {
 
 describe("telemetry config allowlist filter", () => {
   it("returns a telemetry config whose ca text contains a VIN-like substring", async () => {
-    const ca = ["-----BEGIN CERTIFICATE-----", `MIIB${VIN_LIKE_IN_CA}FAKECERT`, "-----END CERTIFICATE-----"].join("\n");
-    const filtered = filterAllowlistedData(telemetryConfig(ca), allowlist) as {
+    const ca = completeCertificate(`MIIB${VIN_LIKE_IN_CA}FAKECERT`);
+    const filtered = filterAllowlistedData(telemetryConfig(ca), allowlist, "telemetry_config") as {
       response?: { synced?: boolean; config?: { hostname?: string; ca?: string; fields?: unknown } };
     };
     expect(filtered).not.toEqual({});
@@ -108,6 +119,141 @@ describe("telemetry config allowlist filter", () => {
     expect(serialized).not.toContain(BLOCKED_VIN);
   });
 });
+
+describe("allowlist VIN attacks across read tools", () => {
+  it.each(TOOLS)("%s drops a ca object that contains a disallowed VIN", async (tool) => {
+    const text = await callAttackTool(tool, {
+      ca: { vin: BLOCKED_VIN, note: "ca-object-attack" },
+    });
+    expect(text).not.toContain("ca-object-attack");
+    expect(text).not.toContain(BLOCKED_VIN);
+  });
+
+  it.each(TOOLS)("%s drops a BEGIN marker in another field with a disallowed VIN", async (tool) => {
+    const text = await callAttackTool(tool, {
+      note: `-----BEGIN ${BLOCKED_VIN}`,
+      marker: "begin-marker-attack",
+    });
+    expect(text).not.toContain("begin-marker-attack");
+    expect(text).not.toContain(BLOCKED_VIN);
+  });
+
+  it.each(TOOLS)("%s drops a PEM at a path other than response.config.ca", async (tool) => {
+    const text = await callAttackTool(tool, {
+      pem: completeCertificate(`MIIB${BLOCKED_VIN}OTHERPATH`),
+      marker: "pem-path-attack",
+    });
+    expect(text).not.toContain("pem-path-attack");
+    expect(text).not.toContain(BLOCKED_VIN);
+  });
+
+  it.each(TOOLS)("%s drops a disallowed VIN inside an object key", async (tool) => {
+    const text = await callAttackTool(tool, {
+      [`owner-${BLOCKED_VIN}`]: { marker: "vin-key-attack" },
+    });
+    expect(text).not.toContain("vin-key-attack");
+    expect(text).not.toContain(BLOCKED_VIN);
+  });
+});
+
+async function callAttackTool(tool: (typeof TOOLS)[number], attack: Record<string, unknown>): Promise<string> {
+  const payload = attackPayload(tool, attack);
+  const { runtime, calls } = createTestRuntime(
+    (call) => {
+      if (matchesTool(tool, call)) {
+        return jsonResponse(payload);
+      }
+      return defaultFleetHandler(call);
+    },
+    { TESLA_ALLOWED_VINS: ALLOWED_VIN, TESLA_DEFAULT_VEHICLE: ALLOWED_VIN },
+  );
+  const args = tool === "charging_history" || tool === "charging_sessions" ? {} : { vehicle: ALLOWED_VIN };
+  const text = await callTool(runtime, tool, args);
+  expect(calls.some((call) => call.url.endsWith("/wake_up") || call.url.includes("/command/"))).toBe(false);
+  return text;
+}
+
+function attackPayload(tool: (typeof TOOLS)[number], attack: Record<string, unknown>): unknown {
+  switch (tool) {
+    case "fleet_telemetry_config_get":
+      return {
+        response: {
+          synced: true,
+          marker: "telemetry-attack-row",
+          config: {
+            hostname: "telemetry.test",
+            port: 443,
+            fields: { Soc: { interval_seconds: 60 } },
+            ...attack,
+          },
+        },
+      };
+    case "charging_history":
+      return {
+        response: {
+          data: [
+            {
+              vin: ALLOWED_VIN,
+              vehicle_id: 201,
+              sessionId: "attack-history-row",
+              totalDue: 1.11,
+              fees: [{ totalDue: 1.11, currencyCode: "USD" }],
+              ...attack,
+            },
+          ],
+          totalResults: 1,
+        },
+      };
+    case "charging_sessions":
+      return {
+        response: {
+          data: [
+            {
+              vin: ALLOWED_VIN,
+              vehicle_id: 201,
+              session_id: "attack-session-row",
+              ...attack,
+            },
+          ],
+          total: 1,
+        },
+      };
+    case "service_history":
+      return {
+        response: [
+          {
+            vin: ALLOWED_VIN,
+            service_visit_id: "attack-service-row",
+            ...attack,
+          },
+        ],
+      };
+    default: {
+      const exhaustive: never = tool;
+      throw new Error(`Unhandled tool ${exhaustive}`);
+    }
+  }
+}
+
+function matchesTool(tool: (typeof TOOLS)[number], call: { url: string; method: string }): boolean {
+  if (call.method !== "GET") {
+    return false;
+  }
+  switch (tool) {
+    case "fleet_telemetry_config_get":
+      return call.url.includes("/fleet_telemetry_config");
+    case "charging_history":
+      return call.url.includes("/dx/charging/history");
+    case "charging_sessions":
+      return call.url.includes("/dx/charging/sessions");
+    case "service_history":
+      return call.url.includes("/service_history") && !/\/service_history\/[^/?]+/.test(call.url);
+    default: {
+      const exhaustive: never = tool;
+      throw new Error(`Unhandled tool ${exhaustive}`);
+    }
+  }
+}
 
 async function callTool(
   runtime: ReturnType<typeof createTestRuntime>["runtime"],

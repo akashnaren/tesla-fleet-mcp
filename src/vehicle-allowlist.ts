@@ -14,11 +14,10 @@ interface VehicleAllowlist {
   knownIds: Set<string>;
 }
 
-export type AllowlistFilterMode = "default" | "charging" | "account" | "products" | "profile";
+export type AllowlistFilterMode = "default" | "charging" | "account" | "products" | "profile" | "telemetry_config";
 
-function isVinShaped(value: string): boolean {
-  return VIN_PATTERN.test(value.trim());
-}
+const COMPLETE_CERTIFICATE_PEM =
+  /^\s*(?:-----BEGIN CERTIFICATE-----\r?\n[A-Za-z0-9+/=\r\n]+-----END CERTIFICATE-----\s*)+$/;
 
 export function allowlistFromVehicles(
   allowedVehicles: VehicleSummary[],
@@ -53,12 +52,46 @@ export function filterAllowlistedData(
   allowlist: VehicleAllowlist,
   mode: AllowlistFilterMode = "default",
 ): unknown {
-  const filtered = filterValue(data, allowlist, mode, true, undefined, false);
+  const input = mode === "telemetry_config" ? omitTelemetryConfigCertificate(data) : data;
+  const filterMode = mode === "telemetry_config" ? "default" : mode;
+  const filtered = filterValue(input, allowlist, filterMode, true, undefined, false);
   const result = filtered === DROP ? null : filtered;
-  if (mode === "charging" && result && typeof result === "object") {
+  if (filterMode === "charging" && result && typeof result === "object") {
     rewriteChargingTotals(result);
   }
   return result;
+}
+
+function omitTelemetryConfigCertificate(data: unknown): unknown {
+  if (!data || typeof data !== "object" || Array.isArray(data)) {
+    return data;
+  }
+  const root = data as Record<string, unknown>;
+  const response = root.response;
+  if (!response || typeof response !== "object" || Array.isArray(response)) {
+    return data;
+  }
+  const responseRecord = response as Record<string, unknown>;
+  const config = responseRecord.config;
+  if (!config || typeof config !== "object" || Array.isArray(config)) {
+    return data;
+  }
+  const configRecord = config as Record<string, unknown>;
+  if (typeof configRecord.ca !== "string" || !isCompleteCertificatePem(configRecord.ca)) {
+    return data;
+  }
+  const { ca: _omittedCa, ...configWithoutCa } = configRecord;
+  return {
+    ...root,
+    response: {
+      ...responseRecord,
+      config: configWithoutCa,
+    },
+  };
+}
+
+function isCompleteCertificatePem(value: string): boolean {
+  return COMPLETE_CERTIFICATE_PEM.test(value);
 }
 
 function filterValue(
@@ -70,9 +103,6 @@ function filterValue(
   insideMatchedChargingRecord: boolean,
 ): unknown {
   if (typeof value === "string") {
-    if (isCertificateText(value, parentKey)) {
-      return DROP;
-    }
     return stringHasDisallowedVin(value, allowlist) ? DROP : value;
   }
   if (Array.isArray(value)) {
@@ -110,10 +140,7 @@ function filterValue(
     mode === "charging" && (insideMatchedChargingRecord || chargingRecordAllowed(record, allowlist));
   const next: Record<string, unknown> = {};
   for (const [key, child] of Object.entries(record)) {
-    if (isCertificateKey(key)) {
-      continue;
-    }
-    if (isVinShaped(key) && !allowlist.vins.has(key.toUpperCase())) {
+    if (keyHasDisallowedVin(key, allowlist)) {
       continue;
     }
     const filtered = filterValue(child, allowlist, mode, false, key, nextInsideMatched);
@@ -220,9 +247,6 @@ function chargingSubtreeDisallowed(value: unknown, allowlist: VehicleAllowlist):
 
 function collectChargingVins(value: unknown, keyHint?: string): string[] {
   if (typeof value === "string") {
-    if (isCertificateText(value, keyHint)) {
-      return [];
-    }
     const found = vinsInText(value);
     if (keyHint && isVinKey(keyHint) && value.trim()) {
       found.push(value.trim().toUpperCase());
@@ -237,12 +261,7 @@ function collectChargingVins(value: unknown, keyHint?: string): string[] {
   }
   const found: string[] = [];
   for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
-    if (isCertificateKey(key)) {
-      continue;
-    }
-    if (isVinShaped(key)) {
-      found.push(key.toUpperCase());
-    }
+    found.push(...vinsInText(key));
     found.push(...collectChargingVins(child, key));
   }
   return found;
@@ -467,9 +486,6 @@ function referencesDisallowedVin(value: unknown, allowlist: VehicleAllowlist): b
 
 function collectRecordVins(value: unknown, keyHint?: string): string[] {
   if (typeof value === "string") {
-    if (isCertificateText(value, keyHint)) {
-      return [];
-    }
     const found = vinsInText(value);
     if (keyHint && isVinKey(keyHint) && value.trim()) {
       found.push(value.trim().toUpperCase());
@@ -481,34 +497,18 @@ function collectRecordVins(value: unknown, keyHint?: string): string[] {
   }
   const found: string[] = [];
   for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
-    if (isCertificateKey(key)) {
-      continue;
-    }
-    if (isVinShaped(key)) {
-      found.push(key.toUpperCase());
-    }
+    found.push(...vinsInText(key));
     found.push(...collectRecordVins(child, key));
   }
   return found;
 }
 
 function stringHasDisallowedVin(value: string, allowlist: VehicleAllowlist): boolean {
-  if (looksLikePem(value)) {
-    return false;
-  }
   return vinsInText(value).some((vin) => !allowlist.vins.has(vin));
 }
 
-function isCertificateKey(key: string): boolean {
-  return normalizeKey(key) === "ca";
-}
-
-function looksLikePem(value: string): boolean {
-  return value.includes("-----BEGIN");
-}
-
-function isCertificateText(value: string, keyHint: string | undefined): boolean {
-  return Boolean(keyHint && isCertificateKey(keyHint)) || looksLikePem(value);
+function keyHasDisallowedVin(key: string, allowlist: VehicleAllowlist): boolean {
+  return vinsInText(key).some((vin) => !allowlist.vins.has(vin));
 }
 
 function vinsInText(value: string): string[] {
