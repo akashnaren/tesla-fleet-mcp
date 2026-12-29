@@ -224,6 +224,110 @@ describe("charging CTO hold fixtures", () => {
     expect(bothSummary.total_kwh).toBe(5);
     expect(bothSummary.billed_cost).toBe(2);
   });
+
+  it("keeps distinct sessions that share a start time when sessionId is missing", async () => {
+    const { runtime } = createTestRuntime((call) => {
+      if (call.url.includes("/dx/charging/history")) {
+        return jsonResponse({
+          response: {
+            data: [
+              {
+                vin: ALLOWED_VIN,
+                chargeStartDateTime: "2026-01-01T00:00:00Z",
+                fees: [{ uom: "kwh", usageBase: 5, totalDue: 2, currencyCode: "USD" }],
+              },
+              {
+                vin: ALLOWED_VIN,
+                chargeStartDateTime: "2026-01-01T00:00:00Z",
+                fees: [{ uom: "kwh", usageBase: 3, totalDue: 1, currencyCode: "USD" }],
+              },
+            ],
+            totalResults: 2,
+          },
+        });
+      }
+      return cachedFleetHandler(call);
+    });
+    const summary = (await getChargingSummary(runtime, { vin: ALLOWED_VIN })) as {
+      session_count: number;
+      total_kwh: number;
+      billed_cost: number | null;
+    };
+    expect(summary.session_count).toBe(2);
+    expect(summary.total_kwh).toBe(8);
+    expect(summary.billed_cost).toBe(3);
+  });
+
+  it("matches a VIN-less charging row to its vehicle_id before deduping", async () => {
+    const { runtime } = createTestRuntime(
+      (call) => {
+        if (call.url.includes("/dx/charging/history")) {
+          return jsonResponse({
+            response: {
+              data: [
+                {
+                  sessionId: 88,
+                  vehicle_id: 202,
+                  fees: [{ uom: "kwh", usageBase: 73, totalDue: 91, currencyCode: "USD" }],
+                },
+                {
+                  sessionId: 88,
+                  vin: ALLOWED_VIN,
+                  fees: [{ uom: "kwh", usageBase: 5, totalDue: 2, currencyCode: "USD" }],
+                },
+              ],
+              totalResults: 2,
+            },
+          });
+        }
+        return cachedFleetHandler(call);
+      },
+      { TESLA_ALLOWED_VINS: `${ALLOWED_VIN},${OTHER_VIN}` },
+    );
+    const summary = (await getChargingSummary(runtime, { vin: ALLOWED_VIN })) as {
+      session_count: number;
+      total_kwh: number;
+      billed_cost: number | null;
+    };
+    expect(summary.session_count).toBe(1);
+    expect(summary.total_kwh).toBe(5);
+    expect(summary.billed_cost).toBe(2);
+  });
+
+  it("marks the summary truncated when an empty page arrives before totalResults", async () => {
+    const { runtime } = createTestRuntime((call) => {
+      if (call.url.includes("/dx/charging/history")) {
+        const pageNo = Number(new URL(call.url).searchParams.get("pageNo") ?? "1");
+        if (pageNo === 1) {
+          return jsonResponse({
+            response: {
+              data: Array.from({ length: 50 }, (_, index) => ({
+                sessionId: `kept-${index + 1}`,
+                vin: ALLOWED_VIN,
+                fees: [{ uom: "kwh", usageBase: 1, totalDue: 0.1, currencyCode: "USD" }],
+              })),
+              totalResults: 60,
+            },
+          });
+        }
+        return jsonResponse({
+          response: {
+            data: [],
+            totalResults: 60,
+          },
+        });
+      }
+      return cachedFleetHandler(call);
+    });
+    const summary = (await getChargingSummary(runtime, { vin: ALLOWED_VIN })) as {
+      session_count: number;
+      pages_fetched: number;
+      truncated: boolean;
+    };
+    expect(summary.session_count).toBe(50);
+    expect(summary.pages_fetched).toBe(2);
+    expect(summary.truncated).toBe(true);
+  });
 });
 
 function chargingHandler(payload: unknown): (call: MockCall) => Response {

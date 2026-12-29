@@ -487,6 +487,7 @@ export async function getChargingSummary(
   args: { vin?: string; vehicle?: string; start_time?: string; end_time?: string },
 ): Promise<unknown> {
   const view = await loadSelectedView(runtime, args.vin ?? args.vehicle);
+  const vehicleIds = vehicleIdToVin(await runtime.client.listVehicles());
   const rows: unknown[] = [];
   const seenSessions = new Set<string>();
   const seenKeptSessions = new Set<string>();
@@ -513,7 +514,7 @@ export async function getChargingSummary(
     if (rawRows.length === 0) {
       break;
     }
-    const freshRows = takeUnseenChargingRows(rawRows, seenSessions, view.vehicle.vin);
+    const freshRows = takeUnseenChargingRows(rawRows, seenSessions, view.vehicle.vin, vehicleIds);
     if (freshRows.length === 0) {
       truncated = totalResults !== undefined && unfilteredCount < totalResults;
       break;
@@ -522,9 +523,10 @@ export async function getChargingSummary(
     observedPageSize = Math.max(observedPageSize, rawRows.length);
     rows.push(
       ...takeUnseenChargingRows(
-        filterChargingRowsForVin(chargingHistoryRows(history), view.vehicle.vin),
+        filterChargingRowsForVin(chargingHistoryRows(history), view.vehicle.vin, vehicleIds),
         seenKeptSessions,
         view.vehicle.vin,
+        vehicleIds,
       ),
     );
     if (
@@ -541,6 +543,9 @@ export async function getChargingSummary(
     if (pageNo === CHARGING_HISTORY_MAX_PAGES) {
       truncated = totalResults === undefined || unfilteredCount < totalResults;
     }
+  }
+  if (totalResults !== undefined && unfilteredCount < totalResults) {
+    truncated = true;
   }
   let totalKwh = 0;
   const billedByCurrency = new Map<string, number>();
@@ -839,10 +844,15 @@ function chargingHistoryPageComplete(
   return pageRowCount < requestedPageSize || pageRowCount < observedPageSize;
 }
 
-function takeUnseenChargingRows(rows: unknown[], seen: Set<string>, selectedVin: string): unknown[] {
+function takeUnseenChargingRows(
+  rows: unknown[],
+  seen: Set<string>,
+  selectedVin: string,
+  vehicleIds: Map<string, string>,
+): unknown[] {
   const fresh: unknown[] = [];
   for (const row of rows) {
-    const key = chargingSessionKey(row, selectedVin);
+    const key = chargingSessionKey(row, selectedVin, vehicleIds);
     if (key && seen.has(key)) {
       continue;
     }
@@ -854,12 +864,16 @@ function takeUnseenChargingRows(rows: unknown[], seen: Set<string>, selectedVin:
   return fresh;
 }
 
-function chargingSessionKey(row: unknown, selectedVin: string): string | undefined {
+function chargingSessionKey(
+  row: unknown,
+  selectedVin: string,
+  vehicleIds: Map<string, string>,
+): string | undefined {
   if (!row || typeof row !== "object") {
     return undefined;
   }
   const record = row as Record<string, unknown>;
-  const vin = chargingRowVin(record, selectedVin);
+  const vin = chargingRowVin(record, selectedVin, vehicleIds);
   const sessionId = record.sessionId ?? record.session_id ?? record.chargeSessionId ?? record.charge_session_id;
   if (typeof sessionId === "number" && Number.isFinite(sessionId)) {
     return `${vin}|id:${sessionId}`;
@@ -867,31 +881,81 @@ function chargingSessionKey(row: unknown, selectedVin: string): string | undefin
   if (typeof sessionId === "string" && sessionId.trim()) {
     return `${vin}|id:${sessionId.trim()}`;
   }
-  const start = stringField(record.chargeStartDateTime ?? record.charge_start_date_time ?? record.startTime);
-  const stop = stringField(record.chargeStopDateTime ?? record.charge_stop_date_time ?? record.endTime);
-  if (start || stop) {
-    return `${vin}|row:${start}|${stop}`;
-  }
   return undefined;
 }
 
-function chargingRowVin(record: Record<string, unknown>, selectedVin: string): string {
-  return typeof record.vin === "string" && record.vin.trim()
-    ? record.vin.trim().toUpperCase()
-    : selectedVin.trim().toUpperCase();
+function chargingRowVin(
+  record: Record<string, unknown>,
+  selectedVin: string,
+  vehicleIds: Map<string, string>,
+): string {
+  if (typeof record.vin === "string" && record.vin.trim()) {
+    return record.vin.trim().toUpperCase();
+  }
+  const ids = chargingRecordVehicleIds(record);
+  for (const id of ids) {
+    const mapped = vehicleIds.get(id);
+    if (mapped) {
+      return mapped;
+    }
+  }
+  if (ids.length > 0) {
+    return "";
+  }
+  return selectedVin.trim().toUpperCase();
 }
 
-function filterChargingRowsForVin(rows: unknown[], vin: string): unknown[] {
+function chargingRecordVehicleIds(record: Record<string, unknown>): string[] {
+  const ids: string[] = [];
+  for (const [key, value] of Object.entries(record)) {
+    const lowered = key.toLowerCase().replace(/_/g, "");
+    if (lowered !== "vehicleid" && lowered !== "vehicleids") {
+      continue;
+    }
+    ids.push(...vehicleIdsFromValue(value));
+  }
+  return ids;
+}
+
+function vehicleIdsFromValue(value: unknown): string[] {
+  if (typeof value === "string" || typeof value === "number") {
+    const normalized = String(value).trim();
+    return normalized ? [normalized] : [];
+  }
+  if (Array.isArray(value)) {
+    return value.flatMap((item) => vehicleIdsFromValue(item));
+  }
+  return [];
+}
+
+function vehicleIdToVin(vehicles: VehicleSummary[]): Map<string, string> {
+  const mapped = new Map<string, string>();
+  for (const vehicle of vehicles) {
+    const vin = vehicle.vin.trim().toUpperCase();
+    if (!vin) {
+      continue;
+    }
+    if (vehicle.id) {
+      mapped.set(vehicle.id, vin);
+    }
+    if (vehicle.vehicle_id) {
+      mapped.set(vehicle.vehicle_id, vin);
+    }
+  }
+  return mapped;
+}
+
+function filterChargingRowsForVin(
+  rows: unknown[],
+  vin: string,
+  vehicleIds: Map<string, string>,
+): unknown[] {
   const wanted = vin.trim().toUpperCase();
   return rows.filter((row) => {
     if (!row || typeof row !== "object") {
       return false;
     }
-    const recordVin = (row as Record<string, unknown>).vin;
-    if (typeof recordVin !== "string" || !recordVin.trim()) {
-      return true;
-    }
-    return recordVin.trim().toUpperCase() === wanted;
+    return chargingRowVin(row as Record<string, unknown>, wanted, vehicleIds) === wanted;
   });
 }
 
