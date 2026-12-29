@@ -62,6 +62,45 @@ export function filterAllowlistedData(
   return result;
 }
 
+/**
+ * Keep `response.config.iss` only when it is the bare requested VIN and that VIN
+ * is listed in TESLA_ALLOWED_VINS. Any other iss drops the telemetry config.
+ * When TESLA_ALLOWED_VINS is unset, leave the payload unchanged.
+ */
+export function applyTelemetryConfigIssPolicy(
+  data: unknown,
+  requestedVin: string,
+  allowedVins: readonly string[] | undefined,
+): unknown {
+  if (!allowedVins?.length) {
+    return data;
+  }
+  const requested = requestedVin.trim().toUpperCase();
+  if (!VIN_PATTERN.test(requested) || !allowedVins.includes(requested)) {
+    return data;
+  }
+  if (!data || typeof data !== "object" || Array.isArray(data)) {
+    return data;
+  }
+  const root = data as Record<string, unknown>;
+  const response = root.response;
+  if (!response || typeof response !== "object" || Array.isArray(response)) {
+    return data;
+  }
+  const config = (response as Record<string, unknown>).config;
+  if (!config || typeof config !== "object" || Array.isArray(config)) {
+    return data;
+  }
+  const iss = (config as Record<string, unknown>).iss;
+  if (iss === undefined) {
+    return data;
+  }
+  if (typeof iss === "string" && VIN_PATTERN.test(iss.trim()) && iss.trim().toUpperCase() === requested) {
+    return data;
+  }
+  return {};
+}
+
 function omitTelemetryConfigCertificate(data: unknown): unknown {
   if (!data || typeof data !== "object" || Array.isArray(data)) {
     return data;

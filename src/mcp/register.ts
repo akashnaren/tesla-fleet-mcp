@@ -13,6 +13,7 @@ import { assertSafeToExecute, safetyLevelFor } from "../safety.js";
 import { telemetryStopStatus } from "../telemetry-budget.js";
 import { telemetryMqttStatus } from "../telemetry-mqtt.js";
 import { AppError } from "../types.js";
+import { applyTelemetryConfigIssPolicy } from "../vehicle-allowlist.js";
 import { assertVin } from "../vehicle-selector.js";
 import { registerAccountWriteTools } from "./account-tools.js";
 import { executeVehicleCommand } from "./command-exec.js";
@@ -809,12 +810,17 @@ function vehicleGet(
         const { vehicle, ...params } = args;
         const selected = await runtime.client.resolveVehicle(typeof vehicle === "string" ? vehicle : undefined);
         await runtime.client.assertVinAllowed(selected.vin);
+        const raw = await runtime.client.fleetGet(
+          `/api/1/vehicles/${encodeURIComponent(selected.vin)}/${suffix}`,
+          params as Record<string, string | number | boolean | undefined>,
+        );
+        const prepared =
+          name === "fleet_telemetry_config_get"
+            ? applyTelemetryConfigIssPolicy(raw, selected.vin, runtime.config.allowedVins)
+            : raw;
         return jsonResult(
           await runtime.client.restrictToAllowedVehicles(
-            await runtime.client.fleetGet(
-              `/api/1/vehicles/${encodeURIComponent(selected.vin)}/${suffix}`,
-              params as Record<string, string | number | boolean | undefined>,
-            ),
+            prepared,
             name === "fleet_telemetry_config_get" ? "telemetry_config" : "default",
           ),
         );
