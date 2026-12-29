@@ -27,6 +27,7 @@ const HINTS: Record<string, string> = {
   partner_domain_required: "Pass domain or set TESLA_PARTNER_DOMAIN.",
   missing_scope: "Re-authorize with tesla-fleet-mcp auth url or scripts/print-authorize-url.mjs, then retry.",
   service_data_empty: "Tesla returned an empty service_data body. Retry later or use service_history.",
+  service_data_not_found: "Tesla returned 404 for service_data. Retry later or use service_history.",
   service_visit_not_found: "Pass a service_visit_id from service_history for this VIN.",
   service_history_forbidden: "Tesla has no ownership start date for this vehicle, so service history is unavailable.",
 };

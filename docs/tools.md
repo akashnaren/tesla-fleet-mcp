@@ -28,6 +28,7 @@ Pass `vehicle` or `vin` as a VIN, nickname, or display name. If omitted, the cli
 - Navigation commands and `upcoming_calendar_entries` go to the Fleet REST API even when `TESLA_PROXY_URL` is set.
 - Key read and status tools return `structuredContent`. Errors include `code`, `message`, `hint`, and `retryable`.
 - `get_call_friction_log` returns redacted call rows: server, tool, args hash, attempt index, error class, empty flag, and duration. Raw arguments are never stored.
-- `service_data` is `GET /api/1/vehicles/{vin}/service_data`. An empty Tesla body returns `service_data_empty`.
+- `service_data` is `GET /api/1/vehicles/{vin}/service_data`. An empty Tesla body returns `service_data_empty`. A 404 returns `service_data_not_found`.
+- Cached and snapshot odometer reuse the stored last live value unless a newer reading is greater than or equal to it. A smaller or older cached odometer does not replace the stored live value.
 - `service_history_visit` needs a `service_visit_id` from `service_history`. Other IDs return `service_visit_not_found`. Tesla returns 403 when it has no ownership start date.
 - `vehicle_specs` needs a partner token with `vehicle_specs`. Charging tools need `vehicle_charging_cmds`. A missing scope returns `missing_scope` without retrying. Re-consent with `tesla-fleet-mcp auth url` or `node scripts/print-authorize-url.mjs`. Enable Vehicle Charging Management on the Tesla developer app first.
