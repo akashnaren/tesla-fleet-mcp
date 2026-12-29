@@ -1,0 +1,8 @@
+#!/bin/sh
+# Local pre-push checks for tesla-fleet-mcp. No secrets or personal paths.
+set -eu
+root="$(git rev-parse --show-toplevel)"
+cd "$root"
+npm run typecheck
+npm run lint
+npm test
