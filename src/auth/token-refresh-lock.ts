@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { chmodSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -5,8 +6,12 @@ import { DatabaseSync } from "node:sqlite";
 const REFRESH_LOCK_FILE = "token-refresh-lock.sqlite";
 const REFRESH_LOCK_MODE = 0o600;
 export const TOKEN_REFRESH_LOCK_TIMEOUT_MS = 5_000;
+const heldRefreshLock = new AsyncLocalStorage<true>();
 
 export async function withTokenRefreshLock<T>(tokensFile: string, fn: () => Promise<T>): Promise<T> {
+  if (heldRefreshLock.getStore()) {
+    return fn();
+  }
   const lockPath = join(dirname(tokensFile), REFRESH_LOCK_FILE);
   const started = Date.now();
   let delayMs = 10;
@@ -14,7 +19,7 @@ export async function withTokenRefreshLock<T>(tokensFile: string, fn: () => Prom
     const held = tryAcquireRefreshLock(lockPath);
     if (held) {
       try {
-        return await fn();
+        return await heldRefreshLock.run(true, fn);
       } finally {
         releaseRefreshLock(held);
       }
