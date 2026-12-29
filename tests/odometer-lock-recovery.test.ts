@@ -4,6 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it, vi } from "vitest";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { createMcpServer } from "../src/mcp/server.js";
 import { runOdometerCli } from "../src/odometer-cli.js";
 import { SnapshotStore, type VehicleSnapshot } from "../src/snapshot-store.js";
 import { createTestRuntime, defaultFleetHandler, jsonResponse } from "./helpers.js";
@@ -283,5 +286,48 @@ describe("odometer snapshot lock recovery", () => {
     expect(elapsed).toBeLessThan(8_000);
     expect(error).toBeInstanceOf(Error);
     expect((error as Error).message).toBe("Timed out waiting for the snapshot file lock.");
+  }, 15_000);
+
+  it("keeps answering a tool call while another process holds the lock", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "tfm-odo-event-loop-"));
+    const snapPath = join(dir, "snapshots.json");
+    const lockDb = join(dir, "call-friction.sqlite");
+    const readyPath = join(dir, "holder-ready");
+    const env = {
+      TESLA_TOKENS_FILE: join(dir, "tokens.json"),
+      TESLA_SNAPSHOT_FILE: snapPath,
+      TESLA_CALL_LOG_FILE: lockDb,
+      TESLA_DEFAULT_VEHICLE: VIN,
+    };
+    const { runtime } = createTestRuntime(fleetHandler, env);
+    runtime.callLog.overrideOdometer(VIN, 1200);
+    const holder = holdSqliteLock(lockDb, readyPath);
+    await waitForFile(readyPath, 5_000);
+
+    const server = createMcpServer(runtime);
+    const client = new Client({ name: "test", version: "0" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+
+    runtime.snapshots.set(snapshot(VIN, 1200));
+    const started = Date.now();
+    const result = await client.callTool({ name: "tesla_status", arguments: {} });
+    const toolElapsed = Date.now() - started;
+    expect(result.isError).not.toBe(true);
+    expect(toolElapsed).toBeLessThan(100);
+
+    const writeStarted = Date.now();
+    await runtime.snapshots.flush();
+    const writeElapsed = Date.now() - writeStarted;
+    const status = runtime.snapshots.snapshotWriteStatus();
+    holder.kill("SIGKILL");
+    await client.close();
+    await server.close();
+
+    expect(writeElapsed).toBeLessThan(8_000);
+    expect(status === "written" || status === "deferred").toBe(true);
+    if (status === "deferred") {
+      expect(writeElapsed).toBeGreaterThanOrEqual(4_500);
+    }
   }, 15_000);
 });

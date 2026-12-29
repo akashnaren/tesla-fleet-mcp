@@ -97,6 +97,7 @@ const QUOTA_CODES = new Set(["live_read_cap", "rate_limited", "quota"]);
 export class CallFrictionLog {
   private db: DatabaseSync | undefined;
   private opened = false;
+  private busyTimeoutMs = 0;
   private lastCheckpointDay = "";
   private hashKey: Buffer | undefined;
   private peakBytes = 0;
@@ -109,6 +110,13 @@ export class CallFrictionLog {
     private readonly restWindow: (now: Date) => boolean = isPacificRestWindow,
     private readonly keyPath: string | undefined = undefined,
   ) {}
+
+  setBusyTimeoutMs(timeoutMs: number): void {
+    this.busyTimeoutMs = timeoutMs;
+    if (this.db) {
+      this.db.exec(`PRAGMA busy_timeout=${timeoutMs};`);
+    }
+  }
 
   record(input: CallFrictionRecordInput): void {
     try {
@@ -425,7 +433,6 @@ export class CallFrictionLog {
     if (this.opened) {
       return;
     }
-    this.opened = true;
     const target = this.path ?? ":memory:";
     if (this.path) {
       mkdirSync(dirname(this.path), { recursive: true, mode: 0o700 });
@@ -437,13 +444,14 @@ export class CallFrictionLog {
     } finally {
       process.umask(previousUmask);
     }
-    db.exec("PRAGMA auto_vacuum=INCREMENTAL;");
-    db.exec("PRAGMA busy_timeout=5000;");
-    db.exec("PRAGMA journal_mode=WAL;");
-    db.exec(`PRAGMA journal_size_limit=${JOURNAL_SIZE_LIMIT_BYTES};`);
-    db.exec("PRAGMA synchronous=NORMAL;");
-    db.exec("PRAGMA temp_store=MEMORY;");
-    db.exec(`
+    try {
+      db.exec(`PRAGMA busy_timeout=${this.busyTimeoutMs};`);
+      db.exec("PRAGMA auto_vacuum=INCREMENTAL;");
+      db.exec("PRAGMA journal_mode=WAL;");
+      db.exec(`PRAGMA journal_size_limit=${JOURNAL_SIZE_LIMIT_BYTES};`);
+      db.exec("PRAGMA synchronous=NORMAL;");
+      db.exec("PRAGMA temp_store=MEMORY;");
+      db.exec(`
       CREATE TABLE IF NOT EXISTS calls (
         id INTEGER PRIMARY KEY,
         ts TEXT NOT NULL,
@@ -488,10 +496,19 @@ export class CallFrictionLog {
         reset_at TEXT NOT NULL
       );
     `);
-    this.ensureOdometerDataAtColumn(db);
-    this.db = db;
-    this.restrictDbFiles();
-    this.requireHashKey();
+      this.ensureOdometerDataAtColumn(db);
+      this.db = db;
+      this.opened = true;
+      this.restrictDbFiles();
+      this.requireHashKey();
+    } catch (error) {
+      try {
+        db.close();
+      } catch {
+        // The failed open is retried on the next call.
+      }
+      throw error;
+    }
   }
 
   private ensureOdometerDataAtColumn(db: DatabaseSync): void {

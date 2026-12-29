@@ -74,6 +74,8 @@ export class SnapshotStore {
   private lastPersistError: unknown;
   private lastOdometer: ((vin: string) => LastOdometerReading | undefined) | undefined;
   private lastResetAt: ((vin: string) => string | undefined) | undefined;
+  private lockWait: "async" | "blocking" = "async";
+  private lastSnapshotWrite: "written" | "deferred" | undefined;
 
   constructor(
     private readonly maxEntries = DEFAULT_SNAPSHOT_MAX,
@@ -83,6 +85,14 @@ export class SnapshotStore {
 
   setWriteLockDatabase(path: string | undefined): void {
     this.lockDatabasePath = path;
+  }
+
+  setLockWait(mode: "async" | "blocking"): void {
+    this.lockWait = mode;
+  }
+
+  snapshotWriteStatus(): "written" | "deferred" | undefined {
+    return this.lastSnapshotWrite;
   }
 
   setOdometerLookup(lookup: (vin: string) => LastOdometerReading | undefined): void {
@@ -155,8 +165,8 @@ export class SnapshotStore {
       return;
     }
     const path = this.path;
-    const run = this.writeChain.then(() => {
-      withSnapshotSqliteLock(this.lockDatabasePath ?? defaultLockDatabasePath(path), () => {
+    const run = this.writeChain.then(async () => {
+      await withSnapshotSqliteLock(this.lockDatabasePath ?? defaultLockDatabasePath(path), this.lockWait, () => {
         this.mergeDiskSnapshotsSync(path);
         writeFileAtomicSync(path, `${JSON.stringify({ snapshots: this.list() }, null, 2)}\n`, SNAPSHOT_FILE_MODE);
         chmodSync(path, SNAPSHOT_FILE_MODE);
@@ -166,9 +176,11 @@ export class SnapshotStore {
     this.writeChain = run.then(
       () => {
         this.lastPersistError = undefined;
+        this.lastSnapshotWrite = "written";
       },
       (error) => {
         this.lastPersistError = error;
+        this.lastSnapshotWrite = isSnapshotLockTimeout(error) ? "deferred" : this.lastSnapshotWrite;
         logError(`Snapshot persist skipped: ${error instanceof Error ? error.message : String(error)}`);
       },
     );
@@ -407,16 +419,54 @@ function defaultLockDatabasePath(snapshotPath: string): string {
   return join(dirname(snapshotPath), "call-friction.sqlite");
 }
 
-function withSnapshotSqliteLock(lockDatabasePath: string, fn: () => void): void {
+async function withSnapshotSqliteLock(
+  lockDatabasePath: string,
+  mode: "async" | "blocking",
+  fn: () => void,
+): Promise<void> {
+  if (mode === "blocking") {
+    runSnapshotSqliteLock(lockDatabasePath, SNAPSHOT_LOCK_TIMEOUT_MS, fn, true);
+    return;
+  }
+  const started = Date.now();
+  let delayMs = 10;
+  while (true) {
+    try {
+      runSnapshotSqliteLock(lockDatabasePath, 0, fn, false);
+      return;
+    } catch (error) {
+      if (!isSqliteBusy(error) && !isSnapshotLockTimeout(error)) {
+        throw error;
+      }
+      const elapsed = Date.now() - started;
+      if (elapsed >= SNAPSHOT_LOCK_TIMEOUT_MS) {
+        throw new Error(SNAPSHOT_LOCK_TIMEOUT);
+      }
+      const jitterMs = delayMs + Math.floor(Math.random() * delayMs);
+      const waitMs = Math.min(jitterMs, SNAPSHOT_LOCK_TIMEOUT_MS - elapsed);
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, waitMs);
+      });
+      delayMs = Math.min(delayMs * 2, 200);
+    }
+  }
+}
+
+function runSnapshotSqliteLock(
+  lockDatabasePath: string,
+  busyTimeoutMs: number,
+  fn: () => void,
+  mapBusyToTimeout: boolean,
+): void {
   mkdirSync(dirname(lockDatabasePath), { recursive: true });
   const db = new DatabaseSync(lockDatabasePath);
   try {
-    db.exec(`PRAGMA busy_timeout=${SNAPSHOT_LOCK_TIMEOUT_MS};`);
+    db.exec(`PRAGMA busy_timeout=${busyTimeoutMs};`);
     chmodSync(lockDatabasePath, SNAPSHOT_FILE_MODE);
     try {
       db.exec("BEGIN IMMEDIATE;");
     } catch (error) {
-      if (isSqliteBusy(error)) {
+      if (isSqliteBusy(error) && mapBusyToTimeout) {
         throw new Error(SNAPSHOT_LOCK_TIMEOUT);
       }
       throw error;

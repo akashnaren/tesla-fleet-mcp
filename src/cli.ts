@@ -38,6 +38,10 @@ async function main(): Promise<void> {
   const runtime = createRuntime(env);
   warnIfLooseSecretFile(defaultConfigPath(env), "Config file");
   warnIfLooseSecretFile(runtime.config.tokensFile, "Token file");
+  if (argv[0] !== undefined) {
+    runtime.snapshots.setLockWait("blocking");
+    runtime.callLog.setBusyTimeoutMs(5_000);
+  }
 
   if (argv[0] === "auth") {
     await runAuthCli(runtime, argv.slice(1));

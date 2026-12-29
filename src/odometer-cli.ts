@@ -5,6 +5,8 @@ import { isSnapshotLockTimeout } from "./snapshot-store.js";
 import { AppError } from "./types.js";
 
 export async function runOdometerCli(runtime: Runtime, argv: string[]): Promise<void> {
+  runtime.snapshots.setLockWait("blocking");
+  runtime.callLog.setBusyTimeoutMs(5_000);
   const [subcommand, ...rest] = argv;
   switch (subcommand) {
     case "reset":
