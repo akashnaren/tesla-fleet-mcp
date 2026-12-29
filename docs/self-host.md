@@ -11,7 +11,7 @@ node scripts/print-authorize-url.mjs --redirect-uri http://localhost:8765/callba
 
 # Exchange the callback code. Writes TESLA_TOKENS_FILE and does not print the refresh token.
 # --code may be the bare code, a callback URL with or without http://, or code=...&state=...
-# If the paste includes state, also pass --state from auth url.
+# A callback URL must include state. If the paste includes state, also pass --state from auth url.
 npx tesla-fleet-mcp auth exchange --code "$CODE" --redirect-uri http://localhost:8765/callback
 
 # Refresh and rotate tokens

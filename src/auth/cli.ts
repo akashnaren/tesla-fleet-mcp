@@ -107,6 +107,7 @@ Usage:
 The default loopback example is ${DEFAULT_REDIRECT_URI}. Register that URI, or pass the URI you registered.
 
 --code may be a bare authorization code, a callback URL with or without a scheme, or a callback query.
+A callback URL must include state. A bare code with no URL keeps the previous behavior.
 If the paste includes state, pass the matching --state from auth url. State is checked exactly.
 
 Never paste tokens into chat logs. Prefer TESLA_TOKENS_FILE for refresh-token rotation.
