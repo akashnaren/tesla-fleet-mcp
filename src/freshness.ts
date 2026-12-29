@@ -40,7 +40,10 @@ export function snapshotTelemetryTimestampMs(snapshot: FreshnessSnapshot): numbe
     }
   };
   if (snapshot.block_timestamps) {
-    for (const value of Object.values(snapshot.block_timestamps)) {
+    for (const [name, value] of Object.entries(snapshot.block_timestamps)) {
+      if (name === "tpms") {
+        continue;
+      }
       push(value);
     }
   }

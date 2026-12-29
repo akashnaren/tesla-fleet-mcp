@@ -2,7 +2,13 @@ import { getClientContext } from "./client-context.js";
 import { snapshotDataIsFresh } from "./freshness.js";
 import { assertVehicleDataEndpointsSafe, stripVehicleLocation } from "./location-guard.js";
 import type { Runtime } from "./runtime.js";
-import { serveSnapshot, snapshotFromCachedResponse, type ServedSnapshot } from "./snapshot-store.js";
+import {
+  overlayLastLiveOdometer,
+  serveSnapshot,
+  snapshotFromCachedResponse,
+  type ServedSnapshot,
+  type VehicleSnapshot,
+} from "./snapshot-store.js";
 import { compactVehicleData } from "./compact-vehicle-data.js";
 import { withLabeledUnits } from "./units.js";
 import { AppError, type VehicleSummary } from "./types.js";
@@ -27,6 +33,7 @@ export async function fetchOnDemandVehicleData(
     });
     runtime.client.updateVehicleState(vehicle.vin, "online");
     const stripped = stripVehicleLocation(data);
+    rememberLiveOdometer(runtime, vehicle.vin, stripped);
     return options.raw === true ? stripped : withLabeledUnits(compactVehicleData(stripped));
   } catch (error) {
     await runtime.usage.releaseLiveRead(quota.clientId);
@@ -68,8 +75,9 @@ export async function fetchVehicleLocation(runtime: Runtime, vehicle: VehicleSum
 export async function fetchCachedVehicleData(runtime: Runtime, vehicle: VehicleSummary): Promise<ServedSnapshot> {
   const data = await runtime.client.getCachedVehicleData(vehicle.vin);
   const snapshot = snapshotFromCachedResponse(vehicle, data, new Date());
+  persistSnapshotOdometer(runtime, snapshot, "cached");
   runtime.snapshots.set(snapshot);
-  return serveSnapshot(snapshot, runtime.config, new Date());
+  return serveRuntimeSnapshot(runtime, snapshot);
 }
 
 export async function ensureFreshSnapshot(
@@ -100,8 +108,9 @@ export async function ensureFreshSnapshot(
       });
       runtime.client.updateVehicleState(vehicle.vin, "online");
       const snapshot = snapshotFromCachedResponse(vehicle, stripVehicleLocation(data), new Date());
+      persistSnapshotOdometer(runtime, snapshot, "live");
       runtime.snapshots.set(snapshot);
-      return serveSnapshot(snapshot, runtime.config, new Date());
+      return serveRuntimeSnapshot(runtime, snapshot);
     } catch (error) {
       await runtime.usage.releaseLiveRead(quota.clientId);
       const fallback = runtime.snapshots.serve(vehicle.vin, runtime.config);
@@ -116,6 +125,36 @@ export async function ensureFreshSnapshot(
     return served;
   }
   return fetchCachedVehicleData(runtime, vehicle);
+}
+
+function serveRuntimeSnapshot(runtime: Runtime, snapshot: VehicleSnapshot): ServedSnapshot {
+  return serveSnapshot(
+    overlayLastLiveOdometer(snapshot, runtime.callLog.lastOdometer(snapshot.vin)),
+    runtime.config,
+    new Date(),
+  );
+}
+
+function persistSnapshotOdometer(runtime: Runtime, snapshot: VehicleSnapshot, source: "live" | "cached"): void {
+  if (snapshot.odometer_miles !== null) {
+    runtime.callLog.rememberOdometer(snapshot.vin, snapshot.odometer_miles, source);
+  }
+}
+
+function rememberLiveOdometer(runtime: Runtime, vin: string, data: unknown): void {
+  const root = data && typeof data === "object" ? (data as Record<string, unknown>) : undefined;
+  const response =
+    root && root.response && typeof root.response === "object"
+      ? (root.response as Record<string, unknown>)
+      : root;
+  const vehicleState =
+    response?.vehicle_state && typeof response.vehicle_state === "object"
+      ? (response.vehicle_state as Record<string, unknown>)
+      : undefined;
+  const miles = vehicleState?.odometer;
+  if (typeof miles === "number" && Number.isFinite(miles)) {
+    runtime.callLog.rememberOdometer(vin, miles, "live");
+  }
 }
 
 function liveReadQuota(): { clientId: string | undefined; clientCap: number | undefined } {

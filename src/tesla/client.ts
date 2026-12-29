@@ -8,6 +8,7 @@ import {
   vehicleAllowed,
 } from "../client-context.js";
 import { configHealth } from "../config.js";
+import { requiredScopeForPath, tokenHasScope } from "../token-scopes.js";
 import { AppError, type AppConfig, type VehicleSummary } from "../types.js";
 import type { UsageStore } from "../usage-store.js";
 import { allowlistFromVehicles, filterAllowlistedData, type AllowlistFilterMode } from "../vehicle-allowlist.js";
@@ -416,14 +417,19 @@ export class TeslaClient {
 
   async partnerGet(path: string, query?: Record<string, string | number | boolean | undefined>): Promise<unknown> {
     const token = await this.oauth.partnerToken();
-    const result = await this.http.request({
-      method: "GET",
-      path,
-      query,
-      token,
-      baseUrl: this.config.fleetApiBase,
-    });
-    return result.data;
+    assertRequiredScope(token, path);
+    try {
+      const result = await this.http.request({
+        method: "GET",
+        path,
+        query,
+        token,
+        baseUrl: this.config.fleetApiBase,
+      });
+      return result.data;
+    } catch (error) {
+      throw mapScopeError(error, path);
+    }
   }
 
   async wakeUp(vin: string): Promise<unknown> {
@@ -501,6 +507,7 @@ export class TeslaClient {
     retried = false,
   ): Promise<TeslaResponse> {
     const token = await this.oauth.getAccessToken();
+    assertRequiredScope(token, input.path);
     try {
       const result = await this.http.request({ ...input, token }, viaProxy);
       await this.recordBilledIfNeeded(input.path, result.status);
@@ -520,7 +527,7 @@ export class TeslaClient {
           );
         }
       }
-      throw error;
+      throw mapScopeError(error, input.path);
     }
   }
 
@@ -599,6 +606,32 @@ function assertEnergyPathAllowed(path: string): void {
   if (path === "/api/1/products" || path.startsWith("/api/1/energy_sites/")) {
     assertEnergyAccess();
   }
+}
+
+function assertRequiredScope(token: string, path: string): void {
+  const scope = requiredScopeForPath(path);
+  if (!scope) {
+    return;
+  }
+  if (tokenHasScope(token, scope) === false) {
+    throw missingScopeError(scope, path);
+  }
+}
+
+function mapScopeError(error: unknown, path: string): unknown {
+  const scope = requiredScopeForPath(path);
+  if (!scope || !(error instanceof AppError) || error.details?.status !== 403) {
+    return error;
+  }
+  return missingScopeError(scope, path, error.details);
+}
+
+function missingScopeError(scope: string, path: string, details?: Record<string, unknown>): AppError {
+  return new AppError(
+    "missing_scope",
+    `This token lacks the ${scope} scope required for ${path}.`,
+    { ...(details ?? {}), required_scope: scope, retryable: false },
+  );
 }
 
 function extractResponse(data: unknown): unknown {

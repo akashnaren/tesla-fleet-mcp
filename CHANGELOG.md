@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.5.2 (upcoming)
+
+### Fixed
+
+- Cached and snapshot `age_ms`/`stale` use the oldest Tesla block timestamp. `cache_age_ms` keeps the local record age.
+- Cached snapshots expose `tpms_timestamp`, the four `tpms_last_seen_pressure_time_*` fields, and reuse the last live odometer with `odometer_age_ms` when Tesla's cached subset omits it.
+- Empty `service_data` and unknown service-visit IDs return documented errors.
+- `vehicle_specs` and charging tools return `missing_scope` when the token lacks the required scope.
+- `scripts/print-authorize-url.mjs` and `auth url` print a re-consent authorize URL that requests `vehicle_charging_cmds`. They never print tokens or the client secret.
+
 ## 1.5.1 (upcoming)
 
 ### Added

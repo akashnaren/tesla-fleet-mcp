@@ -69,6 +69,7 @@ const AUTH_CODES = new Set([
   "sensitive_blocked",
   "vehicle_not_allowed",
   "confirm_required",
+  "missing_scope",
 ]);
 
 const TIMEOUT_CODES = new Set(["timeout", "vehicle_offline", "tesla_unavailable"]);
@@ -137,6 +138,56 @@ export class CallFrictionLog {
       this.notePeak();
     } catch (error) {
       logError(`Call friction log write skipped: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
+  rememberOdometer(vin: string, miles: number, source: "live" | "cached"): void {
+    try {
+      if (!Number.isFinite(miles) || miles < 0) {
+        return;
+      }
+      this.open();
+      if (!this.db) {
+        return;
+      }
+      if (!this.writesAllowed()) {
+        return;
+      }
+      if (!this.reserveWrite()) {
+        return;
+      }
+      this.db
+        .prepare(
+          `INSERT INTO last_odometer (vin_hash, miles, recorded_at, source)
+           VALUES (?, ?, ?, ?)
+           ON CONFLICT(vin_hash) DO UPDATE SET
+             miles = excluded.miles,
+             recorded_at = excluded.recorded_at,
+             source = excluded.source`,
+        )
+        .run(hashVin(vin, this.requireHashKey()), miles, this.now().toISOString(), source);
+      this.restrictDbFiles();
+    } catch (error) {
+      logError(`Odometer persist skipped: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
+  lastOdometer(vin: string): { miles: number; recorded_at: string; source: string } | undefined {
+    try {
+      this.open();
+      if (!this.db) {
+        return undefined;
+      }
+      const row = this.db
+        .prepare(`SELECT miles, recorded_at, source FROM last_odometer WHERE vin_hash = ?`)
+        .get(hashVin(vin, this.requireHashKey())) as { miles?: number; recorded_at?: string; source?: string } | undefined;
+      if (!row || typeof row.miles !== "number" || !Number.isFinite(row.miles) || typeof row.recorded_at !== "string") {
+        return undefined;
+      }
+      return { miles: row.miles, recorded_at: row.recorded_at, source: typeof row.source === "string" ? row.source : "live" };
+    } catch (error) {
+      logError(`Odometer read skipped: ${error instanceof Error ? error.message : String(error)}`);
+      return undefined;
     }
   }
 
@@ -281,6 +332,12 @@ export class CallFrictionLog {
         PRIMARY KEY (period, grain, server, tool, error_code)
       );
       CREATE INDEX IF NOT EXISTS calls_ts ON calls (ts);
+      CREATE TABLE IF NOT EXISTS last_odometer (
+        vin_hash TEXT PRIMARY KEY,
+        miles REAL NOT NULL,
+        recorded_at TEXT NOT NULL,
+        source TEXT NOT NULL
+      );
     `);
     this.db = db;
     this.restrictDbFiles();
@@ -453,6 +510,10 @@ interface RawRow {
 export function hashArgs(args: unknown, key: Buffer | string): string {
   const redacted = redactSecrets(stripSecretHeaders(args ?? {}));
   return createHmac("sha256", key).update(stableStringify(redacted)).digest("hex");
+}
+
+function hashVin(vin: string, key: Buffer): string {
+  return createHmac("sha256", key).update(vin.trim().toUpperCase()).digest("hex");
 }
 
 export function loadOrCreateHashKey(keyPath: string | undefined): Buffer {
