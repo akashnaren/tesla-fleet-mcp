@@ -89,6 +89,7 @@ export function registerAccountWriteTools(server: McpServer, runtime: Runtime): 
       const usageUsd = await localUsageUsd(runtime);
       let config = args.config as TelemetryConfigShape;
       if (runtime.config.longevityEnabled) {
+        budget.assertFleetRewrite(vins, fleetSizeFor(runtime, vins));
         const constrained = constrainLongevityConfig(
           config,
           fleetSizeFor(runtime, vins),
@@ -113,7 +114,7 @@ export function registerAccountWriteTools(server: McpServer, runtime: Runtime): 
         : undefined;
       const worstCase = budget.assertCreateAllowed(vins, config, usageUsd, longevityWorst);
       const data = await client.createFleetTelemetryConfig({ vins, config });
-      budget.recordCreate(vins, config, worstCase);
+      budget.recordCreate(vins, config, worstCase, fleetSizeFor(runtime, vins));
       return { data, ...(vins.length === 1 && vins[0] ? { vin: vins[0] } : {}) };
     },
   );

@@ -66,22 +66,18 @@ describe("longevity telemetry", () => {
     expect(isTelemetryReceiveWindow(new Date("2026-07-16T03:00:00.000Z"), schedule)).toBe(false);
   });
 
-  it("lengthens a 60 second interval when the 13 hour worst case would reach the cap", () => {
-    const one = planLongevityCost(1, LONGEVITY_CONFIG_FIELDS.length, DEFAULT_SIGNAL_BUDGET, {
-      startHour: 7,
-      endHour: 20,
-      timeZone: "America/Los_Angeles",
-    });
-    const two = planLongevityCost(2, LONGEVITY_CONFIG_FIELDS.length, DEFAULT_SIGNAL_BUDGET, {
-      startHour: 7,
-      endHour: 20,
-      timeZone: "America/Los_Angeles",
-    });
+  it("lengthens a 60 second interval when the 24 hour worst case would reach the cap", () => {
+    const schedule = { startHour: 7, endHour: 20, timeZone: "America/Los_Angeles" };
+    const one = planLongevityCost(1, LONGEVITY_CONFIG_FIELDS.length, DEFAULT_SIGNAL_BUDGET, schedule);
+    const two = planLongevityCost(2, LONGEVITY_CONFIG_FIELDS.length, DEFAULT_SIGNAL_BUDGET, schedule);
+    const three = planLongevityCost(3, LONGEVITY_CONFIG_FIELDS.length, DEFAULT_SIGNAL_BUDGET, schedule);
+    expect(one.window_hours).toBe(24);
     expect(one.interval_lengthened).toBe(true);
-    expect(one.interval_seconds).toBe(66);
+    expect(one.interval_seconds).toBe(122);
     expect(one.worst_case_signals).toBeLessThan(DEFAULT_SIGNAL_BUDGET);
-    expect(two.interval_seconds).toBe(132);
-    expect(two.worst_case_usd).toBeLessThan(2.5);
+    expect(two.interval_seconds).toBe(243);
+    expect(three.interval_seconds).toBe(365);
+    expect(three.worst_case_usd).toBeLessThan(2.5);
   });
 
   it("derives brick imbalance and parked phantom drain from SoC", () => {
@@ -192,7 +188,56 @@ describe("longevity telemetry", () => {
     expect(accepted.isError).toBe(false);
     const sent = calls.find((item) => item.method === "POST" && item.url.includes("/fleet_telemetry_config"));
     const body = JSON.parse(sent?.body ?? "{}") as { config: { fields: Record<string, { interval_seconds: number }> } };
-    expect(body.config.fields.Soc?.interval_seconds).toBe(132);
+    expect(body.config.fields.Soc?.interval_seconds).toBe(243);
+  });
+
+  it("refuses delivery_policy and refuses a partial rewrite after the allowlist grows", async () => {
+    const { runtime, calls } = createTestRuntime(defaultFleetHandler, {
+      TESLA_ALLOW_SENSITIVE_COMMANDS: "1",
+      TESLA_LONGEVITY: "1",
+      TESLA_ALLOWED_VINS: VIN,
+    });
+    const { call } = await connect(runtime);
+    const policy = await call("fleet_telemetry_config_create", {
+      vins: [VIN],
+      confirm: true,
+      config: {
+        ca: "pem",
+        hostname: "telemetry.test",
+        port: 443,
+        delivery_policy: "latest",
+        fields: { Soc: { interval_seconds: 60 } },
+      },
+    });
+    expect(policy.isError).toBe(true);
+    expect(policy.text).toContain("telemetry_fields_not_allowed");
+    const first = await call("fleet_telemetry_config_create", {
+      vins: [VIN],
+      confirm: true,
+      config: { ca: "pem", hostname: "telemetry.test", port: 443, fields: { Soc: { interval_seconds: 60 } } },
+    });
+    expect(first.isError).toBe(false);
+    runtime.config.allowedVins = [VIN, BLOCKED];
+    const partial = await call("fleet_telemetry_config_create", {
+      vins: [BLOCKED],
+      confirm: true,
+      config: { ca: "pem", hostname: "telemetry.test", port: 443, fields: { Soc: { interval_seconds: 60 } } },
+    });
+    expect(partial.isError).toBe(true);
+    expect(partial.text).toContain("telemetry_fleet_grew");
+    const rewrite = await call("fleet_telemetry_config_create", {
+      vins: [VIN, BLOCKED],
+      confirm: true,
+      config: { ca: "pem", hostname: "telemetry.test", port: 443, fields: { Soc: { interval_seconds: 60 } } },
+    });
+    expect(rewrite.isError).toBe(false);
+    const sent = calls.filter((item) => item.method === "POST" && item.url.includes("/fleet_telemetry_config"));
+    const body = JSON.parse(sent.at(-1)?.body ?? "{}") as {
+      vins: string[];
+      config: { fields: { Soc: { interval_seconds: number } } };
+    };
+    expect(body.vins).toEqual([VIN, BLOCKED]);
+    expect(body.config.fields.Soc.interval_seconds).toBe(60);
   });
 
   it("counts worst-case signals from interval, include_fields, and horizon", () => {

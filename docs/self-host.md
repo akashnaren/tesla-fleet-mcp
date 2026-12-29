@@ -377,17 +377,15 @@ Fleet size is the `TESLA_ALLOWED_VINS` count when that list is set, otherwise th
 
 Streaming is 150,000 signals per $1. The hard cap is 374,999 signals, strictly under $2.50, which is under 25% of the $10 monthly discount. The cap is shared by every car. `TESLA_TELEMETRY_SIGNAL_BUDGET` cannot raise it.
 
-Worst case counts every configured field as emitted once per interval for 13 hours a day and 31 days, plus one initial emit. A 31-day month at 13 hours is 1,450,800 seconds.
+Worst case counts every configured field as emitted once per interval for 24 hours a day and 31 days, plus one initial emit. A 31-day month is 2,678,400 seconds. The receive window stays 7 AM–8 PM. The bill is sized for 24 hours because a car can buffer signals while the receiver is down and Tesla bills those signals when they are delivered.
 
 | Allowed cars | Fields | 60 s worst case | Interval used | Worst-case signals | Worst-case USD |
 | --- | --- | --- | --- | --- | --- |
-| 1 | 17 | 411,077 signals, $2.741 | 66 s | 373,711 | $2.491 |
-| 2 | 17 | 822,154 signals, $5.481 | 132 s | 373,728 | $2.492 |
-| 3 | 17 | 1,233,231 signals, $8.222 | 198 s | 373,779 | $2.492 |
+| 1 | 17 | 758,897 signals, $5.059 | 122 s | 373,252 | $2.488 |
+| 2 | 17 | 1,517,794 signals, $10.119 | 243 s | 374,816 | $2.499 |
+| 3 | 17 | 2,276,691 signals, $15.178 | 365 s | 374,340 | $2.496 |
 
 60 seconds cannot stay under the cap for this 17-field set, including a single car. The server lengthens the interval.
-
-This 13-hour math is the configured send window only if the cars also stop delivering while the receiver is off. Tesla's documented behavior is below.
 
 ## Billing and re-send while the receiver is unreachable
 
@@ -397,7 +395,7 @@ Tesla's public docs do not say that an unreachable receiver pauses the bill. A s
 
 A Tesla engineer wrote on [fleet-telemetry issue 246](https://github.com/teslamotors/fleet-telemetry/issues/246) that if the vehicle sleeps before it reconnects, buffered messages are not sent and are not billed. That comment is not in the Fleet API reference. The safe reading is: expect a bill for anything the car delivers after the receiver returns, including the overnight buffer, and do not treat the closed window as a billing stop.
 
-The code cap still limits fields and intervals. Observed ingest at 90% of the cap deletes configs this server created, without `wake_up`.
+The code cap limits fields and intervals for a 24-hour, 31-day worst case. Longevity creates refuse `delivery_policy`, `resend_interval_seconds`, and `include_fields`, so this server does not ask cars to resend unacknowledged data or to attach extra fields. If `TESLA_ALLOWED_VINS` grows after a car was configured, the next create must include every car this server already configured, in one call, so each interval matches the new fleet size. A create that updates only the new car is refused. Configs created outside this server are not visible to the reservation file. Observed ingest at 90% of the cap deletes configs this server created, without `wake_up`. A sleeping car may keep an old config until it next connects.
 
 ## Per-cell and related limits
 

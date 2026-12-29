@@ -36,7 +36,10 @@ export interface TelemetryConfigShape {
 interface BudgetFileShape {
   month?: string;
   observed_signals?: number;
-  reservations?: Record<string, { vins: string[]; worst_case_signals: number; exp: number | null }>;
+  reservations?: Record<
+    string,
+    { vins: string[]; worst_case_signals: number; exp: number | null; fleet_size?: number }
+  >;
 }
 
 export interface BudgetSnapshot {
@@ -67,7 +70,10 @@ const memoryBudgets = new WeakMap<Runtime, TelemetryBudget>();
 export class TelemetryBudget {
   private month = "";
   private observed = 0;
-  private reservations = new Map<string, { vins: string[]; worst_case_signals: number; exp: number | null }>();
+  private reservations = new Map<
+    string,
+    { vins: string[]; worst_case_signals: number; exp: number | null; fleet_size: number }
+  >();
   private loaded = false;
 
   constructor(
@@ -104,7 +110,7 @@ export class TelemetryBudget {
     this.rollMonth();
     const worstCase = worstCaseOverride ?? worstCaseSignals(vins, config, this.now());
     const snap = this.snapshot(localUsageUsd);
-    const projected = Math.max(this.observed, this.reservedSignals()) + worstCase;
+    const projected = Math.max(this.observed, this.reservedSignalsExcept(vins)) + worstCase;
     if (worstCase > 0 && projected > snap.signal_budget) {
       throw new AppError(
         "telemetry_budget_exceeded",
@@ -120,27 +126,43 @@ export class TelemetryBudget {
     return worstCase;
   }
 
-  recordCreate(vins: string[], config: TelemetryConfigShape, worstCase: number): void {
+  recordCreate(vins: string[], config: TelemetryConfigShape, worstCase: number, fleetSize = vins.length): void {
     this.load();
     this.rollMonth();
-    const key = reservationKey(vins);
-    this.reservations.set(key, {
-      vins: vins.map((vin) => vin.toUpperCase()),
+    const upper = vins.map((vin) => vin.toUpperCase());
+    for (const vin of upper) {
+      this.dropVin(vin);
+    }
+    this.reservations.set(reservationKey(upper), {
+      vins: upper,
       worst_case_signals: worstCase,
       exp: expiryUnix(config.exp),
+      fleet_size: Math.max(1, fleetSize),
     });
     this.persist();
   }
 
+  assertFleetRewrite(vins: string[], fleetSize: number): void {
+    this.load();
+    this.rollMonth();
+    const stale = [...this.reservations.values()].some((reservation) => reservation.fleet_size < fleetSize);
+    if (!stale) {
+      return;
+    }
+    const rewriting = new Set(vins.map((vin) => vin.toUpperCase()));
+    const missing = this.configuredVins().filter((vin) => !rewriting.has(vin));
+    if (missing.length > 0) {
+      throw new AppError(
+        "telemetry_fleet_grew",
+        "The allowed car count grew. Recreate telemetry config for every car this server already configured, in one call, so each interval matches the new fleet size.",
+        { configured_vins: this.configuredVins().length, fleet_size: fleetSize, retryable: false },
+      );
+    }
+  }
+
   recordDelete(vin: string): void {
     this.load();
-    const upper = vin.trim().toUpperCase();
-    for (const [key, reservation] of this.reservations) {
-      reservation.vins = reservation.vins.filter((item) => item !== upper);
-      if (reservation.vins.length === 0) {
-        this.reservations.delete(key);
-      }
-    }
+    this.dropVin(vin.trim().toUpperCase());
     this.persist();
   }
 
@@ -177,15 +199,32 @@ export class TelemetryBudget {
   }
 
   private reservedSignals(): number {
+    return this.reservedSignalsExcept([]);
+  }
+
+  private reservedSignalsExcept(vins: string[]): number {
+    const skip = new Set(vins.map((vin) => vin.toUpperCase()));
     const nowUnix = Math.floor(this.now().getTime() / 1000);
     let total = 0;
     for (const reservation of this.reservations.values()) {
       if (reservation.exp !== null && reservation.exp <= nowUnix) {
         continue;
       }
+      if (reservation.vins.every((vin) => skip.has(vin))) {
+        continue;
+      }
       total += reservation.worst_case_signals;
     }
     return total;
+  }
+
+  private dropVin(vin: string): void {
+    for (const [key, reservation] of this.reservations) {
+      reservation.vins = reservation.vins.filter((item) => item !== vin);
+      if (reservation.vins.length === 0) {
+        this.reservations.delete(key);
+      }
+    }
   }
 
   private rollMonth(): void {
@@ -218,6 +257,7 @@ export class TelemetryBudget {
               vins: value.vins.map((vin) => vin.toUpperCase()),
               worst_case_signals: Number(value.worst_case_signals) || 0,
               exp: typeof value.exp === "number" ? value.exp : null,
+              fleet_size: Number(value.fleet_size) || value.vins.length,
             });
           }
         }
@@ -285,7 +325,7 @@ export function planLongevityCost(
   schedule: ReceiveSchedule,
 ): LongevityCostPlan {
   const windowSeconds = worstCaseWindowSeconds(schedule);
-  const windowHours = windowSeconds / (31 * 3600);
+  const windowHours = 24;
   let interval = PREFERRED_INTERVAL_SECONDS;
   const worstAt = (seconds: number) => fleetSize * fieldCount * (Math.ceil(windowSeconds / seconds) + 1);
   while (fieldCount > 0 && worstAt(interval) >= signalBudget) {
@@ -324,6 +364,12 @@ export function constrainLongevityConfig(
   }
   if (Array.isArray(config.alert_types) && config.alert_types.length > 0) {
     throw new AppError("telemetry_fields_not_allowed", "Longevity configs cannot include alert_types.");
+  }
+  if (config.delivery_policy !== undefined) {
+    throw new AppError(
+      "telemetry_fields_not_allowed",
+      "Longevity configs cannot set delivery_policy. Unacknowledged resends would bill signals the interval cap does not count.",
+    );
   }
   for (const name of names) {
     if (!isLongevityConfigField(name)) {
