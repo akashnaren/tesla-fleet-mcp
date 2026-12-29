@@ -11,6 +11,7 @@ import {
   localUsageUsd,
   receiveScheduleFrom,
   armTelemetryStopRetry,
+  persistPendingTelemetryStop,
   stopStreamingWithoutWake,
   telemetryBudgetFor,
   telemetryStopStatus,
@@ -262,6 +263,7 @@ async function applyTelemetryPayload(
     });
   }
   if (budget.shouldStopStreaming(await localUsageUsd(runtime)) || telemetryStopStatus(runtime).pending) {
+    persistPendingTelemetryStop(runtime);
     void stopStreamingWithoutWake(runtime).catch((error: unknown) => {
       logError(redactError(error));
     });

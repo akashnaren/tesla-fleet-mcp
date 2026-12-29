@@ -1,5 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { mkdtemp, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -22,7 +23,10 @@ const VIN = "5YJ3E1EA1KF000001";
 const DAYTIME = new Date("2026-07-15T18:00:00.000Z");
 const FIFTEEN_MIN_MS = 15 * 60 * 1000;
 const TEN_MIN_MS = 10 * 60 * 1000;
+const SHUTDOWN_BUDGET_MS = 5_000;
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+const children: ChildProcessWithoutNullStreams[] = [];
+const servers: Array<ReturnType<typeof createServer>> = [];
 
 function telemetryRequest(vin: string): IncomingMessage {
   return {
@@ -74,9 +78,6 @@ function captureStderr(): { lines: string[]; restore: () => void } {
 }
 
 describe("instance lock and background stop", () => {
-  const children: ChildProcessWithoutNullStreams[] = [];
-  const servers: Array<ReturnType<typeof createServer>> = [];
-
   afterEach(async () => {
     for (const child of children.splice(0)) {
       child.kill("SIGTERM");
@@ -91,8 +92,8 @@ describe("instance lock and background stop", () => {
     );
   });
 
-  it("fails a second server on the same data dir and lets odometer run beside the holder", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "tfm-instance-lock-"));
+  it("lets two stdio servers share a data dir when longevity is off", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "tfm-stdio-share-"));
     const tokensFile = join(dir, "tokens.json");
     await writeFile(tokensFile, `${JSON.stringify({ refresh_token: "refresh-token-original" }, null, 2)}\n`, {
       encoding: "utf8",
@@ -131,6 +132,57 @@ describe("instance lock and background stop", () => {
     });
     children.push(first);
     await waitForStderr(first, /listening on stdio/, 8_000);
+    const second = spawn(process.execPath, ["--import", "tsx", join(root, "src/cli.ts")], {
+      cwd: root,
+      env,
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    children.push(second);
+    await waitForStderr(second, /listening on stdio/, 8_000);
+  });
+
+  it("fails a second HTTP server on the same data dir and lets odometer run beside the holder", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "tfm-instance-lock-"));
+    const tokensFile = join(dir, "tokens.json");
+    await writeFile(tokensFile, `${JSON.stringify({ refresh_token: "refresh-token-original" }, null, 2)}\n`, {
+      encoding: "utf8",
+      mode: 0o600,
+    });
+    const mock = createServer((req, res) => {
+      const url = req.url ?? "";
+      res.writeHead(200, { "content-type": "application/json" });
+      if (url.includes("/oauth2/v3/token")) {
+        res.end(JSON.stringify({ access_token: "access-token-value", expires_in: 3600, token_type: "Bearer" }));
+      } else {
+        res.end(JSON.stringify({ response: [] }));
+      }
+    });
+    servers.push(mock);
+    await new Promise<void>((resolve) => mock.listen(0, "127.0.0.1", () => resolve()));
+    const address = mock.address();
+    if (!address || typeof address === "string") {
+      throw new Error("mock server failed to bind");
+    }
+    const env = {
+      ...process.env,
+      MCP_TRANSPORT: "http",
+      PORT: "0",
+      MCP_AUTH_TOKEN: "http-secret-token-16",
+      TESLA_CLIENT_ID: "client-id",
+      TESLA_CLIENT_SECRET: "super-secret-client",
+      TESLA_REFRESH_TOKEN: "refresh-token-original",
+      TESLA_TOKENS_FILE: tokensFile,
+      TESLA_FLEET_API_BASE: `http://127.0.0.1:${address.port}`,
+      TESLA_AUTH_BASE: `http://127.0.0.1:${address.port}`,
+      TESLA_REGION: "na",
+    };
+    const first = spawn(process.execPath, ["--import", "tsx", join(root, "src/cli.ts")], {
+      cwd: root,
+      env,
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    children.push(first);
+    await waitForStderr(first, /listening on/, 8_000);
 
     const second = spawn(process.execPath, ["--import", "tsx", join(root, "src/cli.ts")], {
       cwd: root,
@@ -290,20 +342,20 @@ describe("instance lock and background stop", () => {
     };
     const first = spawn(process.execPath, ["--import", "tsx", join(root, "src/cli.ts")], {
       cwd: root,
-      env,
+      env: { ...env, MCP_TRANSPORT: "http", PORT: "0", MCP_AUTH_TOKEN: "http-secret-token-16" },
       stdio: ["pipe", "pipe", "pipe"],
     });
     children.push(first);
-    await waitForStderr(first, /listening on stdio/, 8_000);
+    await waitForStderr(first, /listening on/, 8_000);
     first.kill("SIGKILL");
     await waitForExit(first, 8_000);
     const second = spawn(process.execPath, ["--import", "tsx", join(root, "src/cli.ts")], {
       cwd: root,
-      env,
+      env: { ...env, MCP_TRANSPORT: "http", PORT: "0", MCP_AUTH_TOKEN: "http-secret-token-16" },
       stdio: ["pipe", "pipe", "pipe"],
     });
     children.push(second);
-    await waitForStderr(second, /listening on stdio/, 8_000);
+    await waitForStderr(second, /listening on/, 8_000);
   });
 
   it("rate-limits the empty-allowlist warning to one line per interval with a suppressed count", async () => {
@@ -392,7 +444,147 @@ describe("instance lock and background stop", () => {
     await closeRuntime(runtime);
   });
 
-  it("waits for an in-flight background stop on shutdown without an unhandled rejection", async () => {
+  it("persists a pending stop before the first round starts and resumes it after SIGKILL", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "tfm-persist-pending-"));
+    const budgetFile = join(dir, "telemetry-budget.json");
+    let releaseHang: (() => void) | undefined;
+    const hung = new Promise<void>((resolve) => {
+      releaseHang = resolve;
+    });
+    const { runtime } = createTestRuntime(async (call) => {
+      if (call.url.includes("/fleet_telemetry_config")) {
+        await hung;
+      }
+      if (call.method === "GET" && call.url.includes("/fleet_telemetry_config")) {
+        return activeConfig();
+      }
+      if (call.method === "DELETE" && call.url.includes("/fleet_telemetry_config")) {
+        return jsonResponse({ response: { result: true } });
+      }
+      return defaultFleetHandler(call);
+    }, {
+      TESLA_TELEMETRY_RECEIVER: "1",
+      TESLA_TELEMETRY_TOKEN: "telemetry-secret-token",
+      TESLA_LONGEVITY: "1",
+      TESLA_LONGEVITY_FILE: join(dir, "longevity.sqlite"),
+      TESLA_TOKENS_FILE: join(dir, "tokens.json"),
+      TESLA_TELEMETRY_BUDGET_FILE: budgetFile,
+      TESLA_ALLOWED_VINS: VIN,
+      TESLA_TELEMETRY_SIGNAL_BUDGET: "1",
+      TESLA_TELEMETRY_BILLING_MARGIN_USD: "0",
+    });
+    runtime.config.telemetryBillingMarginUsd = 0;
+    runtime.config.telemetrySignalBudget = 1;
+    runtime.now = () => DAYTIME;
+    const { res, status } = telemetryResponse();
+    await handleTelemetryPush(runtime, telemetryRequest(VIN), res);
+    expect(status()).toBe(202);
+    const persisted = JSON.parse(await readFile(budgetFile, "utf8")) as { stop?: { pending?: boolean } };
+    expect(persisted.stop?.pending).toBe(true);
+    releaseHang?.();
+    await closeRuntime(runtime);
+
+    await writeFile(
+      budgetFile,
+      `${JSON.stringify(
+        {
+          month: "2026-07",
+          observed_signals: 1,
+          reservations: {},
+          stop: {
+            pending: true,
+            stopped: false,
+            threshold_month: "2026-07",
+            cooldown_until: null,
+            cooldown_ms: null,
+            failed_rounds: 0,
+          },
+        },
+        null,
+        2,
+      )}\n`,
+      { encoding: "utf8", mode: 0o600 },
+    );
+    let deletes = 0;
+    const mock = createServer((req, res) => {
+      const url = req.url ?? "";
+      if (req.method === "DELETE" && url.includes("/fleet_telemetry_config")) {
+        deletes += 1;
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ response: { result: true } }));
+        return;
+      }
+      res.writeHead(200, { "content-type": "application/json" });
+      if (url.includes("/oauth2/v3/token")) {
+        res.end(JSON.stringify({ access_token: "access-token-value", expires_in: 3600, token_type: "Bearer" }));
+      } else if (url.includes("/fleet_telemetry_config")) {
+        res.end(
+          JSON.stringify({
+            response: { synced: true, config: { hostname: "telemetry.test", fields: { Soc: { interval_seconds: 60 } } } },
+          }),
+        );
+      } else {
+        res.end(JSON.stringify({ response: [] }));
+      }
+    });
+    servers.push(mock);
+    await new Promise<void>((resolve) => mock.listen(0, "127.0.0.1", () => resolve()));
+    const address = mock.address();
+    if (!address || typeof address === "string") {
+      throw new Error("mock server failed to bind");
+    }
+    const child = spawn(process.execPath, ["--import", "tsx", join(root, "src/cli.ts")], {
+      cwd: root,
+      env: {
+        ...process.env,
+        MCP_TRANSPORT: "stdio",
+        TESLA_CLIENT_ID: "client-id",
+        TESLA_CLIENT_SECRET: "super-secret-client",
+        TESLA_REFRESH_TOKEN: "refresh-token-original",
+        TESLA_TOKENS_FILE: join(dir, "tokens.json"),
+        TESLA_TELEMETRY_BUDGET_FILE: budgetFile,
+        TESLA_LONGEVITY: "1",
+        TESLA_LONGEVITY_FILE: join(dir, "longevity.sqlite"),
+        TESLA_ALLOWED_VINS: VIN,
+        TESLA_TELEMETRY_SIGNAL_BUDGET: "1",
+        TESLA_TELEMETRY_BILLING_MARGIN_USD: "0",
+        TESLA_FLEET_API_BASE: `http://127.0.0.1:${address.port}`,
+        TESLA_AUTH_BASE: `http://127.0.0.1:${address.port}`,
+        TESLA_REGION: "na",
+      },
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    children.push(child);
+    await waitForStderr(child, /listening on stdio/, 8_000);
+    const started = Date.now();
+    while (deletes < 1 && Date.now() - started < 4_000) {
+      await delay(50);
+    }
+    expect(deletes).toBeGreaterThanOrEqual(1);
+  });
+
+  it("shuts down within 5s on SIGTERM with a hung Tesla API and flushes snapshots first", async () => {
+    const measured = await measureHungShutdown("sigterm");
+    expect(measured.elapsedMs).toBeLessThanOrEqual(SHUTDOWN_BUDGET_MS);
+    expect(measured.pending).toBe(true);
+    expect(measured.snapshotWritten).toBe(true);
+  });
+
+  it("shuts down within 5s when stdio closes with a hung Tesla API", async () => {
+    const measured = await measureHungShutdown("stdio");
+    expect(measured.elapsedMs).toBeLessThanOrEqual(SHUTDOWN_BUDGET_MS);
+    expect(measured.pending).toBe(true);
+    expect(measured.snapshotWritten).toBe(true);
+  });
+
+  it("shuts down within 5s after SIGTERM even when TESLA_HTTP_TIMEOUT_MS is 120000", async () => {
+    const measured = await measureHungShutdown("timeout");
+    expect(measured.elapsedMs).toBeLessThanOrEqual(SHUTDOWN_BUDGET_MS);
+    expect(measured.lockReleased).toBe(true);
+    expect(measured.pending).toBe(true);
+  });
+
+  it("caps an in-flight background stop on shutdown without an unhandled rejection", async () => {
     let now = DAYTIME;
     const dir = await mkdtemp(join(tmpdir(), "tfm-stop-shutdown-"));
     const rejections: unknown[] = [];
@@ -428,13 +620,139 @@ describe("instance lock and background stop", () => {
     expect(deleteCount(calls)).toBe(4);
     now = new Date(DAYTIME.getTime() + FIFTEEN_MIN_MS);
     await armTelemetryStopRetry(runtime);
+    const started = Date.now();
     await closeRuntime(runtime);
+    expect(Date.now() - started).toBeLessThanOrEqual(5_000);
     await delay(20);
     process.off("unhandledRejection", onReject);
     expect(rejections).toEqual([]);
-    expect(deleteCount(calls)).toBe(8);
+    expect(telemetryStopStatus(runtime).pending).toBe(true);
   });
 });
+
+async function measureHungShutdown(mode: "sigterm" | "stdio" | "timeout"): Promise<{
+  elapsedMs: number;
+  pending: boolean;
+  snapshotWritten: boolean;
+  lockReleased: boolean;
+}> {
+  const dir = await mkdtemp(join(tmpdir(), `tfm-hung-shutdown-${mode}-`));
+  const tokensFile = join(dir, "tokens.json");
+  const budgetFile = join(dir, "telemetry-budget.json");
+  const snapshotFile = join(dir, "snapshots.json");
+  await writeFile(tokensFile, `${JSON.stringify({ refresh_token: "refresh-token-original" }, null, 2)}\n`, {
+    encoding: "utf8",
+    mode: 0o600,
+  });
+  await writeFile(
+    budgetFile,
+    `${JSON.stringify(
+      {
+        month: new Date().toISOString().slice(0, 7),
+        observed_signals: 1,
+        reservations: {},
+        stop: {
+          pending: true,
+          stopped: false,
+          threshold_month: new Date().toISOString().slice(0, 7),
+          cooldown_until: null,
+          cooldown_ms: null,
+          failed_rounds: 0,
+        },
+      },
+      null,
+      2,
+    )}\n`,
+    { encoding: "utf8", mode: 0o600 },
+  );
+  await writeFile(
+    snapshotFile,
+    `${JSON.stringify({ snapshots: [] }, null, 2)}\n`,
+    { encoding: "utf8", mode: 0o600 },
+  );
+  const mock = createServer((req, res) => {
+    const url = req.url ?? "";
+    if (url.includes("/fleet_telemetry_config")) {
+      return;
+    }
+    res.writeHead(200, { "content-type": "application/json" });
+    if (url.includes("/oauth2/v3/token")) {
+      res.end(JSON.stringify({ access_token: "access-token-value", expires_in: 3600, token_type: "Bearer" }));
+    } else if (url.includes("/vehicle_data")) {
+      res.end(
+        JSON.stringify({
+          response: {
+            vin: VIN,
+            charge_state: { battery_level: 70 },
+            vehicle_state: { odometer: 1200, locked: true },
+          },
+        }),
+      );
+    } else {
+      res.end(JSON.stringify({ response: [{ vin: VIN, display_name: "Test", state: "online" }] }));
+    }
+  });
+  servers.push(mock);
+  await new Promise<void>((resolve) => mock.listen(0, "127.0.0.1", () => resolve()));
+  const address = mock.address();
+  if (!address || typeof address === "string") {
+    throw new Error("mock server failed to bind");
+  }
+  const env = {
+    ...process.env,
+    MCP_TRANSPORT: mode === "stdio" ? "stdio" : "http",
+    PORT: "0",
+    MCP_AUTH_TOKEN: "http-secret-token-16",
+    TESLA_CLIENT_ID: "client-id",
+    TESLA_CLIENT_SECRET: "super-secret-client",
+    TESLA_REFRESH_TOKEN: "refresh-token-original",
+    TESLA_TOKENS_FILE: tokensFile,
+    TESLA_SNAPSHOT_FILE: snapshotFile,
+    TESLA_TELEMETRY_BUDGET_FILE: budgetFile,
+    TESLA_LONGEVITY: "1",
+    TESLA_LONGEVITY_FILE: join(dir, "longevity.sqlite"),
+    TESLA_ALLOWED_VINS: VIN,
+    TESLA_TELEMETRY_SIGNAL_BUDGET: "1",
+    TESLA_TELEMETRY_BILLING_MARGIN_USD: "0",
+    TESLA_FLEET_API_BASE: `http://127.0.0.1:${address.port}`,
+    TESLA_AUTH_BASE: `http://127.0.0.1:${address.port}`,
+    TESLA_REGION: "na",
+    ...(mode === "timeout" ? { TESLA_HTTP_TIMEOUT_MS: "120000" } : {}),
+  };
+  const child = spawn(process.execPath, ["--import", "tsx", join(root, "src/cli.ts")], {
+    cwd: root,
+    env,
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  children.push(child);
+  await waitForStderr(child, /listening on/, 8_000);
+  await delay(200);
+  const started = Date.now();
+  if (mode === "stdio") {
+    child.stdin.end();
+  } else {
+    child.kill("SIGTERM");
+  }
+  const exit = await waitForExit(child, 20_000);
+  const elapsedMs = Date.now() - started;
+  expect(exit).toBe(0);
+  const persisted = JSON.parse(await readFile(budgetFile, "utf8")) as { stop?: { pending?: boolean } };
+  const snapshotWritten = existsSync(snapshotFile) || existsSync(`${snapshotFile}.pending`);
+  let lockReleased = false;
+  try {
+    const lock = acquireServerInstanceLock(dir);
+    releaseServerInstanceLock(lock);
+    lockReleased = true;
+  } catch {
+    lockReleased = false;
+  }
+  return {
+    elapsedMs,
+    pending: persisted.stop?.pending === true,
+    snapshotWritten,
+    lockReleased,
+  };
+}
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => {

@@ -8,7 +8,12 @@ import { loadConfig } from "./config.js";
 import { releaseHeldServerInstanceLock } from "./instance-lock.js";
 import { VehiclePoller } from "./poller.js";
 import { SnapshotStore } from "./snapshot-store.js";
-import { clearTelemetryStopRetry, waitForTelemetryStopRound } from "./telemetry-budget.js";
+import {
+  abortTelemetryStopRound,
+  clearTelemetryStopRetry,
+  SHUTDOWN_BUDGET_MS,
+  waitForTelemetryStopRound,
+} from "./telemetry-budget.js";
 import { TeslaClient } from "./tesla/client.js";
 import { TeslaHttp } from "./tesla/http.js";
 import { AppError, type AppConfig } from "./types.js";
@@ -93,14 +98,18 @@ export function createRuntime(
   return runtime;
 }
 
-export async function closeRuntime(runtime: Runtime): Promise<void> {
+export async function closeRuntime(runtime: Runtime, deadlineMs = Date.now() + SHUTDOWN_BUDGET_MS): Promise<void> {
+  const snapshotFlush = runtime.snapshots.shutdownFlush();
+  abortTelemetryStopRound(runtime);
   runtime.oauth.stopBackgroundRefresh();
   runtime.http.close();
   clearTelemetryStopRetry(runtime);
-  await waitForTelemetryStopRound(runtime);
+  await snapshotFlush;
+  const remaining = Math.max(0, deadlineMs - Date.now());
+  await waitForTelemetryStopRound(runtime, remaining);
+  abortTelemetryStopRound(runtime);
   const results = await Promise.allSettled([
     runtime.usage.flush(),
-    runtime.snapshots.shutdownFlush(),
     runtime.audit.flush(),
   ]);
   runtime.callLog.close();

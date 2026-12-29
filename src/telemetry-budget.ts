@@ -96,7 +96,9 @@ export interface LongevityCostPlan {
 const memoryBudgets = new WeakMap<Runtime, TelemetryBudget>();
 const stopRetryTimers = new WeakMap<Runtime, NodeJS.Timeout>();
 const stopRounds = new WeakMap<Runtime, Promise<string[]>>();
+const stopAborts = new WeakMap<Runtime, boolean>();
 const emptyAllowlistWarnings = new WeakMap<Runtime, { lastAt: number; suppressed: number }>();
+export const SHUTDOWN_BUDGET_MS = 4_000;
 const STOP_RETRY_DELAYS_MS = [50, 100, 200];
 const STOP_COOLDOWN_BASE_MS = 15 * 60 * 1000;
 const STOP_COOLDOWN_CAP_MS = 6 * 60 * 60 * 1000;
@@ -302,6 +304,18 @@ export class TelemetryBudget {
     if (!this.stopPending) {
       this.stopThresholdMonth = month;
     }
+    this.stopPending = true;
+    this.stopCompleted = false;
+    this.persist();
+  }
+
+  markStopInterrupted(): void {
+    this.load();
+    if (this.stopCompleted && !this.stopPending) {
+      return;
+    }
+    this.stopPending = true;
+    this.stopCompleted = false;
     this.persist();
   }
 
@@ -604,7 +618,17 @@ export function countPayloadSignals(payload: unknown): number {
   return 0;
 }
 
+export function persistPendingTelemetryStop(runtime: Runtime): void {
+  const budget = telemetryBudgetFor(runtime);
+  const status = budget.stopStatus();
+  if (status.stopped && status.threshold_month === billingMonth(runtime)) {
+    return;
+  }
+  budget.beginStopRound(billingMonth(runtime));
+}
+
 export async function stopStreamingWithoutWake(runtime: Runtime): Promise<string[]> {
+  persistPendingTelemetryStop(runtime);
   const existing = stopRounds.get(runtime);
   if (existing) {
     return existing;
@@ -646,6 +670,7 @@ async function runStopRound(runtime: Runtime): Promise<string[]> {
   }
   const vins = telemetryStopVins(runtime);
   if (vins.length === 0) {
+    budget.beginStopRound(month);
     logEmptyAllowlistWarning(runtime);
     return [];
   }
@@ -659,6 +684,10 @@ async function runStopRound(runtime: Runtime): Promise<string[]> {
     } else if (result === "failed") {
       failed = true;
     }
+  }
+  if (stopRoundAborted(runtime)) {
+    budget.markStopInterrupted();
+    return stopped;
   }
   if (!failed) {
     budget.markStopSucceeded();
@@ -721,16 +750,39 @@ export async function armTelemetryStopRetry(runtime: Runtime): Promise<void> {
   stopRetryTimers.set(runtime, timer);
 }
 
-export async function waitForTelemetryStopRound(runtime: Runtime): Promise<void> {
+export async function waitForTelemetryStopRound(runtime: Runtime, timeoutMs?: number): Promise<void> {
   const existing = stopRounds.get(runtime);
   if (!existing) {
     return;
   }
   try {
-    await existing;
+    if (timeoutMs === undefined) {
+      await existing;
+      return;
+    }
+    await Promise.race([
+      existing.then(() => undefined),
+      new Promise<void>((resolve) => {
+        setTimeout(resolve, Math.max(0, timeoutMs));
+      }),
+    ]);
   } catch (error) {
     logError(redactError(error));
   }
+}
+
+export function abortTelemetryStopRound(runtime: Runtime): void {
+  stopAborts.set(runtime, true);
+  clearTelemetryStopRetry(runtime);
+  const budget = telemetryBudgetFor(runtime);
+  const status = budget.stopStatus();
+  if (status.pending || stopRounds.has(runtime)) {
+    budget.markStopInterrupted();
+  }
+}
+
+function stopRoundAborted(runtime: Runtime): boolean {
+  return stopAborts.get(runtime) === true;
 }
 
 function startBackgroundStopRound(runtime: Runtime): void {
@@ -785,6 +837,9 @@ async function stopVinWithoutWake(
   vin: string,
 ): Promise<"stopped" | "idle" | "failed"> {
   for (let attempt = 0; attempt <= STOP_RETRY_DELAYS_MS.length; attempt += 1) {
+    if (stopRoundAborted(runtime)) {
+      return "failed";
+    }
     try {
       const current = await runtime.client.fleetGet(
         `/api/1/vehicles/${encodeURIComponent(vin)}/fleet_telemetry_config`,

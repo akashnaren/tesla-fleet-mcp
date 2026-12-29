@@ -67,7 +67,14 @@ export function releaseServerInstanceLock(lock: InstanceLock): void {
   }
 }
 
+export function shouldHoldServerInstanceLock(config: AppConfig): boolean {
+  return config.transport === "http" || config.longevityEnabled;
+}
+
 export function holdServerInstanceLock(runtime: Runtime): void {
+  if (!shouldHoldServerInstanceLock(runtime.config)) {
+    return;
+  }
   const dataDir = serverDataDir(runtime.config);
   if (!dataDir) {
     return;

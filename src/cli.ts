@@ -17,7 +17,7 @@ import { holdServerInstanceLock } from "./instance-lock.js";
 import { closeLongevityStore } from "./longevity-store.js";
 import { closeRuntime, createRuntime, type Runtime } from "./runtime.js";
 import { SNAPSHOT_DEFERRED_EXIT_CODE } from "./snapshot-store.js";
-import { armTelemetryStopRetry } from "./telemetry-budget.js";
+import { abortTelemetryStopRound, armTelemetryStopRetry, SHUTDOWN_BUDGET_MS } from "./telemetry-budget.js";
 import { closeTelemetryMqtt, startTelemetryMqtt, type TelemetryMqttHandle } from "./telemetry-mqtt.js";
 import { closeTelemetryMtls, startTelemetryMtls } from "./telemetry-mtls.js";
 import { closeHttp, startHttp } from "./transports/http.js";
@@ -108,6 +108,9 @@ async function main(): Promise<void> {
   const mcp = await startStdio(runtime);
   runtime.poller.start();
   installShutdown(runtime, undefined, mcp, mtls, mqttClient);
+  process.stdin.once("end", () => {
+    process.emit("SIGTERM", "SIGTERM");
+  });
 }
 
 function installShutdown(
@@ -136,10 +139,15 @@ function installShutdown(
   // A stdio client that closes stdin drains the event loop without sending a signal.
   process.once("beforeExit", () => {
     if (!shuttingDown) {
-      void closeRuntime(runtime).catch((error: unknown) => {
-        logError(redactError(error));
-        process.exitCode = 1;
-      });
+      shuttingDown = true;
+      void gracefulShutdown(runtime, server, mcp, mtls, mqttClient)
+        .then(() => {
+          process.exit(0);
+        })
+        .catch((error: unknown) => {
+          logError(redactError(error));
+          process.exit(1);
+        });
     }
   });
   process.on("SIGTERM", () => shutdown("SIGTERM"));
@@ -153,23 +161,36 @@ async function gracefulShutdown(
   mtls?: HttpsServer,
   mqttClient?: TelemetryMqttHandle,
 ): Promise<void> {
-  await runtime.poller.stop();
-  if (mqttClient) {
-    await closeTelemetryMqtt(mqttClient);
-  }
-  if (mtls) {
-    await closeTelemetryMtls(mtls);
-  }
-  if (server) {
-    await closeHttp(server);
-  }
-  if (mcp) {
-    await mcp.close();
-  }
-  await runtime.oauth.waitForIdle();
-  await runtime.store.flush?.();
-  closeLongevityStore(runtime);
-  await closeRuntime(runtime);
+  const deadlineMs = Date.now() + SHUTDOWN_BUDGET_MS;
+  const snapshotFlush = runtime.snapshots.shutdownFlush();
+  abortTelemetryStopRound(runtime);
+  runtime.http.close();
+  await snapshotFlush;
+  const rest = (async () => {
+    await runtime.poller.stop();
+    if (mqttClient) {
+      await closeTelemetryMqtt(mqttClient);
+    }
+    if (mtls) {
+      await closeTelemetryMtls(mtls);
+    }
+    if (server) {
+      await closeHttp(server);
+    }
+    if (mcp) {
+      await mcp.close();
+    }
+    await runtime.oauth.waitForIdle();
+    await runtime.store.flush?.();
+    closeLongevityStore(runtime);
+    await closeRuntime(runtime, deadlineMs);
+  })();
+  await Promise.race([
+    rest,
+    new Promise<void>((resolve) => {
+      setTimeout(resolve, Math.max(0, deadlineMs - Date.now()));
+    }),
+  ]);
 }
 
 function installProcessGuards(): void {
