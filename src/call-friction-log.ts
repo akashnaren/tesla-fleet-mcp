@@ -30,6 +30,9 @@ export const MIN_FREE_RATIO = 0.15;
 export const INCREMENTAL_VACUUM_PAGES = 32;
 export const SIZE_PRUNE_VACUUM_PAGES = 256;
 export const HASH_KEY_BYTES = 32;
+export const ODOMETER_FUTURE_SKEW_MS = 5 * 60 * 1000;
+export const ODOMETER_TIMESTAMP_FUTURE = "odometer_timestamp_future";
+export const ODOMETER_RESET_REASON = "manual_reset";
 
 export type FrictionErrorClass = "schema" | "auth" | "empty" | "timeout" | "quota" | "other";
 
@@ -169,8 +172,11 @@ export class CallFrictionLog {
       }
       const vinHash = hashVin(vin, this.requireHashKey());
       const recordedAt = this.now().toISOString();
-      const dataAt = dataAtIso(dataAtMs);
+      const dataAt = dataAtIso(this.acceptedOdometerTimestampMs(dataAtMs));
       const existing = this.readOdometerRow(vinHash);
+      if (existing && source === "cached" && !dataAt) {
+        return;
+      }
       if (existing && !shouldReplaceOdometer(existing, miles, recordedAt, dataAt)) {
         return;
       }
@@ -188,14 +194,45 @@ export class CallFrictionLog {
     if (!this.db) {
       throw new Error("Odometer store is unavailable.");
     }
+    if (!this.writesAllowed() || !this.reserveWrite()) {
+      throw new Error("Odometer store is unavailable.");
+    }
     const vinHash = hashVin(vin, this.requireHashKey());
     const recordedAt = this.now().toISOString();
-    this.writeOdometerRow(vinHash, miles, recordedAt, "override", recordedAt);
+    const previous = this.readOdometerRow(vinHash);
+    this.db.exec("BEGIN;");
+    try {
+      this.writeOdometerRow(vinHash, miles, recordedAt, "override", recordedAt);
+      this.db
+        .prepare(
+          `INSERT INTO odometer_resets (ts, vin_hash, old_miles, new_miles, reason)
+           VALUES (?, ?, ?, ?, ?)`,
+        )
+        .run(recordedAt, vinHash, previous?.miles ?? null, miles, ODOMETER_RESET_REASON);
+      this.db.exec("COMMIT;");
+    } catch (error) {
+      this.db.exec("ROLLBACK;");
+      throw error;
+    }
+    this.restrictDbFiles();
+    this.notePeak();
+    this.maybeMaintain();
     const stored = this.lastOdometer(vin);
     if (!stored) {
       throw new Error("Odometer override did not persist.");
     }
     return stored;
+  }
+
+  private acceptedOdometerTimestampMs(dataAtMs: number | null | undefined): number | null {
+    if (typeof dataAtMs !== "number" || !Number.isFinite(dataAtMs) || dataAtMs <= 0) {
+      return null;
+    }
+    if (dataAtMs > this.now().getTime() + ODOMETER_FUTURE_SKEW_MS) {
+      logError(ODOMETER_TIMESTAMP_FUTURE);
+      return null;
+    }
+    return dataAtMs;
   }
 
   lastOdometer(vin: string): { miles: number; recorded_at: string; source: string } | undefined {
@@ -364,6 +401,15 @@ export class CallFrictionLog {
         recorded_at TEXT NOT NULL,
         source TEXT NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS odometer_resets (
+        id INTEGER PRIMARY KEY,
+        ts TEXT NOT NULL,
+        vin_hash TEXT NOT NULL,
+        old_miles REAL,
+        new_miles REAL NOT NULL,
+        reason TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS odometer_resets_ts ON odometer_resets (ts);
     `);
     this.ensureOdometerDataAtColumn(db);
     this.db = db;
@@ -515,6 +561,7 @@ export class CallFrictionLog {
         )
         .run(rawCutoff);
       this.db.prepare(`DELETE FROM calls WHERE ts < ?`).run(rawCutoff);
+      this.db.prepare(`DELETE FROM odometer_resets WHERE ts < ?`).run(rawCutoff);
       this.db
         .prepare(
           `INSERT INTO rollups (period, grain, server, tool, error_code, calls, empty_count, duration_ms_sum)
@@ -546,9 +593,14 @@ export class CallFrictionLog {
       const before = this.combinedBytes();
       const deleted = this.db.prepare(`DELETE FROM calls WHERE id IN (SELECT id FROM calls ORDER BY id ASC LIMIT 500)`).run();
       if (Number(deleted.changes ?? 0) === 0) {
-        const rolled = this.db.prepare(`DELETE FROM rollups WHERE rowid IN (SELECT rowid FROM rollups ORDER BY period ASC LIMIT 100)`).run();
-        if (Number(rolled.changes ?? 0) === 0) {
-          break;
+        const resets = this.db
+          .prepare(`DELETE FROM odometer_resets WHERE id IN (SELECT id FROM odometer_resets ORDER BY id ASC LIMIT 500)`)
+          .run();
+        if (Number(resets.changes ?? 0) === 0) {
+          const rolled = this.db.prepare(`DELETE FROM rollups WHERE rowid IN (SELECT rowid FROM rollups ORDER BY period ASC LIMIT 100)`).run();
+          if (Number(rolled.changes ?? 0) === 0) {
+            break;
+          }
         }
       }
       this.reclaimSpace();

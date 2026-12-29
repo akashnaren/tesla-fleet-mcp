@@ -19,23 +19,40 @@ export async function runOdometerCli(runtime: Runtime, argv: string[]): Promise<
 }
 
 async function resetOdometer(runtime: Runtime, args: string[]): Promise<void> {
+  if (runtime.config.readOnly) {
+    throw new AppError("read_only", "This server is read-only. Unset TESLA_READ_ONLY to allow writes.");
+  }
   if (!args.includes("--reset")) {
     throw new AppError(
       "odometer_reset_required",
       "Refusing to replace the stored odometer without --reset. Cached reads never trigger this path.",
     );
   }
-  const milesRaw = readFlag(args, "--miles");
-  const miles = milesRaw === undefined ? Number.NaN : Number(milesRaw);
-  if (!Number.isFinite(miles) || miles < 0) {
-    throw new AppError("invalid_odometer", "Pass --miles with a finite number greater than or equal to 0.");
+  const miles = parsePlainDecimalMiles(readFlag(args, "--miles"));
+  const vehicle = readFlag(args, "--vehicle")?.trim();
+  if (!vehicle) {
+    throw new AppError("vehicle_required", "Pass --vehicle with the VIN to reset.");
   }
-  const vehicle = readFlag(args, "--vehicle") ?? readFlag(args, "--vin");
   const selected = await runtime.client.resolveVehicle(vehicle);
   const stored = runtime.callLog.overrideOdometer(selected.vin, miles);
+  await runtime.snapshots.load();
+  runtime.snapshots.invalidateOdometer(selected.vin);
+  await runtime.snapshots.flush();
   stdout.write(`stored_odometer_miles=${stored.miles}\n`);
   stdout.write(`odometer_recorded_at=${stored.recorded_at}\n`);
   stdout.write("Cached and live reads did not change this value. Use this command only after a genuine cluster replacement.\n");
+}
+
+function parsePlainDecimalMiles(raw: string | undefined): number {
+  const text = raw?.trim() ?? "";
+  if (!/^\d+(?:\.\d+)?$/.test(text)) {
+    throw new AppError("invalid_odometer", "Pass --miles with a plain decimal greater than or equal to 0.");
+  }
+  const miles = Number(text);
+  if (!Number.isFinite(miles) || miles < 0) {
+    throw new AppError("invalid_odometer", "Pass --miles with a plain decimal greater than or equal to 0.");
+  }
+  return miles;
 }
 
 function printHelp(): void {

@@ -133,6 +133,21 @@ export class SnapshotStore {
     return this.snapshots.get(vin.trim().toUpperCase());
   }
 
+  invalidateOdometer(vin: string): void {
+    const snapshot = this.get(vin);
+    if (!snapshot) {
+      return;
+    }
+    const vehicleState = asRecord(snapshot.vehicle_state);
+    this.set({
+      ...snapshot,
+      vehicle_state: vehicleState ? { ...vehicleState, odometer: null } : snapshot.vehicle_state,
+      odometer_miles: null,
+      odometer_source: null,
+      odometer_recorded_at: null,
+    });
+  }
+
   list(): VehicleSnapshot[] {
     return [...this.snapshots.values()];
   }
@@ -252,7 +267,14 @@ export function overlayLastLiveOdometer(
   if (!lastLive) {
     return snapshot;
   }
-  if (snapshot.odometer_miles != null && snapshot.odometer_miles >= lastLive.miles) {
+  if (
+    lastLive.source !== "override" &&
+    snapshot.odometer_miles != null &&
+    snapshot.odometer_miles >= lastLive.miles
+  ) {
+    return snapshot;
+  }
+  if (lastLive.source === "override" && snapshot.odometer_miles === lastLive.miles) {
     return snapshot;
   }
   const vehicleState = asRecord(snapshot.vehicle_state) ?? {};
