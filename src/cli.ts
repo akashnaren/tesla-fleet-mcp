@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { MqttClient } from "mqtt";
 import type { Server } from "node:http";
 import type { Server as HttpsServer } from "node:https";
 import { runAuthCli } from "./auth/cli.js";
@@ -15,6 +16,7 @@ import { redactError } from "./redact.js";
 import { defaultConfigPath } from "./xdg-config.js";
 import { closeLongevityStore } from "./longevity-store.js";
 import { closeRuntime, createRuntime, type Runtime } from "./runtime.js";
+import { closeTelemetryMqtt, startTelemetryMqtt } from "./telemetry-mqtt.js";
 import { closeTelemetryMtls, startTelemetryMtls } from "./telemetry-mtls.js";
 import { closeHttp, startHttp } from "./transports/http.js";
 import { startStdio } from "./transports/stdio.js";
@@ -78,19 +80,26 @@ async function main(): Promise<void> {
   }
 
   const mtls = await startTelemetryMtls(runtime);
+  const mqttClient = await startTelemetryMqtt(runtime);
   if (runtime.config.transport === "http") {
     const server = await startHttp(runtime);
     runtime.poller.start();
-    installShutdown(runtime, server, undefined, mtls);
+    installShutdown(runtime, server, undefined, mtls, mqttClient);
     return;
   }
 
   const mcp = await startStdio(runtime);
   runtime.poller.start();
-  installShutdown(runtime, undefined, mcp, mtls);
+  installShutdown(runtime, undefined, mcp, mtls, mqttClient);
 }
 
-function installShutdown(runtime: Runtime, server?: Server, mcp?: McpServer, mtls?: HttpsServer): void {
+function installShutdown(
+  runtime: Runtime,
+  server?: Server,
+  mcp?: McpServer,
+  mtls?: HttpsServer,
+  mqttClient?: MqttClient,
+): void {
   let shuttingDown = false;
   const shutdown = (signal: string) => {
     if (shuttingDown) {
@@ -98,7 +107,7 @@ function installShutdown(runtime: Runtime, server?: Server, mcp?: McpServer, mtl
     }
     shuttingDown = true;
     logInfo(`Received ${signal}; shutting down`);
-    void gracefulShutdown(runtime, server, mcp, mtls)
+    void gracefulShutdown(runtime, server, mcp, mtls, mqttClient)
       .then(() => {
         process.exit(0);
       })
@@ -125,8 +134,12 @@ async function gracefulShutdown(
   server?: Server,
   mcp?: McpServer,
   mtls?: HttpsServer,
+  mqttClient?: MqttClient,
 ): Promise<void> {
   await runtime.poller.stop();
+  if (mqttClient) {
+    await closeTelemetryMqtt(mqttClient);
+  }
   if (mtls) {
     await closeTelemetryMtls(mtls);
   }

@@ -25,6 +25,7 @@ export interface Runtime {
   fetchImpl: typeof fetch;
   latency: LatencyTracker;
   http: TeslaHttp;
+  now: () => Date;
 }
 
 export function createRuntime(
@@ -78,6 +79,7 @@ export function createRuntime(
     fetchImpl,
     latency: new LatencyTracker(),
     http,
+    now: () => new Date(),
   } as Runtime;
   runtime.poller = new VehiclePoller(runtime, fetchImpl);
   if (runtime.config.telemetryReceiverEnabled && !runtime.config.telemetryReceiverToken) {

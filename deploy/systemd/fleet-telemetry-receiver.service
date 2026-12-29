@@ -1,0 +1,17 @@
+[Unit]
+Description=Tesla Fleet Telemetry MQTT receiver
+# Replace the placeholder unit names with the host rest-timer targets.
+# Requires= starts this unit's required targets and stops this unit if a required target is stopped.
+# PartOf= propagates stop and restart from the listed targets. It does not start this unit.
+# The daytime target must Wants= this service, or the morning timer must start both.
+Requires=<daytime-rest-target>
+PartOf=<daytime-rest-target>
+After=<daytime-rest-target>
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/npx tesla-fleet-mcp
+Restart=on-failure
+
+[Install]
+WantedBy=<daytime-rest-target>

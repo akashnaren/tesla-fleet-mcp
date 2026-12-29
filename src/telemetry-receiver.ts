@@ -21,7 +21,7 @@ export function telemetryReceiverEnabled(runtime: Runtime): boolean {
   return runtime.config.telemetryReceiverEnabled;
 }
 
-export function longevityReceiveOpen(runtime: Runtime, now = new Date()): boolean {
+export function longevityReceiveOpen(runtime: Runtime, now = runtime.now()): boolean {
   return isTelemetryReceiveWindow(now, receiveScheduleFrom(runtime));
 }
 
@@ -52,8 +52,13 @@ export async function handleTelemetryPush(
     res.end(JSON.stringify({ error: "method_not_allowed" }));
     return;
   }
+  if (runtime.config.longevityEnabled && !longevityReceiveOpen(runtime)) {
+    res.writeHead(503, { "content-type": "application/json" });
+    res.end(JSON.stringify({ error: "telemetry_receive_closed" }));
+    return;
+  }
   const payload = JSON.parse(await readBody(req)) as Record<string, unknown>;
-  await ingestTelemetryPayload(runtime, payload, res, { longevityOnlyWindow: true });
+  await ingestTelemetryPayload(runtime, payload, res, { longevityOnlyWindow: !runtime.config.longevityEnabled });
 }
 
 export async function ingestTelemetryPayload(
@@ -77,6 +82,43 @@ export async function ingestTelemetryPayload(
     res.end(JSON.stringify({ error: "telemetry_receive_closed" }));
     return;
   }
+  await applyTelemetryPayload(runtime, payload, vin, receiveOpen, options.longevityOnlyWindow);
+  res.writeHead(202, { "content-type": "application/json" });
+  res.end(JSON.stringify({ ok: true, vin }));
+}
+
+export async function ingestMqttTelemetry(
+  runtime: Runtime,
+  vin: string,
+  field: string,
+  value: unknown,
+): Promise<"accepted" | "closed" | "blocked" | "ignored"> {
+  const normalized = vin.trim().toUpperCase();
+  if (!normalized) {
+    return "ignored";
+  }
+  if (runtime.config.allowedVins?.length && !runtime.config.allowedVins.includes(normalized)) {
+    return "blocked";
+  }
+  if (!longevityReceiveOpen(runtime)) {
+    return "closed";
+  }
+  const data: Record<string, unknown> = { [field]: value };
+  if (field === "Odometer" && (typeof value === "number" || typeof value === "string")) {
+    data.vehicle_state = { odometer: Number(value) };
+  }
+  await applyTelemetryPayload(runtime, { vin: normalized, data }, normalized, true, false);
+  return "accepted";
+}
+
+async function applyTelemetryPayload(
+  runtime: Runtime,
+  payload: Record<string, unknown>,
+  vin: string,
+  receiveOpen: boolean,
+  longevityOnlyWindow: boolean,
+): Promise<void> {
+  const now = runtime.now();
   const vehicle = runtime.client.peekVehicle(vin) ?? {
     id: vin,
     vehicle_id: vin,
@@ -86,8 +128,8 @@ export async function ingestTelemetryPayload(
     access_type: null,
     api_version: null,
   };
-  if (options.longevityOnlyWindow || receiveOpen) {
-    const snapshot = snapshotFromCachedResponse(vehicle, { response: payload.data ?? payload }, new Date());
+  if (longevityOnlyWindow || receiveOpen) {
+    const snapshot = snapshotFromCachedResponse(vehicle, { response: payload.data ?? payload }, now);
     if (snapshot.odometer_miles !== null) {
       runtime.callLog.rememberOdometer(
         snapshot.vin,
@@ -105,7 +147,7 @@ export async function ingestTelemetryPayload(
   budget.recordObserved(countPayloadSignals(payload));
   const store = longevityStoreFor(runtime);
   if (store && receiveOpen) {
-    const sample = parseLongevityPayload(payload, vin, new Date());
+    const sample = parseLongevityPayload(payload, vin, now);
     if (sample) {
       store.record(sample);
     }
@@ -113,8 +155,6 @@ export async function ingestTelemetryPayload(
   if (budget.shouldStopStreaming(await localUsageUsd(runtime))) {
     await stopStreamingWithoutWake(runtime);
   }
-  res.writeHead(202, { "content-type": "application/json" });
-  res.end(JSON.stringify({ ok: true, vin }));
 }
 
 export async function readTelemetryBody(req: IncomingMessage): Promise<string> {

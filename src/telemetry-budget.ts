@@ -1,5 +1,7 @@
+import { createHmac } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
+import { loadOrCreateHashKey } from "./call-friction-log.js";
 import {
   DEFAULT_BILLING_MARGIN_USD,
   DEFAULT_MONTHLY_CREDIT_USD,
@@ -76,11 +78,14 @@ export class TelemetryBudget {
   >();
   private loaded = false;
 
+  private hashKey: Buffer | undefined;
+
   constructor(
     private readonly path: string | undefined,
     private readonly signalBudget: number,
     private readonly marginUsd: number,
     private readonly now: () => Date = () => new Date(),
+    private readonly keyPath: string | undefined = undefined,
   ) {}
 
   snapshot(localUsageUsd: number): BudgetSnapshot {
@@ -129,12 +134,12 @@ export class TelemetryBudget {
   recordCreate(vins: string[], config: TelemetryConfigShape, worstCase: number, fleetSize = vins.length): void {
     this.load();
     this.rollMonth();
-    const upper = vins.map((vin) => vin.toUpperCase());
-    for (const vin of upper) {
+    const hashed = vins.map((vin) => this.hashVin(vin));
+    for (const vin of vins) {
       this.dropVin(vin);
     }
-    this.reservations.set(reservationKey(upper), {
-      vins: upper,
+    this.reservations.set(reservationKey(hashed), {
+      vins: hashed,
       worst_case_signals: worstCase,
       exp: expiryUnix(config.exp),
       fleet_size: Math.max(1, fleetSize),
@@ -149,7 +154,7 @@ export class TelemetryBudget {
     if (!stale) {
       return;
     }
-    const rewriting = new Set(vins.map((vin) => vin.toUpperCase()));
+    const rewriting = new Set(vins.map((vin) => this.hashVin(vin)));
     const missing = this.configuredVins().filter((vin) => !rewriting.has(vin));
     if (missing.length > 0) {
       throw new AppError(
@@ -162,7 +167,7 @@ export class TelemetryBudget {
 
   recordDelete(vin: string): void {
     this.load();
-    this.dropVin(vin.trim().toUpperCase());
+    this.dropVin(vin);
     this.persist();
   }
 
@@ -203,7 +208,7 @@ export class TelemetryBudget {
   }
 
   private reservedSignalsExcept(vins: string[]): number {
-    const skip = new Set(vins.map((vin) => vin.toUpperCase()));
+    const skip = new Set(vins.map((vin) => this.hashVin(vin)));
     const nowUnix = Math.floor(this.now().getTime() / 1000);
     let total = 0;
     for (const reservation of this.reservations.values()) {
@@ -219,8 +224,9 @@ export class TelemetryBudget {
   }
 
   private dropVin(vin: string): void {
+    const hashed = this.hashVin(vin);
     for (const [key, reservation] of this.reservations) {
-      reservation.vins = reservation.vins.filter((item) => item !== vin);
+      reservation.vins = reservation.vins.filter((item) => item !== hashed && item !== vin.trim().toUpperCase());
       if (reservation.vins.length === 0) {
         this.reservations.delete(key);
       }
@@ -254,7 +260,7 @@ export class TelemetryBudget {
         for (const [key, value] of Object.entries(parsed.reservations ?? {})) {
           if (value && Array.isArray(value.vins)) {
             this.reservations.set(key, {
-              vins: value.vins.map((vin) => vin.toUpperCase()),
+              vins: value.vins.map((vin) => this.normalizeStoredVin(vin)),
               worst_case_signals: Number(value.worst_case_signals) || 0,
               exp: typeof value.exp === "number" ? value.exp : null,
               fleet_size: Number(value.fleet_size) || value.vins.length,
@@ -265,6 +271,21 @@ export class TelemetryBudget {
     } catch {
       // Missing or unreadable budget files start empty.
     }
+  }
+
+  private hashVin(vin: string): string {
+    return createHmac("sha256", this.requireHashKey()).update(vin.trim().toUpperCase()).digest("hex");
+  }
+
+  private normalizeStoredVin(vin: string): string {
+    return looksLikeVin(vin) ? this.hashVin(vin) : vin.trim().toLowerCase();
+  }
+
+  private requireHashKey(): Buffer {
+    if (!this.hashKey) {
+      this.hashKey = loadOrCreateHashKey(this.keyPath);
+    }
+    return this.hashKey;
   }
 
   private persist(): void {
@@ -293,6 +314,8 @@ export function telemetryBudgetFor(runtime: Runtime): TelemetryBudget {
     runtime.config.telemetryBudgetFile,
     runtime.config.telemetrySignalBudget,
     runtime.config.telemetryBillingMarginUsd,
+    () => runtime.now(),
+    runtime.config.tokensFile ? join(dirname(runtime.config.tokensFile), "call-friction.key") : undefined,
   );
   memoryBudgets.set(runtime, created);
   return created;
@@ -445,11 +468,17 @@ export function countPayloadSignals(payload: unknown): number {
 export async function stopStreamingWithoutWake(runtime: Runtime): Promise<string[]> {
   const budget = telemetryBudgetFor(runtime);
   const stopped: string[] = [];
-  for (const vin of budget.configuredVins()) {
+  for (const vin of await telemetryStopVins(runtime)) {
     if (runtime.config.allowedVins?.length && !runtime.config.allowedVins.includes(vin)) {
       continue;
     }
     try {
+      const current = await runtime.client.fleetGet(
+        `/api/1/vehicles/${encodeURIComponent(vin)}/fleet_telemetry_config`,
+      );
+      if (!hasActiveTelemetryConfig(current)) {
+        continue;
+      }
       await runtime.client.fleetDelete(`/api/1/vehicles/${encodeURIComponent(vin)}/fleet_telemetry_config`);
       budget.recordDelete(vin);
       stopped.push(vin);
@@ -458,6 +487,27 @@ export async function stopStreamingWithoutWake(runtime: Runtime): Promise<string
     }
   }
   return stopped;
+}
+
+async function telemetryStopVins(runtime: Runtime): Promise<string[]> {
+  if (runtime.config.allowedVins?.length) {
+    return runtime.config.allowedVins;
+  }
+  const vehicles = await runtime.client.listVehicles();
+  return vehicles.map((vehicle) => vehicle.vin.toUpperCase());
+}
+
+export function hasActiveTelemetryConfig(data: unknown): boolean {
+  if (!data || typeof data !== "object") {
+    return false;
+  }
+  const record = data as Record<string, unknown>;
+  const response = record.response && typeof record.response === "object" ? (record.response as Record<string, unknown>) : record;
+  const config = response.config;
+  if (config && typeof config === "object" && !Array.isArray(config)) {
+    return Object.keys(config as Record<string, unknown>).length > 0;
+  }
+  return response.synced === true;
 }
 
 function fieldWorstCase(field: TelemetryFieldConfig, horizonSeconds: number): number {
@@ -501,7 +551,11 @@ function positiveNumber(value: unknown): number | undefined {
 }
 
 function reservationKey(vins: string[]): string {
-  return [...vins].map((vin) => vin.toUpperCase()).sort().join(",");
+  return [...vins].sort().join(",");
+}
+
+function looksLikeVin(value: string): boolean {
+  return /^[A-HJ-NPR-Z0-9]{17}$/.test(value.trim().toUpperCase());
 }
 
 export { FLEET_API_PRICES_USD };

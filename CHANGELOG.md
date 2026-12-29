@@ -4,7 +4,7 @@
 
 ### Added
 
-- Optional longevity telemetry, off unless `TESLA_LONGEVITY=1`. Configured fields and intervals stay under a 374,999-signal monthly cap sized for 24 hours a day and 31 days. The mTLS ingest listener accepts samples from 7 AM to 8 PM in the configured zone.
+- Optional longevity telemetry, off unless `TESLA_LONGEVITY=1`. Configured fields and intervals stay under a 374,999-signal monthly cap sized for 24 hours a day and 31 days. Cars terminate mTLS on the pinned `tesla/fleet-telemetry` server. This process subscribes to the local MQTT hop from 7 AM to 8 PM Pacific.
 
 ### Fixed
 

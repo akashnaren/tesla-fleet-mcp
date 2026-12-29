@@ -1,0 +1,15 @@
+[Unit]
+Description=Tesla Fleet Telemetry compose stack
+Requires=<daytime-rest-target>
+PartOf=<daytime-rest-target>
+After=<daytime-rest-target>
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=<repo-directory>
+ExecStart=/usr/bin/docker compose --profile longevity up -d
+ExecStop=/usr/bin/docker compose --profile longevity stop mosquitto fleet-telemetry
+
+[Install]
+WantedBy=<daytime-rest-target>

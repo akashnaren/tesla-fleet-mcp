@@ -85,6 +85,10 @@ export interface AppConfig {
   telemetryReceiveStartHour: number;
   telemetryReceiveEndHour: number;
   telemetryReceiveTimeZone: string;
+  telemetryMqttUrl: string | undefined;
+  telemetryMqttUsername: string | undefined;
+  telemetryMqttPassword: string | undefined;
+  telemetryMqttTopicBase: string;
   telemetryMtlsEnabled: boolean;
   telemetryMtlsPort: number;
   telemetryMtlsBind: string;

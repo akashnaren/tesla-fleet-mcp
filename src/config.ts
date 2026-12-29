@@ -19,6 +19,7 @@ import {
   DEFAULT_RECEIVE_END_HOUR,
   DEFAULT_RECEIVE_START_HOUR,
   DEFAULT_RECEIVE_TIME_ZONE,
+  validateReceiveSchedule,
 } from "./telemetry-schedule.js";
 import { AppError, type AppConfig } from "./types.js";
 import { loadXdgConfig, xdgConfigToEnv } from "./xdg-config.js";
@@ -46,6 +47,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   }
   env = merged;
   const region = parseRegion(env.TESLA_REGION);
+  const receiveStartHour = parseHour(env.TESLA_TELEMETRY_RECEIVE_START_HOUR, DEFAULT_RECEIVE_START_HOUR, 0, 23);
+  const receiveEndHour = parseHour(env.TESLA_TELEMETRY_RECEIVE_END_HOUR, DEFAULT_RECEIVE_END_HOUR, 1, 24);
+  const receiveTimeZone = optional(env.TESLA_TELEMETRY_RECEIVE_TZ) ?? DEFAULT_RECEIVE_TIME_ZONE;
+  validateReceiveSchedule({
+    startHour: receiveStartHour,
+    endHour: receiveEndHour,
+    timeZone: receiveTimeZone,
+  });
   const transportRaw = (env.MCP_TRANSPORT ?? "stdio").trim().toLowerCase();
   const transport = transportRaw === "http" ? "http" : "stdio";
   const port = Number.parseInt(env.PORT ?? "3000", 10);
@@ -106,9 +115,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       parsePositiveInt(env.TESLA_TELEMETRY_SIGNAL_BUDGET, DEFAULT_SIGNAL_BUDGET),
     ),
     telemetryBillingMarginUsd: parseNonNegativeNumber(env.TESLA_TELEMETRY_BILLING_MARGIN_USD, DEFAULT_BILLING_MARGIN_USD),
-    telemetryReceiveStartHour: parseHour(env.TESLA_TELEMETRY_RECEIVE_START_HOUR, DEFAULT_RECEIVE_START_HOUR, 0, 23),
-    telemetryReceiveEndHour: parseHour(env.TESLA_TELEMETRY_RECEIVE_END_HOUR, DEFAULT_RECEIVE_END_HOUR, 1, 24),
-    telemetryReceiveTimeZone: optional(env.TESLA_TELEMETRY_RECEIVE_TZ) ?? DEFAULT_RECEIVE_TIME_ZONE,
+    telemetryReceiveStartHour: receiveStartHour,
+    telemetryReceiveEndHour: receiveEndHour,
+    telemetryReceiveTimeZone: receiveTimeZone,
+    telemetryMqttUrl: optional(env.TESLA_TELEMETRY_MQTT_URL),
+    telemetryMqttUsername: optional(env.TESLA_TELEMETRY_MQTT_USERNAME),
+    telemetryMqttPassword: optional(env.TESLA_TELEMETRY_MQTT_PASSWORD),
+    telemetryMqttTopicBase: optional(env.TESLA_TELEMETRY_MQTT_TOPIC_BASE) ?? "telemetry",
     telemetryMtlsEnabled: envFlag(env.TESLA_TELEMETRY_MTLS),
     telemetryMtlsPort: parsePositiveInt(env.TESLA_TELEMETRY_MTLS_PORT, 8443),
     telemetryMtlsBind: optional(env.TESLA_TELEMETRY_MTLS_BIND) ?? "127.0.0.1",

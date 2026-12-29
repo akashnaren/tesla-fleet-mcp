@@ -19,14 +19,8 @@ export const LONGEVITY_CONFIG_FIELDS = [
   "TpmsPressureRr",
 ] as const;
 
-/** Extra decoded fields kept when a payload already contains them. They are not added to the billed config. */
-export const LONGEVITY_FIELDS = [
-  ...LONGEVITY_CONFIG_FIELDS,
-  "BatteryLevel",
-  "EnergyRemaining",
-  "Gear",
-  "ChargeState",
-] as const;
+/** Stored longevity fields. Extra decoded fields outside this set are dropped. */
+export const LONGEVITY_FIELDS = [...LONGEVITY_CONFIG_FIELDS] as const;
 
 export type LongevityField = (typeof LONGEVITY_FIELDS)[number];
 
@@ -87,7 +81,7 @@ export function summarizeLongevity(vin: string, samples: LongevitySample[]): Lon
     latest,
     brick_voltage_imbalance: brickMax !== null && brickMin !== null ? brickMax - brickMin : null,
     phantom_drain_soc: parked?.socDrop ?? null,
-    phantom_drain_kwh: parked?.kwhDrop ?? null,
+    phantom_drain_kwh: null,
     limits: {
       per_cell_voltage: false,
       per_brick_map: false,
@@ -114,24 +108,20 @@ function parkedSocWindow(samples: LongevitySample[]): { socDrop: number; kwhDrop
   if (startOdo !== null && endOdo !== null && endOdo > startOdo) {
     return undefined;
   }
-  const startKwh = numberField(first.fields.EnergyRemaining);
-  const endKwh = numberField(last.fields.EnergyRemaining);
   return {
     socDrop: Math.max(0, startSoc - endSoc),
-    kwhDrop: startKwh !== null && endKwh !== null ? Math.max(0, startKwh - endKwh) : null,
+    kwhDrop: null,
   };
 }
 
 function isParkedNotCharging(sample: LongevitySample): boolean {
-  const gear = sample.fields.Gear;
-  const parkedGear = gear === undefined || gear === "ShiftStateP" || gear === "P" || gear === 0;
-  const charge = String(sample.fields.DetailedChargeState ?? sample.fields.ChargeState ?? "");
+  const charge = String(sample.fields.DetailedChargeState ?? "");
   const charging = /charg/i.test(charge) && !/disconnect|stopped|complete|idle/i.test(charge);
-  return parkedGear && !charging;
+  return !charging;
 }
 
 function socOf(sample: LongevitySample): number | null {
-  return numberField(sample.fields.Soc) ?? numberField(sample.fields.BatteryLevel);
+  return numberField(sample.fields.Soc);
 }
 
 function extractFieldMap(payload: Record<string, unknown>): Record<string, unknown> {

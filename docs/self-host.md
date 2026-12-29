@@ -346,7 +346,9 @@ Optional. Off unless `TESLA_LONGEVITY=1`. Existing installs need no new env vars
 
 Tesla Fleet Telemetry can stream pack thermistor min/max, brick voltage min/max, drive-unit stator temperatures, charge state, cable type, usable SoC, odometer, and TPMS. Those pack, brick, and motor fields are not in `vehicle_data` or `vehicle_data_cached`.
 
-Cars speak mTLS to a public telemetry hostname. This repo's public ingest is `TESLA_TELEMETRY_MTLS=1`. That listener requires a client certificate chained to `TESLA_TELEMETRY_CLIENT_CA` and serves only `POST /telemetry`. It does not serve MCP, health, or bearer JSON. The older `TESLA_TELEMETRY_RECEIVER` JSON push stays off by default and is for a loopback dispatcher, not for cars.
+Cars speak protobuf over mTLS WebSocket to Tesla's official `tesla/fleet-telemetry` server. That public hop terminates the vehicle client certificate. The reference server then publishes each field as JSON on MQTT topic `telemetry/<VIN>/v/<field>`. Mosquitto listens only on the internal Compose network, with no published port. This MCP process subscribes to that local hop. The car-to-reference-server hop needs mTLS. The reference-server-to-receiver hop is local and unexposed.
+
+The Compose `longevity` profile starts the pinned reference server and broker. The default stack is unchanged. Broker passwords are supplied at deploy time and are not stored in the repo. The older `TESLA_TELEMETRY_RECEIVER` JSON push stays off by default. It is not the car protocol. When longevity is on, that bearer path returns 503 outside the receive window.
 
 Read local history from `tesla://vehicles/longevity`. Results honor `TESLA_ALLOWED_VINS` and per-client allowlists.
 
@@ -354,7 +356,7 @@ Deploy steps, hostname options, partner registration, and virtual-key pairing fo
 
 ## Receive window
 
-The longevity receiver accepts samples from 7 AM up to 8 PM in `TESLA_TELEMETRY_RECEIVE_TZ` (default `America/Los_Angeles`, DST-aware). That window is the inverse of the 8 PM–7 AM rest window used by SQLite maintenance. Override the hours with `TESLA_TELEMETRY_RECEIVE_START_HOUR` and `TESLA_TELEMETRY_RECEIVE_END_HOUR`. Payloads that arrive while the window is closed are dropped.
+The longevity receiver accepts samples from 7 AM up to 8 PM `America/Los_Angeles`, DST-aware. That window is the inverse of the 8 PM–7 AM rest window used by SQLite maintenance (`isPacificRestWindow`). Startup refuses a wrapped range, equal hours, a 24-hour range, a bad time zone, or any zone other than `America/Los_Angeles`. Payloads that arrive while the window is closed are dropped. When longevity is on, the bearer receiver returns 503 outside the window.
 
 Dropping a payload does not by itself decide the Tesla bill. See the billing section.
 
@@ -368,6 +370,8 @@ When longevity is on, `fleet_telemetry_config_create` accepts only this field se
 - Charge state and type: `DetailedChargeState`, `ChargingCableType`, `FastChargerPresent`
 - `Soc`, `Odometer`
 - TPMS: `TpmsPressureFl`, `TpmsPressureFr`, `TpmsPressureRl`, `TpmsPressureRr`
+
+Each stored sample also keeps `recorded_at`. Extra decoded fields such as `BatteryLevel`, `EnergyRemaining`, `Gear`, and `ChargeState` are dropped.
 
 `include_fields`, `resend_interval_seconds`, and `alert_types` are refused. The preferred interval is 60 seconds. If the worst-case monthly count for every allowed car would reach the signal cap, the server raises `interval_seconds` until the worst case stays under the cap. It does not assume a value rarely changes.
 
@@ -395,11 +399,11 @@ Tesla's public docs do not say that an unreachable receiver pauses the bill. A s
 
 A Tesla engineer wrote on [fleet-telemetry issue 246](https://github.com/teslamotors/fleet-telemetry/issues/246) that if the vehicle sleeps before it reconnects, buffered messages are not sent and are not billed. That comment is not in the Fleet API reference. The safe reading is: expect a bill for anything the car delivers after the receiver returns, including the overnight buffer, and do not treat the closed window as a billing stop.
 
-The code cap limits fields and intervals for a 24-hour, 31-day worst case. Longevity creates refuse `delivery_policy`, `resend_interval_seconds`, and `include_fields`, so this server does not ask cars to resend unacknowledged data or to attach extra fields. If `TESLA_ALLOWED_VINS` grows after a car was configured, the next create must include every car this server already configured, in one call, so each interval matches the new fleet size. A create that updates only the new car is refused. Configs created outside this server are not visible to the reservation file. Observed ingest at 90% of the cap deletes configs this server created, without `wake_up`. A sleeping car may keep an old config until it next connects.
+The code cap limits fields and intervals for a 24-hour, 31-day worst case. Longevity creates refuse `delivery_policy`, `resend_interval_seconds`, and `include_fields`, so this server does not ask cars to resend unacknowledged data or to attach extra fields. If `TESLA_ALLOWED_VINS` grows after a car was configured, the next create must include every car this server already configured, in one call, so each interval matches the new fleet size. A create that updates only the new car is refused. `telemetry-budget.json` stores VINs as HMAC-SHA256, including when longevity is off. `fleet_telemetry_config_create` still applies the monthly budget when longevity is off. Observed ingest at 90% of the cap reads `fleet_telemetry_config` for every allowed VIN, without `wake_up`, and deletes every active config, including a config created outside this server. A sleeping car may keep an old config until it next connects.
 
 ## Per-cell and related limits
 
-Tesla does not publish per-cell voltages. Brick min/max are the finest voltage signals. There is no full brick map and no dedicated phantom-drain field. Phantom drain is the drop in parked `Soc` (or `BatteryLevel`) while charge state is not charging and odometer has not increased. `EnergyRemaining` is used for a kWh drop only when a payload already contains it. Drive-unit temperature here is stator temperature. Front and rear-left/rear-right stator fields are absent on cars that do not have those drive units.
+Tesla does not publish per-cell voltages. Brick min/max are the finest voltage signals. There is no full brick map and no dedicated phantom-drain field. Phantom drain is the drop in parked `Soc` while `DetailedChargeState` is not charging and odometer has not increased. Drive-unit temperature here is stator temperature. Front and rear-left/rear-right stator fields are absent on cars that do not have those drive units.
 
 ## SQLite
 
@@ -414,7 +418,7 @@ Nothing in this runbook has been executed against a vehicle or a host.
 ### What must stay true
 
 - Longevity stays off until `TESLA_LONGEVITY=1`.
-- The public telemetry port accepts only TLS clients that present a certificate chained to the configured CA. MCP, `/healthz`, and bearer `/telemetry` stay off that port.
+- The public telemetry port is `tesla/fleet-telemetry`. It accepts vehicle mTLS. MCP, `/healthz`, bearer `/telemetry`, and Mosquitto stay off that port.
 - `TESLA_ALLOWED_VINS` lists every car that may stream.
 - Config create goes through `tesla-http-proxy` so the payload is signed.
 - Do not call `wake_up` to start streaming.
@@ -423,7 +427,7 @@ Nothing in this runbook has been executed against a vehicle or a host.
 
 Cars open a WebSocket and present a Tesla client certificate. The terminator must see that client certificate. Tailscale Funnel and a standard Cloudflare Tunnel terminate TLS on their edge, so the vehicle certificate never reaches the telemetry server. Do not use those for this port.
 
-Tesla's official `fleet-telemetry` server is mTLS-only and already trusts Tesla's production vehicle CA. This MCP mTLS listener is the smaller ingest port: set `TESLA_TELEMETRY_CLIENT_CA` to the CA that signs the client certificates you intend to accept. For a car-facing deployment, that CA is Tesla's vehicle CA, or the official server terminates mTLS and a local client certificate is used only on loopback.
+Tesla's official `fleet-telemetry` server is mTLS-only and already trusts Tesla's production vehicle CA. Point the public hostname at that server. Do not point cars at this MCP process.
 
 Options that can carry raw TCP to the telemetry process:
 
@@ -448,29 +452,28 @@ All optional. Existing installs can ignore them.
 | `TESLA_TELEMETRY_BUDGET_FILE` | beside the token file | Local reservation file. |
 | `TESLA_TELEMETRY_RECEIVE_START_HOUR` | `7` | Inclusive start hour in the receive time zone. |
 | `TESLA_TELEMETRY_RECEIVE_END_HOUR` | `20` | Exclusive end hour. `20` means the window closes at 8 PM. |
-| `TESLA_TELEMETRY_RECEIVE_TZ` | `America/Los_Angeles` | DST-aware zone for the receive window. |
-| `TESLA_TELEMETRY_MTLS` | off | Starts the client-certificate ingest listener. |
-| `TESLA_TELEMETRY_MTLS_PORT` | `8443` | mTLS listen port. |
-| `TESLA_TELEMETRY_MTLS_BIND` | `127.0.0.1` | Bind address. Publish only this listener if cars must reach it. |
-| `TESLA_TELEMETRY_TLS_CERT` | unset | Server certificate PEM. |
-| `TESLA_TELEMETRY_TLS_KEY` | unset | Server key PEM. |
-| `TESLA_TELEMETRY_CLIENT_CA` | unset | CA PEM used to verify client certificates. |
+| `TESLA_TELEMETRY_RECEIVE_TZ` | `America/Los_Angeles` | Must stay `America/Los_Angeles`. Other values refuse startup. |
+| `TESLA_TELEMETRY_MQTT_URL` | unset | Local broker URL, for example `mqtt://mosquitto:1883`. |
+| `TESLA_TELEMETRY_MQTT_USERNAME` | unset | Subscriber username. Use `mcp-receiver`. |
+| `TESLA_TELEMETRY_MQTT_PASSWORD` | unset | Subscriber password supplied at deploy time. |
+| `TESLA_TELEMETRY_MQTT_TOPIC_BASE` | `telemetry` | MQTT topic base used by the reference server. |
 
-`TESLA_TELEMETRY_RECEIVER` and `TESLA_TELEMETRY_TOKEN` remain the existing loopback JSON receiver. Do not publish that bearer port.
+`TESLA_TELEMETRY_RECEIVER` and `TESLA_TELEMETRY_TOKEN` remain the existing loopback JSON receiver. Do not publish that bearer port. The JSON mTLS listener is disabled.
 
 ### Receive hours and the host rest timers
 
-The default receive window is 7 AM–8 PM in the configured zone. SQLite maintenance still treats 8 PM–7 AM as the rest window.
+The receive window is 7 AM–8 PM Pacific, the inverse of the rest window. SQLite maintenance still treats 8 PM–7 AM as the rest window.
 
-If the host already stops services overnight, hook the telemetry receiver unit to those same timers so a schedule change moves both. Do not guess unit names.
+If the host already stops services overnight, hook the telemetry units to those same timers. Do not guess unit names. Templates are in `deploy/systemd/`.
+
+`Requires=` starts the listed units and stops this unit if a required unit is stopped. `PartOf=` propagates stop and restart only. It does not start this unit when the other unit starts. Starting the receiver at 7 AM needs the daytime target to `Wants=` the receiver, or the morning timer to start both.
 
 1. List timers: `systemctl list-timers --all`
 2. List services: `systemctl list-units --type=service --all`
-3. Identify the existing rest timer and the service it already stops and starts. Call them `<rest-stop-timer>`, `<rest-start-timer>`, and `<existing-rest-service>`.
-4. Create a receiver unit `<telemetry-receiver-service>` that starts the mTLS listener. Leave it disabled until the certificates exist.
-5. Add the receiver unit to the same stop action the rest timer already uses for `<existing-rest-service>`, and to the same start action the morning timer already uses.
-6. Set `TESLA_TELEMETRY_RECEIVE_START_HOUR` and `TESLA_TELEMETRY_RECEIVE_END_HOUR` to the hours those timers actually use, so the in-process window matches the unit.
-7. Confirm with `systemctl cat <rest-stop-timer>` and `systemctl cat <telemetry-receiver-service>` before enabling anything.
+3. Identify the existing rest timer and the service it already stops and starts. Call them `<rest-stop-timer>`, `<rest-start-timer>`, and `<existing-rest-service>`. Call the daytime target `<daytime-rest-target>`.
+4. Copy the templates and replace `<daytime-rest-target>` and `<repo-directory>`. Leave them disabled until certificates and broker passwords exist.
+5. Bind the receiver and compose stack to the same stop action the rest timer already uses, and to the same start action the morning timer already uses.
+6. Confirm with `systemctl cat <rest-stop-timer>` and `systemctl cat <telemetry-receiver-service>` before enabling anything.
 
 The in-process window still drops samples if the process is up outside those hours.
 
@@ -499,6 +502,6 @@ Fleet Telemetry config is refused with `missing_key` until the key is on that ca
 
 ### After the key is on the car
 
-1. Start the mTLS listener only during the receive window.
+1. Start `tesla/fleet-telemetry`, Mosquitto, and the MQTT subscriber only during the receive window.
 2. Call `fleet_telemetry_config_create` with the longevity field set. The server raises the interval if 60 seconds would breach the cap.
 3. Read `tesla://vehicles/longevity`. Do not wake the car to fill gaps.
