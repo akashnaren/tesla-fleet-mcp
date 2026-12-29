@@ -25,7 +25,7 @@ const HINTS: Record<string, string> = {
   live_read_cap: "Wait for the next UTC day or use a cached read.",
   invalid_vin: "Pass a 17-character VIN.",
   partner_domain_required: "Pass domain or set TESLA_PARTNER_DOMAIN.",
-  missing_scope: "Re-authorize with the required Tesla scope, then retry. Do not repeat the same call.",
+  missing_scope: "Re-authorize with tesla-fleet-mcp auth url or scripts/print-authorize-url.mjs, then retry.",
   service_data_empty: "Tesla returned an empty service_data body. Retry later or use service_history.",
   service_visit_not_found: "Pass a service_visit_id from service_history for this VIN.",
   service_history_forbidden: "Tesla has no ownership start date for this vehicle, so service history is unavailable.",

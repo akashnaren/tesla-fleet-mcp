@@ -10,7 +10,7 @@ The server registers 141 tools. Version 1.5.1 adds a redacted call-friction log 
 | `get_vehicle_data` | Live `vehicle_data` while online. Compact JSON by default; `raw: true` returns the full payload | No | Yes |
 | `get_vehicle_location` | Live `vehicle_data` with `location_data` | No | Yes |
 
-A snapshot is fresh only when Tesla telemetry timestamps are at most `TESLA_FRESH_MAX_AGE_MS` old (default 2 minutes). `age_ms` and `stale` use the oldest charge, climate, gui, or vehicle-state timestamp. `cache_age_ms` is the local cache-record age. `tpms_timestamp` is the oldest TPMS last-seen time when Tesla includes it. Tesla `vehicle_data_cached` often omits odometer; cached and snapshot reads then reuse the last live odometer from the local SQLite store. The server never wakes a car automatically or on a schedule.
+A snapshot is fresh only when Tesla telemetry timestamps are at most `TESLA_FRESH_MAX_AGE_MS` old (default 2 minutes). `age_ms` and `stale` use the oldest charge, climate, gui, or vehicle-state timestamp. `cache_age_ms` is the local cache-record age. Snapshots also expose `tpms_last_seen_pressure_time_fl`, `tpms_last_seen_pressure_time_fr`, `tpms_last_seen_pressure_time_rl`, and `tpms_last_seen_pressure_time_rr` when Tesla includes them. `tpms_timestamp` is the oldest of those last-seen times. Tesla `vehicle_data_cached` often omits odometer; cached and snapshot reads then reuse the last live odometer from the local SQLite store and report `odometer_recorded_at` plus `odometer_age_ms`. The server never wakes a car automatically or on a schedule.
 
 `GET /api/1/vehicles` and `vehicle_data_cached` are not billed. Live `vehicle_data`, commands, and wakes are billed. `TESLA_LIVE_READ_DAILY_CAP` defaults to 20 live reads per UTC day.
 
@@ -30,4 +30,4 @@ Pass `vehicle` or `vin` as a VIN, nickname, or display name. If omitted, the cli
 - `get_call_friction_log` returns redacted call rows: server, tool, args hash, attempt index, error class, empty flag, and duration. Raw arguments are never stored.
 - `service_data` is `GET /api/1/vehicles/{vin}/service_data`. An empty Tesla body returns `service_data_empty`.
 - `service_history_visit` needs a `service_visit_id` from `service_history`. Other IDs return `service_visit_not_found`. Tesla returns 403 when it has no ownership start date.
-- `vehicle_specs` needs a partner token with `vehicle_specs`. Charging tools need `vehicle_charging_cmds`. A missing scope returns `missing_scope` without retrying.
+- `vehicle_specs` needs a partner token with `vehicle_specs`. Charging tools need `vehicle_charging_cmds`. A missing scope returns `missing_scope` without retrying. Re-consent with `tesla-fleet-mcp auth url` or `node scripts/print-authorize-url.mjs`. Enable Vehicle Charging Management on the Tesla developer app first.

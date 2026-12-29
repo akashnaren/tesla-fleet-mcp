@@ -5,8 +5,9 @@ The helper CLI prints the Tesla authorize URL, exchanges a callback code, refres
 ```bash
 npm ci
 
-# Print the Tesla authorize URL
+# Print the Tesla authorize URL, including vehicle_charging_cmds
 npx tesla-fleet-mcp auth url --redirect-uri http://localhost:8765/callback
+node scripts/print-authorize-url.mjs --redirect-uri http://localhost:8765/callback
 
 # Exchange the callback code. Writes TESLA_TOKENS_FILE and does not print the refresh token.
 npx tesla-fleet-mcp auth exchange --code "$CODE" --redirect-uri http://localhost:8765/callback
@@ -19,6 +20,8 @@ npx tesla-fleet-mcp auth pair --domain example.com
 ```
 
 `--redirect-uri` must exactly match a redirect URI registered on the Tesla developer application. Tesla rejects an unregistered value with `The 'redirect_uri' supplied is not registered for this 'client_id'.` The CLI default and the examples above use the loopback URI `http://localhost:8765/callback`. Register that exact URI on the Tesla app before using the default, or pass the callback URI you registered.
+
+The authorize URL requests `vehicle_charging_cmds` and sets `prompt_missing_scopes=true` so an existing grant can add that scope. Tesla also requires Vehicle Charging Management to be enabled on the developer application under API & Scopes; application scope changes can take up to 10 minutes. `auth url` and `scripts/print-authorize-url.mjs` print the URL, state, and requested scopes. They never print tokens or the client secret. Charging history, invoice, sessions, and `get_charging_summary` stay read-only. The same scope also covers charging location and start/stop/schedule commands, which still need `confirm: true`, and `TESLA_READ_ONLY=1` still blocks those writes.
 
 Refresh tokens are single-use. Set `TESLA_TOKENS_FILE` so rotated tokens survive process restarts. Keep one running instance per token file so two processes cannot rotate the same refresh token. `auth exchange` writes that file and does not print the refresh token. If the file already exists, exchange refuses to overwrite it unless you pass `--replace` for a deliberate new login.
 

@@ -4,7 +4,7 @@ import { redactText } from "../redact.js";
 import { AppError, type AppConfig, type TokenSet } from "../types.js";
 import { isAccessTokenFresh, type TokenStore } from "./token-store.js";
 
-export const DEFAULT_SCOPES = [
+export const DEFAULT_SCOPE_LIST = [
   "openid",
   "offline_access",
   "user_data",
@@ -14,7 +14,25 @@ export const DEFAULT_SCOPES = [
   "vehicle_charging_cmds",
   "energy_device_data",
   "energy_cmds",
-].join(" ");
+] as const;
+
+export const DEFAULT_SCOPES = DEFAULT_SCOPE_LIST.join(" ");
+
+export function buildAuthorizeUrl(input: {
+  clientId: string;
+  redirectUri: string;
+  state: string;
+  scopes?: string;
+}): string {
+  const url = new URL(AUTHORIZE_URL);
+  url.searchParams.set("response_type", "code");
+  url.searchParams.set("client_id", input.clientId);
+  url.searchParams.set("redirect_uri", input.redirectUri);
+  url.searchParams.set("scope", input.scopes ?? DEFAULT_SCOPES);
+  url.searchParams.set("state", input.state);
+  url.searchParams.set("prompt_missing_scopes", "true");
+  return url.toString();
+}
 
 interface TokenResponse {
   access_token?: string;
@@ -54,14 +72,12 @@ export class OAuthClient {
     if (!this.config.clientId) {
       throw new AppError("missing_client_id", "TESLA_CLIENT_ID is required to start OAuth.");
     }
-    const url = new URL(AUTHORIZE_URL);
-    url.searchParams.set("response_type", "code");
-    url.searchParams.set("client_id", this.config.clientId);
-    url.searchParams.set("redirect_uri", redirectUri);
-    url.searchParams.set("scope", scopes);
-    url.searchParams.set("state", state);
-    url.searchParams.set("prompt_missing_scopes", "true");
-    return url.toString();
+    return buildAuthorizeUrl({
+      clientId: this.config.clientId,
+      redirectUri,
+      state,
+      scopes,
+    });
   }
 
   pairingUrl(domain: string): string {

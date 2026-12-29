@@ -21,6 +21,10 @@ export interface VehicleSnapshot {
   source: "vehicle_data_cached";
   block_timestamps: Record<CachedBlockName, number | null>;
   tpms_timestamp: number | null;
+  tpms_last_seen_pressure_time_fl: number | null;
+  tpms_last_seen_pressure_time_fr: number | null;
+  tpms_last_seen_pressure_time_rl: number | null;
+  tpms_last_seen_pressure_time_rr: number | null;
   charge_state: unknown;
   climate_state: unknown;
   gui_settings: unknown;
@@ -29,15 +33,23 @@ export interface VehicleSnapshot {
   charging_state: unknown;
   odometer_miles: number | null;
   odometer_source: "cached" | "last_live" | null;
+  odometer_recorded_at: string | null;
   error: { code: string; message: string } | null;
 }
 
 export interface ServedSnapshot extends VehicleSnapshot {
   age_ms: number;
   cache_age_ms: number;
+  odometer_age_ms: number | null;
   stale: boolean;
   cadence_ms: number;
   units: LabeledUnits;
+}
+
+export interface LastOdometerReading {
+  miles: number;
+  recorded_at: string;
+  source?: string;
 }
 
 const DEFAULT_SNAPSHOT_MAX = 64;
@@ -50,14 +62,14 @@ export class SnapshotStore {
   private readonly snapshots = new Map<string, VehicleSnapshot>();
   private loaded = false;
   private writeChain: Promise<void> = Promise.resolve();
-  private lastOdometer: ((vin: string) => { miles: number; recorded_at: string } | undefined) | undefined;
+  private lastOdometer: ((vin: string) => LastOdometerReading | undefined) | undefined;
 
   constructor(
     private readonly maxEntries = DEFAULT_SNAPSHOT_MAX,
     private readonly path?: string,
   ) {}
 
-  setOdometerLookup(lookup: (vin: string) => { miles: number; recorded_at: string } | undefined): void {
+  setOdometerLookup(lookup: (vin: string) => LastOdometerReading | undefined): void {
     this.lastOdometer = lookup;
   }
 
@@ -152,6 +164,7 @@ export function snapshotFromCachedResponse(
   const charge = asRecord(record.charge_state);
   const vehicleState = asRecord(record.vehicle_state);
   const tpmsTimestamp = tpmsTimestampFromVehicleState(vehicleState);
+  const tpmsTimes = tpmsLastSeenFromVehicleState(vehicleState);
   const odometer = numberOrNull(vehicleState?.odometer);
   return {
     vin: vehicle.vin,
@@ -167,6 +180,7 @@ export function snapshotFromCachedResponse(
       tpms: tpmsTimestamp,
     },
     tpms_timestamp: tpmsTimestamp,
+    ...tpmsTimes,
     charge_state: record.charge_state ?? null,
     climate_state: record.climate_state ?? null,
     gui_settings: record.gui_settings ?? null,
@@ -175,6 +189,7 @@ export function snapshotFromCachedResponse(
     charging_state: charge?.charging_state ?? null,
     odometer_miles: odometer,
     odometer_source: odometer === null ? null : "cached",
+    odometer_recorded_at: odometer === null ? null : fetchedAt.toISOString(),
     error: null,
   };
 }
@@ -199,6 +214,10 @@ export function snapshotFromError(
       tpms: null,
     },
     tpms_timestamp: null,
+    tpms_last_seen_pressure_time_fl: null,
+    tpms_last_seen_pressure_time_fr: null,
+    tpms_last_seen_pressure_time_rl: null,
+    tpms_last_seen_pressure_time_rr: null,
     charge_state: null,
     climate_state: null,
     gui_settings: null,
@@ -207,6 +226,7 @@ export function snapshotFromError(
     charging_state: null,
     odometer_miles: null,
     odometer_source: null,
+    odometer_recorded_at: null,
     error: { code, message },
   };
 }
@@ -218,6 +238,7 @@ export function serveSnapshot(snapshot: VehicleSnapshot, config: AppConfig, now:
     ...normalized,
     age_ms: snapshotDataAgeMs(normalized, now),
     cache_age_ms: snapshotAgeMs(normalized.fetched_at, now),
+    odometer_age_ms: odometerAgeMs(normalized.odometer_recorded_at, now),
     stale: !snapshotDataIsFresh(normalized, config, now),
     cadence_ms: cadenceMs,
     units: labeledUnitsFromSnapshot(normalized),
@@ -226,7 +247,7 @@ export function serveSnapshot(snapshot: VehicleSnapshot, config: AppConfig, now:
 
 export function overlayLastLiveOdometer(
   snapshot: VehicleSnapshot,
-  lastLive: { miles: number; recorded_at: string } | undefined,
+  lastLive: LastOdometerReading | undefined,
 ): VehicleSnapshot {
   if (snapshot.odometer_miles != null || !lastLive) {
     return snapshot;
@@ -236,7 +257,8 @@ export function overlayLastLiveOdometer(
     ...snapshot,
     vehicle_state: { ...vehicleState, odometer: lastLive.miles },
     odometer_miles: lastLive.miles,
-    odometer_source: "last_live",
+    odometer_source: lastLive.source === "cached" ? "cached" : "last_live",
+    odometer_recorded_at: lastLive.recorded_at,
   };
 }
 
@@ -259,6 +281,7 @@ export function snapshotFingerprint(snapshot: VehicleSnapshot): string {
 function normalizeSnapshot(snapshot: VehicleSnapshot): VehicleSnapshot {
   const vehicleState = asRecord(snapshot.vehicle_state);
   const tpmsTimestamp = snapshot.tpms_timestamp ?? tpmsTimestampFromVehicleState(vehicleState);
+  const tpmsTimes = tpmsLastSeenFromVehicleState(vehicleState);
   const odometer = snapshot.odometer_miles ?? numberOrNull(vehicleState?.odometer);
   return {
     ...snapshot,
@@ -270,9 +293,39 @@ function normalizeSnapshot(snapshot: VehicleSnapshot): VehicleSnapshot {
       tpms: snapshot.block_timestamps?.tpms ?? tpmsTimestamp,
     },
     tpms_timestamp: tpmsTimestamp,
+    tpms_last_seen_pressure_time_fl: snapshot.tpms_last_seen_pressure_time_fl ?? tpmsTimes.tpms_last_seen_pressure_time_fl,
+    tpms_last_seen_pressure_time_fr: snapshot.tpms_last_seen_pressure_time_fr ?? tpmsTimes.tpms_last_seen_pressure_time_fr,
+    tpms_last_seen_pressure_time_rl: snapshot.tpms_last_seen_pressure_time_rl ?? tpmsTimes.tpms_last_seen_pressure_time_rl,
+    tpms_last_seen_pressure_time_rr: snapshot.tpms_last_seen_pressure_time_rr ?? tpmsTimes.tpms_last_seen_pressure_time_rr,
     odometer_miles: odometer,
     odometer_source: snapshot.odometer_source ?? (odometer === null ? null : "cached"),
+    odometer_recorded_at: snapshot.odometer_recorded_at ?? (odometer === null ? null : snapshot.fetched_at),
   };
+}
+
+function tpmsLastSeenFromVehicleState(vehicleState: Record<string, unknown> | undefined): {
+  tpms_last_seen_pressure_time_fl: number | null;
+  tpms_last_seen_pressure_time_fr: number | null;
+  tpms_last_seen_pressure_time_rl: number | null;
+  tpms_last_seen_pressure_time_rr: number | null;
+} {
+  return {
+    tpms_last_seen_pressure_time_fl: numberOrNull(vehicleState?.tpms_last_seen_pressure_time_fl),
+    tpms_last_seen_pressure_time_fr: numberOrNull(vehicleState?.tpms_last_seen_pressure_time_fr),
+    tpms_last_seen_pressure_time_rl: numberOrNull(vehicleState?.tpms_last_seen_pressure_time_rl),
+    tpms_last_seen_pressure_time_rr: numberOrNull(vehicleState?.tpms_last_seen_pressure_time_rr),
+  };
+}
+
+function odometerAgeMs(recordedAt: string | null, now: Date): number | null {
+  if (!recordedAt) {
+    return null;
+  }
+  const recorded = Date.parse(recordedAt);
+  if (!Number.isFinite(recorded)) {
+    return null;
+  }
+  return Math.max(0, now.getTime() - recorded);
 }
 
 export function tpmsTimestampFromVehicleState(vehicleState: Record<string, unknown> | undefined): number | null {

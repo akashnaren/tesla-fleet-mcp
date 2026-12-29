@@ -39,7 +39,11 @@ async function printLogin(runtime: Runtime, args: string[]): Promise<void> {
   const url = runtime.oauth.authorizeUrl(redirectUri, state, DEFAULT_SCOPES);
   stdout.write(`${url}\n`);
   stdout.write(`state=${state}\n`);
+  stdout.write(`scopes=${DEFAULT_SCOPES}\n`);
+  stdout.write("Re-consent uses prompt_missing_scopes=true so Tesla can add vehicle_charging_cmds.\n");
+  stdout.write("Enable Vehicle Charging Management on the Tesla developer app under API & Scopes first.\n");
   stdout.write("Open the URL, then run: tesla-fleet-mcp auth exchange --code <code> --redirect-uri <uri>\n");
+  stdout.write("This command never prints tokens or the client secret.\n");
 }
 
 async function exchange(runtime: Runtime, args: string[]): Promise<void> {
