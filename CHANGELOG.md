@@ -8,6 +8,7 @@
 
 ### Fixed
 
+- `get_charging_summary` reads Supercharger `chargingPackage.energyApplied` and `fees[].totalDue`/`currencyCode`, skips non-kWh fee usage, keeps mixed currencies separate, and pages past the first 50 history rows.
 - When longevity is on, the optional bearer ingest path refuses an empty `TESLA_ALLOWED_VINS` and never stores a VIN outside that list.
 - A failed telemetry-config delete at the 90% stop is retried with bounded backoff. The stop flag clears at 00:00 UTC on the first of the month.
 - After four failed delete attempts, the next stop round waits through a persisted cooldown from 15 minutes up to 6 hours. A timer retries the pending stop without waiting for new telemetry, including after a restart or a UTC month rollover. The stop is recorded against the month the 90% threshold was hit.

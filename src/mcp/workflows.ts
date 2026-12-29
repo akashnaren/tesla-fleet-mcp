@@ -479,45 +479,65 @@ export async function prepareDrive(runtime: Runtime, args: Record<string, unknow
   return withSnapshotWriteStatus(runtime, { ...result, readiness, woke_vehicle: false });
 }
 
+const CHARGING_HISTORY_PAGE_SIZE = 50;
+const CHARGING_HISTORY_MAX_PAGES = 20;
+
 export async function getChargingSummary(
   runtime: Runtime,
   args: { vin?: string; vehicle?: string; start_time?: string; end_time?: string },
 ): Promise<unknown> {
   const view = await loadSelectedView(runtime, args.vin ?? args.vehicle);
-  const history = await runtime.client.restrictToAllowedVehicles(
-    await runtime.client.fleetGet("/api/1/dx/charging/history", {
+  const rows: unknown[] = [];
+  let pagesFetched = 0;
+  let unfilteredCount = 0;
+  let truncated = false;
+  for (let pageNo = 1; pageNo <= CHARGING_HISTORY_MAX_PAGES; pageNo += 1) {
+    const raw = await runtime.client.fleetGet("/api/1/dx/charging/history", {
       vin: view.vehicle.vin,
       startTime: args.start_time,
       endTime: args.end_time,
-      pageNo: 1,
-      pageSize: 50,
-    }),
-    "charging",
-  );
-  const rows = chargingHistoryRows(history);
+      pageNo,
+      pageSize: CHARGING_HISTORY_PAGE_SIZE,
+    });
+    const history = await runtime.client.restrictToAllowedVehicles(raw, "charging");
+    pagesFetched += 1;
+    const rawRows = chargingHistoryRows(raw);
+    unfilteredCount += rawRows.length;
+    rows.push(...chargingHistoryRows(history));
+    if (chargingHistoryPageComplete(raw, rawRows.length, unfilteredCount, CHARGING_HISTORY_PAGE_SIZE)) {
+      break;
+    }
+    if (pageNo === CHARGING_HISTORY_MAX_PAGES) {
+      truncated = true;
+    }
+  }
   let totalKwh = 0;
-  let billed = 0;
-  let billedSeen = false;
+  const billedByCurrency = new Map<string, number>();
   for (const row of rows) {
     const record = row && typeof row === "object" ? (row as Record<string, unknown>) : {};
-    const kwh = numberField(record.energy_used ?? record.energyUsed ?? record.kwh);
+    const kwh = chargingRowEnergyKwh(record);
     if (kwh !== null) {
       totalKwh += kwh;
     }
-    const cost = chargingRowCost(record);
-    if (cost !== null) {
-      billed += cost;
-      billedSeen = true;
+    for (const fee of chargingRowFees(record)) {
+      billedByCurrency.set(fee.currency, (billedByCurrency.get(fee.currency) ?? 0) + fee.amount);
     }
   }
+  const mixed = billedByCurrency.size > 1;
+  const singleCurrency = !mixed && billedByCurrency.size === 1 ? [...billedByCurrency.keys()][0] : undefined;
+  const billed = singleCurrency !== undefined ? round1(billedByCurrency.get(singleCurrency) ?? 0) : null;
   const fields = view.fields;
   return withSnapshotWriteStatus(runtime, {
     vin: view.vehicle.vin,
     display_name: view.vehicle.display_name,
     session_count: rows.length,
     total_kwh: round1(totalKwh),
-    billed_cost: billedSeen ? round1(billed) : null,
-    estimated_cost: billedSeen ? round1(billed) : null,
+    billed_cost: billed,
+    estimated_cost: billed,
+    currency: singleCurrency && singleCurrency.length > 0 ? singleCurrency : null,
+    billed_by_currency: billedByCurrency.size > 0 ? currencyTotals(billedByCurrency) : null,
+    pages_fetched: pagesFetched,
+    truncated,
     battery_level: fields?.battery_level ?? null,
     charging_state: fields?.charging_state ?? null,
     charge_limit_soc: fields?.charge_limit_soc ?? null,
@@ -757,23 +777,131 @@ function chargingHistoryRows(page: unknown): unknown[] {
   return Array.isArray(record.data) ? record.data : [];
 }
 
-function chargingRowCost(record: Record<string, unknown>): number | null {
+function chargingHistoryPageComplete(
+  page: unknown,
+  pageRowCount: number,
+  collected: number,
+  pageSize: number,
+): boolean {
+  if (pageRowCount === 0 || pageRowCount < pageSize) {
+    return true;
+  }
+  const meta = chargingHistoryMeta(page);
+  if (meta.hasMore === false) {
+    return true;
+  }
+  return meta.total !== undefined && collected >= meta.total;
+}
+
+function chargingHistoryMeta(page: unknown): { total?: number; hasMore?: boolean } {
+  if (!page || typeof page !== "object") {
+    return {};
+  }
+  const record = page as Record<string, unknown>;
+  const nested =
+    record.response && typeof record.response === "object" && !Array.isArray(record.response)
+      ? (record.response as Record<string, unknown>)
+      : record;
+  const total = numberField(nested.totalResults ?? nested.total_results ?? nested.total ?? record.totalResults);
+  const hasMoreRaw = nested.hasMoreData ?? nested.has_more_data ?? record.hasMoreData;
+  return {
+    ...(total !== null ? { total } : {}),
+    ...(typeof hasMoreRaw === "boolean" ? { hasMore: hasMoreRaw } : {}),
+  };
+}
+
+function chargingRowEnergyKwh(record: Record<string, unknown>): number | null {
+  const packaged = chargingPackageEnergy(record);
+  if (packaged !== null) {
+    return packaged;
+  }
+  const topLevel = numberField(record.energy_used ?? record.energyUsed ?? record.kwh);
+  if (topLevel !== null) {
+    return topLevel;
+  }
+  return chargingFeeEnergyKwh(record);
+}
+
+function chargingPackageEnergy(record: Record<string, unknown>): number | null {
+  const pack = record.chargingPackage ?? record.charging_package;
+  if (!pack || typeof pack !== "object" || Array.isArray(pack)) {
+    return null;
+  }
+  const nested = pack as Record<string, unknown>;
+  return numberField(nested.energyApplied ?? nested.energy_applied);
+}
+
+function chargingFeeEnergyKwh(record: Record<string, unknown>): number | null {
+  const fees = record.fees;
+  if (!Array.isArray(fees)) {
+    return null;
+  }
+  let total = 0;
+  let seen = false;
+  for (const fee of fees) {
+    if (!fee || typeof fee !== "object") {
+      continue;
+    }
+    const item = fee as Record<string, unknown>;
+    if (!isChargingEnergyFee(item)) {
+      continue;
+    }
+    const usage = numberField(item.usageBase ?? item.usage_base ?? item.usage);
+    if (usage !== null) {
+      total += usage;
+      seen = true;
+    }
+  }
+  return seen ? total : null;
+}
+
+function isChargingEnergyFee(fee: Record<string, unknown>): boolean {
+  const feeType = stringField(fee.feeType ?? fee.fee_type).toUpperCase();
+  const uom = stringField(fee.uom ?? fee.unit ?? fee.unitOfMeasure).toLowerCase();
+  if (feeType && feeType !== "CHARGING") {
+    return false;
+  }
+  if (uom && uom !== "kwh") {
+    return false;
+  }
+  return feeType === "CHARGING" || uom === "kwh";
+}
+
+function chargingRowFees(record: Record<string, unknown>): Array<{ amount: number; currency: string }> {
   const fees = record.fees;
   if (Array.isArray(fees)) {
-    let total = 0;
-    let seen = false;
+    const collected: Array<{ amount: number; currency: string }> = [];
     for (const fee of fees) {
-      if (fee && typeof fee === "object") {
-        const due = numberField((fee as Record<string, unknown>).total_due ?? (fee as Record<string, unknown>).amount);
-        if (due !== null) {
-          total += due;
-          seen = true;
-        }
+      if (!fee || typeof fee !== "object") {
+        continue;
+      }
+      const item = fee as Record<string, unknown>;
+      const due = numberField(
+        item.totalDue ?? item.total_due ?? item.amountDue ?? item.amount_due ?? item.amount,
+      );
+      if (due !== null) {
+        collected.push({ amount: due, currency: stringField(item.currencyCode ?? item.currency_code ?? item.currency) });
       }
     }
-    return seen ? total : null;
+    return collected;
   }
-  return numberField(record.cost ?? record.total_due ?? record.billed_cost);
+  const fallback = numberField(record.cost ?? record.total_due ?? record.totalDue ?? record.billed_cost);
+  if (fallback === null) {
+    return [];
+  }
+  return [{ amount: fallback, currency: stringField(record.currencyCode ?? record.currency_code ?? record.currency) }];
+}
+
+function currencyTotals(totals: Map<string, number>): Record<string, number> {
+  const result: Record<string, number> = {};
+  for (const [currency, amount] of totals) {
+    result[currency || "unknown"] = round1(amount);
+  }
+  return result;
+}
+
+function stringField(value: unknown): string {
+  return typeof value === "string" ? value.trim() : "";
 }
 
 function numberField(value: unknown): number | null {

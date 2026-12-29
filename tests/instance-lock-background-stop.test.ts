@@ -429,14 +429,17 @@ describe("instance lock and background stop", () => {
     const startupStarted = Date.now();
     await armTelemetryStopRetry(runtime);
     const startupElapsed = Date.now() - startupStarted;
-    expect(startupElapsed).toBeLessThan(200);
+    // Mocked retry round: 4 GET+DELETE pairs at 250 ms plus 50+100+200 ms backoff.
+    expect(startupElapsed).toBeLessThan(1_000);
+    expect(deleteCount(calls)).toBeLessThan(8);
 
     const ingestStarted = Date.now();
     const { res, status } = telemetryResponse();
     await handleTelemetryPush(runtime, telemetryRequest(VIN), res);
     const ingestElapsed = Date.now() - ingestStarted;
     expect(status()).toBe(202);
-    expect(ingestElapsed).toBeLessThan(200);
+    expect(ingestElapsed).toBeLessThan(1_000);
+    expect(deleteCount(calls)).toBeLessThan(8);
 
     await waitForTelemetryStopRound(runtime);
     expect(deleteCount(calls)).toBe(8);
