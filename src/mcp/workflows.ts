@@ -561,7 +561,7 @@ export async function getChargingSummary(
   }
   let totalKwh = 0;
   let billedMinutes = 0;
-  let chargingMinutes = 0;
+  let chargingMinutes: number | null = null;
   const billedByCurrency = new Map<string, number>();
   const netByCurrency = new Map<string, number>();
   const refundedByCurrency = new Map<string, number>();
@@ -574,7 +574,7 @@ export async function getChargingSummary(
     billedMinutes += chargingRowBilledMinutes(record);
     const durationMinutes = chargingRowDurationMinutes(record);
     if (durationMinutes !== null) {
-      chargingMinutes += durationMinutes;
+      chargingMinutes = (chargingMinutes ?? 0) + durationMinutes;
     }
     const sessionRefunded = chargingStatusRefunded(record);
     for (const fee of chargingRowFees(record)) {

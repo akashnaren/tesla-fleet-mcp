@@ -64,6 +64,23 @@ describe("charging summary billed minutes duration and all-refunded cost", () =>
     expect(summary.billed_minutes).toBe(0);
   });
 
+  it("returns charging_minutes null when no session has a valid span", async () => {
+    const { runtime } = createTestRuntime(historyHandler([
+      feeSession({
+        sessionId: "no-timestamps",
+        usageBase: 12.4,
+        usageTier1: 18,
+        usageTier2: 7,
+        rateTier1: 0,
+        rateTier2: 0,
+        totalDue: 6.2,
+      }),
+    ]));
+    const summary = (await getChargingSummary(runtime, { vin: VIN })) as Summary;
+    expect(summary.billed_minutes).toBe(25);
+    expect(summary.charging_minutes).toBeNull();
+  });
+
   it("returns billed_cost 0 when every fee is refunded", async () => {
     const { runtime } = createTestRuntime(historyHandler([
       feeSession({
@@ -138,7 +155,7 @@ interface Summary {
   session_count: number;
   total_kwh: number;
   billed_minutes: number;
-  charging_minutes: number;
+  charging_minutes: number | null;
   billed_cost: number | null;
   estimated_cost: number | null;
   billed_by_currency: Record<string, number> | null;
