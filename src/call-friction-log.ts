@@ -33,8 +33,11 @@ export const HASH_KEY_BYTES = 32;
 export const ODOMETER_FUTURE_SKEW_MS = 5 * 60 * 1000;
 export const ODOMETER_TIMESTAMP_FUTURE = "odometer_timestamp_future";
 export const ODOMETER_RESET_LIVE_REJECTED = "odometer_reset_live_rejected";
+export const ODOMETER_RESET_LIVE_IMPLAUSIBLE = "odometer_reset_live_implausible";
 export const ODOMETER_RESET_REASON = "manual_reset";
 export const ODOMETER_LIVE_AFTER_RESET_REASON = "live_after_reset";
+export const ODOMETER_LIVE_AFTER_RESET_IMPLAUSIBLE_REASON = "live_after_reset_implausible";
+export const ODOMETER_RESET_LIVE_MAX_DROP_RATIO = 0.1;
 
 export type FrictionErrorClass = "schema" | "auth" | "empty" | "timeout" | "quota" | "other";
 
@@ -190,11 +193,36 @@ export class CallFrictionLog {
           logError(ODOMETER_RESET_LIVE_REJECTED);
           return;
         }
-        if (miles < existing.miles) {
-          this.writeOdometerAudit(vinHash, recordedAt, existing.miles, miles, ODOMETER_LIVE_AFTER_RESET_REASON);
+        if (isImplausibleResetLiveDrop(existing.miles, miles)) {
+          this.db.exec("BEGIN;");
+          try {
+            this.writeOdometerAudit(
+              vinHash,
+              recordedAt,
+              existing.miles,
+              miles,
+              ODOMETER_LIVE_AFTER_RESET_IMPLAUSIBLE_REASON,
+            );
+            this.db.exec("COMMIT;");
+          } catch (error) {
+            this.db.exec("ROLLBACK;");
+            throw error;
+          }
+          logError(ODOMETER_RESET_LIVE_IMPLAUSIBLE);
+          return;
         }
-        this.writeOdometerRow(vinHash, miles, recordedAt, source, dataAtIso(acceptedMs));
-        this.clearResetMarker(vinHash);
+        this.db.exec("BEGIN;");
+        try {
+          if (miles < existing.miles) {
+            this.writeOdometerAudit(vinHash, recordedAt, existing.miles, miles, ODOMETER_LIVE_AFTER_RESET_REASON);
+          }
+          this.writeOdometerRow(vinHash, miles, recordedAt, source, dataAtIso(acceptedMs));
+          this.clearResetMarker(vinHash);
+          this.db.exec("COMMIT;");
+        } catch (error) {
+          this.db.exec("ROLLBACK;");
+          throw error;
+        }
         return;
       }
       if (existing && !shouldReplaceOdometer(existing, miles, recordedAt, dataAt)) {
@@ -825,6 +853,16 @@ function recencyMs(dataAt: string | null, recordedAt: string): number {
     }
   }
   return Date.parse(recordedAt);
+}
+
+function isImplausibleResetLiveDrop(resetMiles: number, liveMiles: number): boolean {
+  if (resetMiles > 0 && liveMiles === 0) {
+    return true;
+  }
+  if (liveMiles >= resetMiles) {
+    return false;
+  }
+  return resetMiles - liveMiles > resetMiles * ODOMETER_RESET_LIVE_MAX_DROP_RATIO;
 }
 
 function shouldReplaceOdometer(

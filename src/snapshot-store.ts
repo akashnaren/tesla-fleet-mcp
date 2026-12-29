@@ -1,5 +1,7 @@
+import { chmod, open, readFile, stat, unlink } from "node:fs/promises";
 import { readJsonFile, writeFileAtomic } from "./atomic-json.js";
 import { snapshotAgeMs, snapshotDataAgeMs, snapshotDataIsFresh, teslaTimestampMs } from "./freshness.js";
+import { logError } from "./logger.js";
 import { pollerIntervalMs } from "./poller-schedule.js";
 import type { AppConfig, VehicleSummary } from "./types.js";
 import { labeledUnitsFromSnapshot, type LabeledUnits } from "./units.js";
@@ -53,6 +55,10 @@ export interface LastOdometerReading {
 }
 
 const DEFAULT_SNAPSHOT_MAX = 64;
+const SNAPSHOT_FILE_MODE = 0o600;
+const SNAPSHOT_LOCK_RETRY_MS = 25;
+const SNAPSHOT_LOCK_TIMEOUT_MS = 5_000;
+const SNAPSHOT_LOCK_EMPTY_GRACE_MS = 1_000;
 
 interface SnapshotFileShape {
   snapshots?: VehicleSnapshot[];
@@ -90,10 +96,18 @@ export class SnapshotStore {
     if (!parsed.ok || !Array.isArray(parsed.value.snapshots)) {
       return;
     }
+    let rewritten = false;
     for (const snapshot of parsed.value.snapshots) {
       if (isVehicleSnapshot(snapshot)) {
         this.set(snapshot, false);
+        const stored = this.get(snapshot.vin);
+        if (stored && snapshotOdometerChanged(snapshot, stored)) {
+          rewritten = true;
+        }
       }
+    }
+    if (rewritten) {
+      await this.persist();
     }
   }
 
@@ -124,11 +138,42 @@ export class SnapshotStore {
     if (!this.path) {
       return;
     }
+    const path = this.path;
     const run = this.writeChain.then(() =>
-      writeFileAtomic(this.path!, `${JSON.stringify({ snapshots: this.list() }, null, 2)}\n`),
+      withSnapshotFileLock(path, async () => {
+        await this.mergeDiskSnapshots(path);
+        await writeFileAtomic(path, `${JSON.stringify({ snapshots: this.list() }, null, 2)}\n`, SNAPSHOT_FILE_MODE);
+        await chmod(path, SNAPSHOT_FILE_MODE);
+      }),
     );
-    this.writeChain = run.catch(() => undefined);
+    this.writeChain = run.catch((error) => {
+      logError(`Snapshot persist skipped: ${error instanceof Error ? error.message : String(error)}`);
+    });
     await run;
+  }
+
+  private async mergeDiskSnapshots(path: string): Promise<void> {
+    const parsed = await readJsonFile<SnapshotFileShape>(path);
+    if (!parsed.ok || !Array.isArray(parsed.value.snapshots)) {
+      return;
+    }
+    for (const diskSnapshot of parsed.value.snapshots) {
+      if (!isVehicleSnapshot(diskSnapshot)) {
+        continue;
+      }
+      const memory = this.get(diskSnapshot.vin);
+      const chosen = !memory || snapshotFetchedAtMs(diskSnapshot) > snapshotFetchedAtMs(memory) ? diskSnapshot : memory;
+      const reconciled = this.withLastOdometer(chosen);
+      const key = reconciled.vin.toUpperCase();
+      this.snapshots.set(key, reconciled);
+    }
+    while (this.snapshots.size > this.maxEntries) {
+      const oldest = this.snapshots.keys().next().value;
+      if (oldest === undefined) {
+        return;
+      }
+      this.snapshots.delete(oldest);
+    }
   }
 
   size(): number {
@@ -320,6 +365,61 @@ function overlayOdometerSource(source: string | undefined): "cached" | "last_liv
     return "overridden";
   }
   return "last_live";
+}
+
+function snapshotFetchedAtMs(snapshot: VehicleSnapshot): number {
+  const parsed = Date.parse(snapshot.fetched_at);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+async function withSnapshotFileLock<T>(path: string, fn: () => Promise<T>): Promise<T> {
+  const lockPath = `${path}.lock`;
+  const started = Date.now();
+  while (true) {
+    try {
+      const handle = await open(lockPath, "wx", SNAPSHOT_FILE_MODE);
+      try {
+        await handle.writeFile(`${process.pid}\n`, "utf8");
+        await handle.sync();
+        await chmod(lockPath, SNAPSHOT_FILE_MODE);
+        return await fn();
+      } finally {
+        await handle.close();
+        await unlink(lockPath).catch(() => undefined);
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") {
+        throw error;
+      }
+      if (await snapshotLockIsStale(lockPath)) {
+        await unlink(lockPath).catch(() => undefined);
+        continue;
+      }
+      if (Date.now() - started > SNAPSHOT_LOCK_TIMEOUT_MS) {
+        throw new Error("Timed out waiting for the snapshot file lock.");
+      }
+      await new Promise((resolve) => setTimeout(resolve, SNAPSHOT_LOCK_RETRY_MS));
+    }
+  }
+}
+
+async function snapshotLockIsStale(lockPath: string): Promise<boolean> {
+  try {
+    const info = await stat(lockPath);
+    const raw = await readFile(lockPath, "utf8");
+    const pid = Number.parseInt(raw.trim(), 10);
+    if (!Number.isInteger(pid) || pid <= 0) {
+      return Date.now() - info.mtimeMs > SNAPSHOT_LOCK_EMPTY_GRACE_MS;
+    }
+    try {
+      process.kill(pid, 0);
+      return false;
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code === "ESRCH";
+    }
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT";
+  }
 }
 
 function snapshotOdometerChanged(before: VehicleSnapshot, after: VehicleSnapshot): boolean {
