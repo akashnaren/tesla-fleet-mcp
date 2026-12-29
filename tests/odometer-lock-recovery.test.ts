@@ -8,12 +8,15 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createMcpServer } from "../src/mcp/server.js";
 import { runOdometerCli } from "../src/odometer-cli.js";
+import { closeRuntime } from "../src/runtime.js";
 import { SnapshotStore, type VehicleSnapshot } from "../src/snapshot-store.js";
 import { createTestRuntime, defaultFleetHandler, jsonResponse } from "./helpers.js";
 
 const VIN = "5YJ3E1EA1KF000001";
 const VIN_B = "5YJ3E1EA1KF000002";
-const WRITER_VINS = [VIN, VIN_B, VIN, VIN_B];
+const VIN_C = "5YJ3E1EA1KF000003";
+const VIN_D = "5YJ3E1EA1KF000004";
+const WRITER_VINS = [VIN, VIN_B, VIN_C, VIN_D];
 const LIVE_AT_MS = Date.parse("2026-12-29T08:00:00.000Z");
 const FETCHED_AT = "2026-12-29T08:00:10.000Z";
 const REPO_ROOT = join(import.meta.dirname, "..");
@@ -94,6 +97,7 @@ function holdSqliteLock(lockDb: string, readyPath: string): ReturnType<typeof sp
     const db = new DatabaseSync(${JSON.stringify(lockDb)});
     db.exec("PRAGMA busy_timeout=5000;");
     db.exec("BEGIN IMMEDIATE;");
+    globalThis.__snapshotLockDb = db;
     await writeFile(${JSON.stringify(readyPath)}, "ready\\n", { encoding: "utf8", mode: 0o600 });
     setInterval(() => undefined, 1_000);
   `;
@@ -119,12 +123,12 @@ describe("odometer snapshot lock recovery", () => {
   it("defers the snapshot after one 5s wait when the SQLite lock is held, then catches up", async () => {
     const dir = await mkdtemp(join(tmpdir(), "tfm-odo-lock-timeout-"));
     const snapPath = join(dir, "snapshots.json");
-    const lockDb = join(dir, "call-friction.sqlite");
+    const lockDb = join(dir, "snapshot-lock.sqlite");
     const readyPath = join(dir, "holder-ready");
     const env = {
       TESLA_TOKENS_FILE: join(dir, "tokens.json"),
       TESLA_SNAPSHOT_FILE: snapPath,
-      TESLA_CALL_LOG_FILE: lockDb,
+      TESLA_CALL_LOG_FILE: join(dir, "call-friction.sqlite"),
       TESLA_DEFAULT_VEHICLE: VIN,
     };
     await writeFile(snapPath, `${JSON.stringify({ snapshots: [snapshot(VIN, 11111.1)] }, null, 2)}\n`, {
@@ -183,9 +187,12 @@ describe("odometer snapshot lock recovery", () => {
   it("keeps every successful writer snapshot across 4 writers and 100 rounds", async () => {
     const dir = await mkdtemp(join(tmpdir(), "tfm-odo-writer-race-"));
     const snapPath = join(dir, "snapshots.json");
-    const lockDb = join(dir, "call-friction.sqlite");
+    const lockDb = join(dir, "snapshot-lock.sqlite");
     const startPath = join(dir, "start");
+    const tracePath = join(dir, "lock-trace.log");
     await writeFile(snapPath, `${JSON.stringify({ snapshots: [] }, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
+    await writeFile(`${snapPath}.lock`, "1\n", { encoding: "utf8", mode: 0o600 });
+    await writeFile(tracePath, "", { encoding: "utf8", mode: 0o600 });
 
     const writers = WRITER_VINS.map((vin, index) => {
       const donePath = join(dir, `done-${index}`);
@@ -197,6 +204,7 @@ describe("odometer snapshot lock recovery", () => {
         const lockDb = ${JSON.stringify(lockDb)};
         const startPath = ${JSON.stringify(startPath)};
         const donePath = ${JSON.stringify(donePath)};
+        const tracePath = ${JSON.stringify(tracePath)};
         const vin = ${JSON.stringify(vin)};
         const writerSnapshot = ${JSON.stringify(writerSnapshot)};
         const deadline = Date.now() + 10_000;
@@ -211,6 +219,7 @@ describe("odometer snapshot lock recovery", () => {
         }
         for (let round = 0; round < 100; round += 1) {
           const store = new SnapshotStore(64, snapPath, lockDb);
+          store.setLockTrace(tracePath);
           store.set({
             ...writerSnapshot,
             fetched_at: new Date(Date.parse(writerSnapshot.fetched_at) + round).toISOString(),
@@ -233,8 +242,42 @@ describe("odometer snapshot lock recovery", () => {
     const disk = JSON.parse(await readFile(snapPath, "utf8")) as {
       snapshots: Array<{ vin: string }>;
     };
-    expect(disk.snapshots.map((item) => item.vin).sort()).toEqual([VIN, VIN_B]);
+    expect(disk.snapshots.map((item) => item.vin).sort()).toEqual([VIN, VIN_B, VIN_C, VIN_D]);
     expect((await stat(snapPath)).mode & 0o777).toBe(0o600);
+    await expect(stat(`${snapPath}.lock`)).rejects.toMatchObject({ code: "ENOENT" });
+    const trace = (await readFile(tracePath, "utf8"))
+      .trim()
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => {
+        const [pid, event, at] = line.split(" ");
+        return { pid, event, at: Number(at) };
+      });
+    const open = new Map<string, number>();
+    const intervals: Array<{ pid: string; start: number; end: number }> = [];
+    for (const entry of trace) {
+      if (entry.event === "enter") {
+        expect(open.has(entry.pid)).toBe(false);
+        open.set(entry.pid, entry.at);
+      } else {
+        const start = open.get(entry.pid);
+        expect(start).toBeTypeOf("number");
+        open.delete(entry.pid);
+        intervals.push({ pid: entry.pid, start: start ?? 0, end: entry.at });
+      }
+    }
+    expect(open.size).toBe(0);
+    expect(intervals.length).toBeGreaterThan(0);
+    for (let i = 0; i < intervals.length; i += 1) {
+      for (let j = i + 1; j < intervals.length; j += 1) {
+        const left = intervals[i];
+        const right = intervals[j];
+        if (!left || !right || left.pid === right.pid) {
+          continue;
+        }
+        expect(left.start < right.end && right.start < left.end).toBe(false);
+      }
+    }
     for (const writer of writers) {
       expect(await readFile(writer.donePath, "utf8")).toBe("ok\n");
     }
@@ -243,7 +286,7 @@ describe("odometer snapshot lock recovery", () => {
   it("recovers the next writer after a holder is killed mid-write", async () => {
     const dir = await mkdtemp(join(tmpdir(), "tfm-odo-killed-holder-"));
     const snapPath = join(dir, "snapshots.json");
-    const lockDb = join(dir, "call-friction.sqlite");
+    const lockDb = join(dir, "snapshot-lock.sqlite");
     const readyPath = join(dir, "holder-ready");
     await writeFile(snapPath, `${JSON.stringify({ snapshots: [] }, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
     const holder = holdSqliteLock(lockDb, readyPath);
@@ -265,7 +308,7 @@ describe("odometer snapshot lock recovery", () => {
   it("times out at the 5s bound while a live holder keeps the SQLite lock", async () => {
     const dir = await mkdtemp(join(tmpdir(), "tfm-odo-live-holder-"));
     const snapPath = join(dir, "snapshots.json");
-    const lockDb = join(dir, "call-friction.sqlite");
+    const lockDb = join(dir, "snapshot-lock.sqlite");
     const readyPath = join(dir, "holder-ready");
     const holder = holdSqliteLock(lockDb, readyPath);
     await waitForFile(readyPath, 5_000);
@@ -291,12 +334,12 @@ describe("odometer snapshot lock recovery", () => {
   it("keeps answering a tool call while another process holds the lock", async () => {
     const dir = await mkdtemp(join(tmpdir(), "tfm-odo-event-loop-"));
     const snapPath = join(dir, "snapshots.json");
-    const lockDb = join(dir, "call-friction.sqlite");
+    const lockDb = join(dir, "snapshot-lock.sqlite");
     const readyPath = join(dir, "holder-ready");
     const env = {
       TESLA_TOKENS_FILE: join(dir, "tokens.json"),
       TESLA_SNAPSHOT_FILE: snapPath,
-      TESLA_CALL_LOG_FILE: lockDb,
+      TESLA_CALL_LOG_FILE: join(dir, "call-friction.sqlite"),
       TESLA_DEFAULT_VEHICLE: VIN,
     };
     const { runtime } = createTestRuntime(fleetHandler, env);
@@ -325,9 +368,178 @@ describe("odometer snapshot lock recovery", () => {
     await server.close();
 
     expect(writeElapsed).toBeLessThan(8_000);
-    expect(status === "written" || status === "deferred").toBe(true);
-    if (status === "deferred") {
+    expect(status === "written" || status === "deferred" || status === "pending_retry").toBe(true);
+    if (status === "deferred" || status === "pending_retry") {
       expect(writeElapsed).toBeGreaterThanOrEqual(4_500);
     }
   }, 15_000);
+
+  it("persists live odometer and call-log rows while the snapshot lock is held", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "tfm-odo-main-db-"));
+    const snapPath = join(dir, "snapshots.json");
+    const lockDb = join(dir, "snapshot-lock.sqlite");
+    const callDb = join(dir, "call-friction.sqlite");
+    const readyPath = join(dir, "holder-ready");
+    const env = {
+      TESLA_TOKENS_FILE: join(dir, "tokens.json"),
+      TESLA_SNAPSHOT_FILE: snapPath,
+      TESLA_CALL_LOG_FILE: callDb,
+      TESLA_DEFAULT_VEHICLE: VIN,
+    };
+    const { runtime } = createTestRuntime(fleetHandler, env);
+    const holder = holdSqliteLock(lockDb, readyPath);
+    await waitForFile(readyPath, 5_000);
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+
+    const server = createMcpServer(runtime);
+    const client = new Client({ name: "test", version: "0" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+    const live = await client.callTool({ name: "get_vehicle_data", arguments: { vehicle: VIN } });
+    const cached = await client.callTool({ name: "get_vehicle_data_cached", arguments: { vehicle: VIN } });
+    const status = await client.callTool({ name: "tesla_status", arguments: {} });
+    const logged = stderr.mock.calls.map((call) => String(call[0])).join("");
+    stderr.mockRestore();
+    holder.kill("SIGKILL");
+    await client.close();
+    await server.close();
+
+    expect(live.isError).not.toBe(true);
+    expect(cached.isError).not.toBe(true);
+    expect(status.isError).not.toBe(true);
+    expect(logged).not.toContain("database is locked");
+    expect(runtime.callLog.lastOdometer(VIN)?.miles).toBe(11111.1);
+    const rows = runtime.callLog.listForCaller(10).entries;
+    expect(rows.length).toBeGreaterThanOrEqual(3);
+  }, 20_000);
+
+  it("retries a deferred snapshot in the background after the lock is released", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "tfm-odo-pending-retry-"));
+    const snapPath = join(dir, "snapshots.json");
+    const lockDb = join(dir, "snapshot-lock.sqlite");
+    const readyPath = join(dir, "holder-ready");
+    await writeFile(snapPath, `${JSON.stringify({ snapshots: [] }, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
+    const holder = holdSqliteLock(lockDb, readyPath);
+    await waitForFile(readyPath, 5_000);
+    const store = new SnapshotStore(64, snapPath, lockDb);
+    store.set(snapshot(VIN, 1200));
+    await store.flush();
+    expect(store.consumePersistError()).toBeInstanceOf(Error);
+    holder.kill("SIGKILL");
+    await new Promise((resolve) => holder.once("exit", resolve));
+    const deadline = Date.now() + 5_000;
+    let diskMiles: number | undefined;
+    while (Date.now() < deadline) {
+      try {
+        const disk = JSON.parse(await readFile(snapPath, "utf8")) as {
+          snapshots: Array<{ odometer_miles: number }>;
+        };
+        diskMiles = disk.snapshots[0]?.odometer_miles;
+        if (diskMiles === 1200) {
+          break;
+        }
+      } catch {
+        // The background retry has not written the snapshot yet.
+      }
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    expect(diskMiles).toBe(1200);
+  }, 20_000);
+
+  it("replays a pending snapshot after a graceful restart", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "tfm-odo-pending-restart-"));
+    const snapPath = join(dir, "snapshots.json");
+    const lockDb = join(dir, "snapshot-lock.sqlite");
+    const readyPath = join(dir, "holder-ready");
+    const env = {
+      TESLA_TOKENS_FILE: join(dir, "tokens.json"),
+      TESLA_SNAPSHOT_FILE: snapPath,
+      TESLA_CALL_LOG_FILE: join(dir, "call-friction.sqlite"),
+      TESLA_DEFAULT_VEHICLE: VIN_B,
+    };
+    await writeFile(snapPath, `${JSON.stringify({ snapshots: [] }, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
+    const { runtime } = createTestRuntime(fleetHandler, env);
+    await runtime.snapshots.load();
+    const holder = holdSqliteLock(lockDb, readyPath);
+    await waitForFile(readyPath, 5_000);
+    runtime.snapshots.set(snapshot(VIN_B, 1300));
+    await runtime.snapshots.flush();
+    expect(runtime.snapshots.consumePersistError()).toBeInstanceOf(Error);
+    await closeRuntime(runtime);
+    const pending = JSON.parse(await readFile(`${snapPath}.pending`, "utf8")) as {
+      snapshots: Array<{ vin: string; odometer_miles: number }>;
+    };
+    expect(pending.snapshots[0]?.vin).toBe(VIN_B);
+    expect((await stat(`${snapPath}.pending`)).mode & 0o777).toBe(0o600);
+    holder.kill("SIGKILL");
+    await new Promise((resolve) => holder.once("exit", resolve));
+
+    const restarted = createTestRuntime(fleetHandler, env).runtime;
+    await restarted.snapshots.load();
+    await restarted.snapshots.flush();
+    const disk = JSON.parse(await readFile(snapPath, "utf8")) as {
+      snapshots: Array<{ vin: string; odometer_miles: number }>;
+    };
+    expect(disk.snapshots.some((item) => item.vin === VIN_B && item.odometer_miles === 1300)).toBe(true);
+    await closeRuntime(restarted);
+  }, 25_000);
+
+  it("lets a newer snapshot supersede a pending older snapshot for the same VIN", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "tfm-odo-pending-supersede-"));
+    const snapPath = join(dir, "snapshots.json");
+    const lockDb = join(dir, "snapshot-lock.sqlite");
+    const readyPath = join(dir, "holder-ready");
+    await writeFile(snapPath, `${JSON.stringify({ snapshots: [] }, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
+    const holder = holdSqliteLock(lockDb, readyPath);
+    await waitForFile(readyPath, 5_000);
+    const store = new SnapshotStore(64, snapPath, lockDb);
+    store.set(snapshot(VIN, 1200, "2026-12-29T08:00:10.000Z"));
+    await store.flush();
+    store.set(snapshot(VIN, 1400, "2026-12-29T08:00:20.000Z"));
+    holder.kill("SIGKILL");
+    await new Promise((resolve) => holder.once("exit", resolve));
+    const deadline = Date.now() + 8_000;
+    let miles: number | undefined;
+    while (Date.now() < deadline) {
+      await store.flush();
+      try {
+        const disk = JSON.parse(await readFile(snapPath, "utf8")) as {
+          snapshots: Array<{ odometer_miles: number; fetched_at: string }>;
+        };
+        miles = disk.snapshots[0]?.odometer_miles;
+        if (miles === 1400) {
+          break;
+        }
+      } catch {
+        // The newer snapshot has not landed yet.
+      }
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    expect(miles).toBe(1400);
+    const disk = JSON.parse(await readFile(snapPath, "utf8")) as {
+      snapshots: Array<{ odometer_miles: number }>;
+    };
+    expect(disk.snapshots[0]?.odometer_miles).not.toBe(1200);
+  }, 25_000);
+
+  it("includes snapshot write status on snapshot tool results", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "tfm-odo-snapshot-status-"));
+    const env = {
+      TESLA_TOKENS_FILE: join(dir, "tokens.json"),
+      TESLA_SNAPSHOT_FILE: join(dir, "snapshots.json"),
+      TESLA_CALL_LOG_FILE: join(dir, "call-friction.sqlite"),
+      TESLA_DEFAULT_VEHICLE: VIN,
+    };
+    const { runtime } = createTestRuntime(fleetHandler, env);
+    const server = createMcpServer(runtime);
+    const client = new Client({ name: "test", version: "0" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+    const result = await client.callTool({ name: "get_vehicle_snapshot", arguments: { vehicle: VIN } });
+    await client.close();
+    await server.close();
+    expect(result.isError).not.toBe(true);
+    const structured = result.structuredContent as { snapshot?: string };
+    expect(["written", "deferred", "pending_retry"]).toContain(structured.snapshot);
+  });
 });

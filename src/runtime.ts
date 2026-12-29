@@ -65,7 +65,9 @@ export function createRuntime(
   );
   snapshots.setOdometerLookup((vin) => callLog.lastOdometer(vin));
   snapshots.setResetLookup((vin) => callLog.lastOdometerResetAt(vin));
-  snapshots.setWriteLockDatabase(config.callLogFile);
+  snapshots.setWriteLockDatabase(
+    config.snapshotFile ? join(dirname(config.snapshotFile), "snapshot-lock.sqlite") : undefined,
+  );
   const client = new TeslaClient(config, oauth, http, usage);
   const runtime = {
     config,
@@ -92,7 +94,7 @@ export async function closeRuntime(runtime: Runtime): Promise<void> {
   runtime.http.close();
   const results = await Promise.allSettled([
     runtime.usage.flush(),
-    runtime.snapshots.flush(),
+    runtime.snapshots.shutdownFlush(),
     runtime.audit.flush(),
   ]);
   runtime.callLog.close();
