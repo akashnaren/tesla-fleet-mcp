@@ -65,6 +65,7 @@ export function createRuntime(
   );
   snapshots.setOdometerLookup((vin) => callLog.lastOdometer(vin));
   snapshots.setResetLookup((vin) => callLog.lastOdometerResetAt(vin));
+  snapshots.setWriteLockDatabase(config.callLogFile);
   const client = new TeslaClient(config, oauth, http, usage);
   const runtime = {
     config,

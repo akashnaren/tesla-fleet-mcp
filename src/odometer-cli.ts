@@ -36,7 +36,7 @@ async function resetOdometer(runtime: Runtime, args: string[]): Promise<void> {
   }
   const selected = await runtime.client.resolveVehicle(vehicle);
   const stored = runtime.callLog.overrideOdometer(selected.vin, miles);
-  await runtime.snapshots.load();
+  await runtime.snapshots.load({ persistRewrite: false });
   runtime.snapshots.invalidateOdometer(selected.vin);
   await runtime.snapshots.flush();
   const persistError = runtime.snapshots.consumePersistError();
@@ -44,11 +44,16 @@ async function resetOdometer(runtime: Runtime, args: string[]): Promise<void> {
   stdout.write(`odometer_recorded_at=${stored.recorded_at}\n`);
   if (isSnapshotLockTimeout(persistError)) {
     stdout.write("The reset was saved. The snapshot file will catch up on the next snapshot write or restart.\n");
-    return;
+    stdout.write(`${JSON.stringify({ snapshot: "deferred" })}\n`);
+    throw new AppError(
+      "snapshot_deferred",
+      "The reset was saved. The snapshot file will catch up on the next snapshot write or restart.",
+    );
   }
   if (persistError) {
     throw persistError;
   }
+  stdout.write(`${JSON.stringify({ snapshot: "written" })}\n`);
   stdout.write("Cached and live reads did not change this value. Use this command only after a genuine cluster replacement.\n");
 }
 

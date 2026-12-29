@@ -438,6 +438,7 @@ export class CallFrictionLog {
       process.umask(previousUmask);
     }
     db.exec("PRAGMA auto_vacuum=INCREMENTAL;");
+    db.exec("PRAGMA busy_timeout=5000;");
     db.exec("PRAGMA journal_mode=WAL;");
     db.exec(`PRAGMA journal_size_limit=${JOURNAL_SIZE_LIMIT_BYTES};`);
     db.exec("PRAGMA synchronous=NORMAL;");
