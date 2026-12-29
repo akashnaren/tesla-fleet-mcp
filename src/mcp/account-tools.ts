@@ -4,6 +4,15 @@ import { effectiveSafety, hasVehicleAllowlist } from "../client-context.js";
 import type { Runtime } from "../runtime.js";
 import { assertSafeToExecute, safetyLevelFor } from "../safety.js";
 import { AppError } from "../types.js";
+import {
+  constrainLongevityConfig,
+  fleetSizeFor,
+  localUsageUsd,
+  receiveScheduleFrom,
+  telemetryBudgetFor,
+  worstCaseLongevitySignals,
+  type TelemetryConfigShape,
+} from "../telemetry-budget.js";
 import { assertVin } from "../vehicle-selector.js";
 import { errorResult, jsonResult } from "./result.js";
 import { confirmField, resourceIdField, vehicleField } from "./schemas.js";
@@ -76,14 +85,44 @@ export function registerAccountWriteTools(server: McpServer, runtime: Runtime): 
       for (const vin of vins) {
         await client.assertVinAllowed(vin);
       }
-      const data = await client.createFleetTelemetryConfig({ vins, config: args.config });
+      const budget = telemetryBudgetFor(runtime);
+      const usageUsd = await localUsageUsd(runtime);
+      let config = args.config as TelemetryConfigShape;
+      if (runtime.config.longevityEnabled) {
+        const constrained = constrainLongevityConfig(
+          config,
+          fleetSizeFor(runtime, vins),
+          runtime.config.telemetrySignalBudget,
+          receiveScheduleFrom(runtime),
+        );
+        config = constrained.config;
+        const longevityWorst = worstCaseLongevitySignals(
+          fleetSizeFor(runtime, vins),
+          config,
+          receiveScheduleFrom(runtime),
+        );
+        if (longevityWorst >= runtime.config.telemetrySignalBudget) {
+          throw new AppError(
+            "telemetry_budget_exceeded",
+            "This Fleet Telemetry config's worst-case signal count would exceed the monthly budget.",
+          );
+        }
+      }
+      const longevityWorst = runtime.config.longevityEnabled
+        ? worstCaseLongevitySignals(fleetSizeFor(runtime, vins), config, receiveScheduleFrom(runtime))
+        : undefined;
+      const worstCase = budget.assertCreateAllowed(vins, config, usageUsd, longevityWorst);
+      const data = await client.createFleetTelemetryConfig({ vins, config });
+      budget.recordCreate(vins, config, worstCase);
       return { data, ...(vins.length === 1 && vins[0] ? { vin: vins[0] } : {}) };
     },
   );
 
   gatedWrite(server, runtime, "fleet_telemetry_config_delete", { vehicle: vehicleField }, async (args) => {
     const vin = await selectVin(args.vehicle);
-    return { data: await client.fleetDelete(vehiclePath(vin, "fleet_telemetry_config")), vin };
+    const data = await client.fleetDelete(vehiclePath(vin, "fleet_telemetry_config"));
+    telemetryBudgetFor(runtime).recordDelete(vin);
+    return { data, vin };
   });
 }
 

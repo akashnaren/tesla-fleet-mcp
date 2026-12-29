@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { Server } from "node:http";
+import type { Server as HttpsServer } from "node:https";
 import { runAuthCli } from "./auth/cli.js";
 import { runClientCli } from "./auth/client-cli.js";
 import { applyCliFlags, parseCliFlags } from "./cli-flags.js";
@@ -12,7 +13,9 @@ import { warnIfLooseSecretFile } from "./file-permissions.js";
 import { logError, logInfo } from "./logger.js";
 import { redactError } from "./redact.js";
 import { defaultConfigPath } from "./xdg-config.js";
+import { closeLongevityStore } from "./longevity-store.js";
 import { closeRuntime, createRuntime, type Runtime } from "./runtime.js";
+import { closeTelemetryMtls, startTelemetryMtls } from "./telemetry-mtls.js";
 import { closeHttp, startHttp } from "./transports/http.js";
 import { startStdio } from "./transports/stdio.js";
 import { AppError } from "./types.js";
@@ -74,19 +77,20 @@ async function main(): Promise<void> {
     await assertSafeWebhookUrl(runtime.config.snapshotWebhookUrl);
   }
 
+  const mtls = await startTelemetryMtls(runtime);
   if (runtime.config.transport === "http") {
     const server = await startHttp(runtime);
     runtime.poller.start();
-    installShutdown(runtime, server);
+    installShutdown(runtime, server, undefined, mtls);
     return;
   }
 
   const mcp = await startStdio(runtime);
   runtime.poller.start();
-  installShutdown(runtime, undefined, mcp);
+  installShutdown(runtime, undefined, mcp, mtls);
 }
 
-function installShutdown(runtime: Runtime, server?: Server, mcp?: McpServer): void {
+function installShutdown(runtime: Runtime, server?: Server, mcp?: McpServer, mtls?: HttpsServer): void {
   let shuttingDown = false;
   const shutdown = (signal: string) => {
     if (shuttingDown) {
@@ -94,7 +98,7 @@ function installShutdown(runtime: Runtime, server?: Server, mcp?: McpServer): vo
     }
     shuttingDown = true;
     logInfo(`Received ${signal}; shutting down`);
-    void gracefulShutdown(runtime, server, mcp)
+    void gracefulShutdown(runtime, server, mcp, mtls)
       .then(() => {
         process.exit(0);
       })
@@ -116,8 +120,16 @@ function installShutdown(runtime: Runtime, server?: Server, mcp?: McpServer): vo
   process.on("SIGINT", () => shutdown("SIGINT"));
 }
 
-async function gracefulShutdown(runtime: Runtime, server?: Server, mcp?: McpServer): Promise<void> {
+async function gracefulShutdown(
+  runtime: Runtime,
+  server?: Server,
+  mcp?: McpServer,
+  mtls?: HttpsServer,
+): Promise<void> {
   await runtime.poller.stop();
+  if (mtls) {
+    await closeTelemetryMtls(mtls);
+  }
   if (server) {
     await closeHttp(server);
   }
@@ -126,6 +138,7 @@ async function gracefulShutdown(runtime: Runtime, server?: Server, mcp?: McpServ
   }
   await runtime.oauth.waitForIdle();
   await runtime.store.flush?.();
+  closeLongevityStore(runtime);
   await closeRuntime(runtime);
 }
 

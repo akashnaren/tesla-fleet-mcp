@@ -2,6 +2,10 @@
 
 ## 1.5.2 (upcoming)
 
+### Added
+
+- Optional longevity telemetry, off unless `TESLA_LONGEVITY=1`. Configured fields and intervals stay under a 374,999-signal monthly cap. The mTLS ingest listener accepts samples from 7 AM to 8 PM in the configured zone.
+
 ### Fixed
 
 - Cached and snapshot `age_ms`/`stale` use the oldest Tesla block timestamp. `cache_age_ms` keeps the local record age.

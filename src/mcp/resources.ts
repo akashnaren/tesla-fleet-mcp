@@ -1,5 +1,8 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { vehicleAllowed } from "../client-context.js";
+import { longevityStoreFor } from "../longevity-store.js";
 import type { Runtime } from "../runtime.js";
+import { localUsageUsd, telemetryBudgetFor } from "../telemetry-budget.js";
 import { fleetSummary } from "./workflows.js";
 
 export function registerResourcesAndPrompts(server: McpServer, runtime: Runtime): void {
@@ -16,6 +19,24 @@ export function registerResourcesAndPrompts(server: McpServer, runtime: Runtime)
           uri: "tesla://vehicles/summary",
           mimeType: "application/json",
           text: JSON.stringify(await fleetSummary(runtime)),
+        },
+      ],
+    }),
+  );
+
+  server.registerResource(
+    "vehicles-longevity",
+    "tesla://vehicles/longevity",
+    {
+      description: "Local longevity samples. Never wakes the car.",
+      mimeType: "application/json",
+    },
+    async () => ({
+      contents: [
+        {
+          uri: "tesla://vehicles/longevity",
+          mimeType: "application/json",
+          text: JSON.stringify(await longevityResource(runtime)),
         },
       ],
     }),
@@ -68,4 +89,20 @@ export function registerResourcesAndPrompts(server: McpServer, runtime: Runtime)
       ],
     }),
   );
+}
+
+async function longevityResource(runtime: Runtime): Promise<Record<string, unknown>> {
+  const budget = telemetryBudgetFor(runtime).snapshot(await localUsageUsd(runtime));
+  if (!runtime.config.longevityEnabled) {
+    return { enabled: false, budget };
+  }
+  const store = longevityStoreFor(runtime);
+  const vehicles = (await runtime.client.listVehicles()).filter((vehicle) =>
+    vehicleAllowed(vehicle.vin, vehicle.display_name, runtime.config.allowedVins),
+  );
+  return {
+    enabled: true,
+    budget,
+    vehicles: vehicles.map((vehicle) => store?.summaryFor(vehicle.vin) ?? { vin: vehicle.vin, sample_count: 0 }),
+  };
 }

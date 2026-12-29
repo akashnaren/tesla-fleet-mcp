@@ -1,0 +1,453 @@
+import { execFileSync } from "node:child_process";
+import { readFileSync, writeFileSync } from "node:fs";
+import { mkdtemp } from "node:fs/promises";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { request as httpsRequest } from "node:https";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { describe, expect, it } from "vitest";
+import { LongevityStore } from "../src/longevity-store.js";
+import { LONGEVITY_CONFIG_FIELDS, parseLongevityPayload, summarizeLongevity } from "../src/longevity-signals.js";
+import { createMcpServer } from "../src/mcp/server.js";
+import {
+  DEFAULT_SIGNAL_BUDGET,
+  planLongevityCost,
+  telemetryBudgetFor,
+  worstCaseSignals,
+} from "../src/telemetry-budget.js";
+import { handleTelemetryPush } from "../src/telemetry-receiver.js";
+import { closeTelemetryMtls, startTelemetryMtls } from "../src/telemetry-mtls.js";
+import { isTelemetryReceiveWindow } from "../src/telemetry-schedule.js";
+import { startHttp } from "../src/transports/http.js";
+import { createTestRuntime, defaultFleetHandler } from "./helpers.js";
+
+const VIN = "5YJ3E1EA1KF000001";
+const BLOCKED = "5YJ3E1EA1KF000002";
+const OPEN_WINDOW = {
+  TESLA_TELEMETRY_RECEIVE_START_HOUR: "0",
+  TESLA_TELEMETRY_RECEIVE_END_HOUR: "24",
+};
+
+async function connect(runtime: ReturnType<typeof createTestRuntime>["runtime"]) {
+  const server = createMcpServer(runtime);
+  const client = new Client({ name: "test", version: "0" });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+  const call = async (name: string, args: Record<string, unknown> = {}) => {
+    const result = await client.callTool({ name, arguments: args });
+    const content = result.content as Array<{ text: string }>;
+    return { isError: result.isError === true, text: content[0]?.text ?? "" };
+  };
+  return { client, call };
+}
+
+function longevityFields(interval: number): Record<string, { interval_seconds: number }> {
+  return Object.fromEntries(LONGEVITY_CONFIG_FIELDS.map((name) => [name, { interval_seconds: interval }]));
+}
+
+describe("longevity telemetry", () => {
+  it("stays off by default and does not require new env vars", () => {
+    const { runtime } = createTestRuntime(defaultFleetHandler);
+    expect(runtime.config.longevityEnabled).toBe(false);
+    expect(runtime.config.telemetryMtlsEnabled).toBe(false);
+    expect(runtime.config.telemetrySignalBudget).toBe(DEFAULT_SIGNAL_BUDGET);
+    expect(runtime.config.telemetryReceiveStartHour).toBe(7);
+    expect(runtime.config.telemetryReceiveEndHour).toBe(20);
+  });
+
+  it("uses a DST-aware 7 AM to 8 PM Pacific receive window", () => {
+    const schedule = { startHour: 7, endHour: 20, timeZone: "America/Los_Angeles" };
+    expect(isTelemetryReceiveWindow(new Date("2026-01-15T15:00:00.000Z"), schedule)).toBe(true);
+    expect(isTelemetryReceiveWindow(new Date("2026-01-15T14:59:00.000Z"), schedule)).toBe(false);
+    expect(isTelemetryReceiveWindow(new Date("2026-07-15T14:00:00.000Z"), schedule)).toBe(true);
+    expect(isTelemetryReceiveWindow(new Date("2026-07-15T13:59:00.000Z"), schedule)).toBe(false);
+    expect(isTelemetryReceiveWindow(new Date("2026-07-16T03:00:00.000Z"), schedule)).toBe(false);
+  });
+
+  it("lengthens a 60 second interval when the 13 hour worst case would reach the cap", () => {
+    const one = planLongevityCost(1, LONGEVITY_CONFIG_FIELDS.length, DEFAULT_SIGNAL_BUDGET, {
+      startHour: 7,
+      endHour: 20,
+      timeZone: "America/Los_Angeles",
+    });
+    const two = planLongevityCost(2, LONGEVITY_CONFIG_FIELDS.length, DEFAULT_SIGNAL_BUDGET, {
+      startHour: 7,
+      endHour: 20,
+      timeZone: "America/Los_Angeles",
+    });
+    expect(one.interval_lengthened).toBe(true);
+    expect(one.interval_seconds).toBe(66);
+    expect(one.worst_case_signals).toBeLessThan(DEFAULT_SIGNAL_BUDGET);
+    expect(two.interval_seconds).toBe(132);
+    expect(two.worst_case_usd).toBeLessThan(2.5);
+  });
+
+  it("derives brick imbalance and parked phantom drain from SoC", () => {
+    const first = parseLongevityPayload(
+      {
+        vin: VIN,
+        data: {
+          BrickVoltageMin: 3.9,
+          BrickVoltageMax: 3.95,
+          Soc: 80,
+          Odometer: 1000,
+          DetailedChargeState: "DetailedChargeStateDisconnected",
+        },
+      },
+      VIN,
+      new Date("2026-12-01T16:00:00.000Z"),
+    );
+    const second = parseLongevityPayload(
+      {
+        vin: VIN,
+        data: {
+          BrickVoltageMin: 3.89,
+          BrickVoltageMax: 3.96,
+          Soc: 78,
+          Odometer: 1000,
+          DetailedChargeState: "DetailedChargeStateDisconnected",
+        },
+      },
+      VIN,
+      new Date("2026-12-01T20:00:00.000Z"),
+    );
+    expect(first).toBeDefined();
+    expect(second).toBeDefined();
+    const summary = summarizeLongevity(VIN, [first!, second!]);
+    expect(summary.brick_voltage_imbalance).toBeCloseTo(0.07);
+    expect(summary.phantom_drain_soc).toBe(2);
+    expect(summary.limits.per_cell_voltage).toBe(false);
+  });
+
+  it("drops invalid datums and unknown fields", () => {
+    const sample = parseLongevityPayload(
+      { data: { Soc: { invalid: true }, Location: { latitude: 1 }, ModuleTempMax: 31 } },
+      VIN,
+      new Date(),
+    );
+    expect(sample?.fields).toEqual({ ModuleTempMax: 31 });
+  });
+
+  it("refuses a telemetry config whose worst-case signals exceed the remaining budget", async () => {
+    const { runtime, calls } = createTestRuntime(defaultFleetHandler, {
+      TESLA_ALLOW_SENSITIVE_COMMANDS: "1",
+      TESLA_TELEMETRY_SIGNAL_BUDGET: "10",
+    });
+    const { call } = await connect(runtime);
+    const result = await call("fleet_telemetry_config_create", {
+      vins: [VIN],
+      confirm: true,
+      config: {
+        ca: "pem",
+        hostname: "telemetry.test",
+        port: 443,
+        fields: { Soc: { interval_seconds: 1 } },
+      },
+    });
+    expect(result.isError).toBe(true);
+    expect(result.text).toContain("telemetry_budget_exceeded");
+    expect(calls.some((item) => item.url.includes("fleet_telemetry_config") && item.method === "POST")).toBe(false);
+  });
+
+  it("still accepts the existing empty-field telemetry config body", async () => {
+    const { runtime, calls } = createTestRuntime(defaultFleetHandler, { TESLA_ALLOW_SENSITIVE_COMMANDS: "1" });
+    const { call } = await connect(runtime);
+    const config = { ca: "pem", hostname: "telemetry.test", port: 443, fields: {} };
+    const result = await call("fleet_telemetry_config_create", { vins: [VIN], config, confirm: true });
+    expect(result.isError).toBe(false);
+    expect(calls.some((item) => item.method === "POST" && item.url.includes("/fleet_telemetry_config"))).toBe(true);
+  });
+
+  it("raises longevity intervals and refuses a field outside the minimal set", async () => {
+    const { runtime, calls } = createTestRuntime(defaultFleetHandler, {
+      TESLA_ALLOW_SENSITIVE_COMMANDS: "1",
+      TESLA_LONGEVITY: "1",
+      TESLA_ALLOWED_VINS: `${VIN},${BLOCKED}`,
+    });
+    const { call } = await connect(runtime);
+    const refused = await call("fleet_telemetry_config_create", {
+      vins: [VIN],
+      confirm: true,
+      config: {
+        ca: "pem",
+        hostname: "telemetry.test",
+        port: 443,
+        fields: { Location: { interval_seconds: 60 } },
+      },
+    });
+    expect(refused.isError).toBe(true);
+    expect(refused.text).toContain("telemetry_fields_not_allowed");
+    const accepted = await call("fleet_telemetry_config_create", {
+      vins: [VIN],
+      confirm: true,
+      config: {
+        ca: "pem",
+        hostname: "telemetry.test",
+        port: 443,
+        fields: longevityFields(60),
+      },
+    });
+    expect(accepted.isError).toBe(false);
+    const sent = calls.find((item) => item.method === "POST" && item.url.includes("/fleet_telemetry_config"));
+    const body = JSON.parse(sent?.body ?? "{}") as { config: { fields: Record<string, { interval_seconds: number }> } };
+    expect(body.config.fields.Soc?.interval_seconds).toBe(132);
+  });
+
+  it("counts worst-case signals from interval, include_fields, and horizon", () => {
+    const now = new Date("2026-12-01T00:00:00.000Z");
+    const signals = worstCaseSignals(
+      [VIN],
+      {
+        exp: Math.floor(now.getTime() / 1000) + 60,
+        fields: { Soc: { interval_seconds: 60, include_fields: ["BatteryLevel"] } },
+      },
+      now,
+    );
+    expect(signals).toBe(4);
+  });
+
+  it("ingests allowed longevity samples and hides a blocked VIN", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "tfm-longevity-"));
+    const { runtime } = createTestRuntime(defaultFleetHandler, {
+      MCP_TRANSPORT: "http",
+      MCP_AUTH_TOKEN: "http-secret-token-16",
+      TESLA_TELEMETRY_RECEIVER: "1",
+      TESLA_TELEMETRY_TOKEN: "telemetry-secret-token",
+      TESLA_LONGEVITY: "1",
+      TESLA_LONGEVITY_FILE: join(dir, "longevity.sqlite"),
+      TESLA_ALLOWED_VINS: VIN,
+      TESLA_TOKENS_FILE: join(dir, "tokens.json"),
+      ...OPEN_WINDOW,
+    });
+    runtime.config.port = 0;
+    const server = await startHttp(runtime);
+    const address = server.address();
+    if (!address || typeof address === "string") {
+      throw new Error("HTTP server failed to bind");
+    }
+    try {
+      const denied = await fetch(`http://127.0.0.1:${address.port}/telemetry`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: "Bearer telemetry-secret-token",
+        },
+        body: JSON.stringify({ vin: BLOCKED, data: { Soc: 50, ModuleTempMax: 20 } }),
+      });
+      expect(denied.status).toBe(403);
+      const accepted = await fetch(`http://127.0.0.1:${address.port}/telemetry`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: "Bearer telemetry-secret-token",
+        },
+        body: JSON.stringify({ vin: VIN, data: { Soc: 70, ModuleTempMax: 28, BrickVoltageMin: 3.9, BrickVoltageMax: 3.92 } }),
+      });
+      expect(accepted.status).toBe(202);
+      const { client } = await connect(runtime);
+      const resource = await client.readResource({ uri: "tesla://vehicles/longevity" });
+      const text = resource.contents[0] && "text" in resource.contents[0] ? resource.contents[0].text : "";
+      expect(text).toContain(VIN);
+      expect(text).not.toContain(BLOCKED);
+      expect(text).toContain("ModuleTempMax");
+    } finally {
+      await new Promise<void>((resolve, reject) => {
+        server.close((error) => (error ? reject(error) : resolve()));
+      });
+    }
+  });
+
+  it("drops longevity samples outside the receive window", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "tfm-longevity-closed-"));
+    const { runtime } = createTestRuntime(defaultFleetHandler, {
+      TESLA_TELEMETRY_RECEIVER: "1",
+      TESLA_TELEMETRY_TOKEN: "telemetry-secret-token",
+      TESLA_LONGEVITY: "1",
+      TESLA_LONGEVITY_FILE: join(dir, "longevity.sqlite"),
+      TESLA_TOKENS_FILE: join(dir, "tokens.json"),
+      TESLA_TELEMETRY_RECEIVE_START_HOUR: String(closedWindow().start),
+      TESLA_TELEMETRY_RECEIVE_END_HOUR: String(closedWindow().end),
+    });
+    const req = {
+      method: "POST",
+      headers: { authorization: "Bearer telemetry-secret-token" },
+      async *[Symbol.asyncIterator]() {
+        yield Buffer.from(JSON.stringify({ vin: VIN, data: { Soc: 70, ModuleTempMax: 22 } }));
+      },
+    } as unknown as IncomingMessage;
+    const res = {
+      writeHead() {
+        return res;
+      },
+      end() {
+        return res;
+      },
+    } as unknown as ServerResponse;
+    await handleTelemetryPush(runtime, req, res);
+    const { client } = await connect(runtime);
+    const resource = await client.readResource({ uri: "tesla://vehicles/longevity" });
+    const text = resource.contents[0] && "text" in resource.contents[0] ? resource.contents[0].text : "";
+    expect(text).not.toContain("ModuleTempMax");
+  });
+
+  it("rejects an mTLS connection that has no client certificate", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "tfm-mtls-"));
+    writeTestCerts(dir);
+    const { runtime } = createTestRuntime(defaultFleetHandler, {
+      TESLA_LONGEVITY: "1",
+      TESLA_TELEMETRY_MTLS: "1",
+      TESLA_TELEMETRY_MTLS_PORT: "0",
+      TESLA_TELEMETRY_TLS_CERT: join(dir, "server.crt"),
+      TESLA_TELEMETRY_TLS_KEY: join(dir, "server.key"),
+      TESLA_TELEMETRY_CLIENT_CA: join(dir, "ca.crt"),
+      ...OPEN_WINDOW,
+    });
+    runtime.config.telemetryMtlsPort = 0;
+    const server = await startTelemetryMtls(runtime);
+    if (!server) {
+      throw new Error("mTLS server failed to start");
+    }
+    const address = server.address();
+    if (!address || typeof address === "string") {
+      throw new Error("mTLS server failed to bind");
+    }
+    try {
+      const denied = await mtlsPost(address.port, undefined, undefined);
+      expect(denied === "error" || denied >= 400).toBe(true);
+      const accepted = await mtlsPost(address.port, join(dir, "client.crt"), join(dir, "client.key"), dir);
+      expect(accepted).toBe(202);
+      const health = await mtlsGet(address.port, join(dir, "client.crt"), join(dir, "client.key"), dir, "/healthz");
+      expect(health).toBe(404);
+    } finally {
+      await closeTelemetryMtls(server);
+    }
+  });
+
+  it("skips longevity writes when free space is below the floor", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "tfm-longevity-disk-"));
+    const store = new LongevityStore(
+      join(dir, "longevity.sqlite"),
+      () => new Date("2026-12-28T18:00:00.000Z"),
+      () => ({ freeBytes: 100, totalBytes: 1_000_000 }),
+    );
+    store.record({ vin: VIN, recorded_at: "2026-12-28T18:00:00.000Z", fields: { Soc: 50 } });
+    expect(store.samplesFor(VIN)).toEqual([]);
+    store.close();
+  });
+
+  it("does not wake a car when the budget stop deletes telemetry config", async () => {
+    const { runtime, calls } = createTestRuntime(defaultFleetHandler, {
+      TESLA_TELEMETRY_RECEIVER: "1",
+      TESLA_TELEMETRY_TOKEN: "telemetry-secret-token",
+      TESLA_TELEMETRY_SIGNAL_BUDGET: "1",
+      TESLA_TELEMETRY_BILLING_MARGIN_USD: "0",
+    });
+    runtime.config.telemetryBillingMarginUsd = 0;
+    runtime.config.telemetrySignalBudget = 1;
+    const req = {
+      method: "POST",
+      headers: { authorization: "Bearer telemetry-secret-token" },
+      async *[Symbol.asyncIterator]() {
+        yield Buffer.from(JSON.stringify({ vin: VIN, data: { Soc: 70, ModuleTempMax: 22 } }));
+      },
+    } as unknown as IncomingMessage;
+    const chunks: string[] = [];
+    const res = {
+      writeHead() {
+        return res;
+      },
+      end(body?: string) {
+        if (body) {
+          chunks.push(body);
+        }
+      },
+    } as unknown as ServerResponse;
+    telemetryBudgetFor(runtime).recordCreate([VIN], { fields: { Soc: { interval_seconds: 60 } } }, 1);
+    await handleTelemetryPush(runtime, req, res);
+    expect(calls.some((item) => item.url.includes("/wake_up"))).toBe(false);
+    expect(calls.some((item) => item.method === "DELETE" && item.url.includes("fleet_telemetry_config"))).toBe(true);
+  });
+});
+
+function closedWindow(): { start: number; end: number } {
+  const hour = Number.parseInt(
+    new Intl.DateTimeFormat("en-US", {
+      timeZone: "America/Los_Angeles",
+      hour: "numeric",
+      hourCycle: "h23",
+    }).format(new Date()),
+    10,
+  );
+  const start = (hour + 2) % 23;
+  return { start, end: start + 1 };
+}
+
+function writeTestCerts(dir: string): void {
+  execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-keyout", join(dir, "ca.key"), "-out", join(dir, "ca.crt"), "-days", "1", "-nodes", "-subj", "/CN=test-ca"]);
+  execFileSync("openssl", ["req", "-newkey", "rsa:2048", "-keyout", join(dir, "server.key"), "-out", join(dir, "server.csr"), "-nodes", "-subj", "/CN=localhost"]);
+  writeFileSync(join(dir, "server.ext"), "subjectAltName=IP:127.0.0.1\n");
+  execFileSync("openssl", [
+    "x509",
+    "-req",
+    "-in",
+    join(dir, "server.csr"),
+    "-CA",
+    join(dir, "ca.crt"),
+    "-CAkey",
+    join(dir, "ca.key"),
+    "-CAcreateserial",
+    "-out",
+    join(dir, "server.crt"),
+    "-days",
+    "1",
+    "-extfile",
+    join(dir, "server.ext"),
+  ]);
+  execFileSync("openssl", ["req", "-newkey", "rsa:2048", "-keyout", join(dir, "client.key"), "-out", join(dir, "client.csr"), "-nodes", "-subj", "/CN=test-client"]);
+  execFileSync("openssl", ["x509", "-req", "-in", join(dir, "client.csr"), "-CA", join(dir, "ca.crt"), "-CAkey", join(dir, "ca.key"), "-CAcreateserial", "-out", join(dir, "client.crt"), "-days", "1"]);
+}
+
+function mtlsPost(port: number, cert: string | undefined, key: string | undefined, caDir?: string): Promise<number | "error"> {
+  return mtlsRequest(port, "POST", "/telemetry", cert, key, caDir, JSON.stringify({ vin: VIN, data: { Soc: 64 } }));
+}
+
+function mtlsGet(port: number, cert: string, key: string, caDir: string, path: string): Promise<number | "error"> {
+  return mtlsRequest(port, "GET", path, cert, key, caDir);
+}
+
+function mtlsRequest(
+  port: number,
+  method: string,
+  path: string,
+  cert: string | undefined,
+  key: string | undefined,
+  caDir: string | undefined,
+  body?: string,
+): Promise<number | "error"> {
+  return new Promise((resolve) => {
+    const req = httpsRequest(
+      {
+        host: "127.0.0.1",
+        port,
+        path,
+        method,
+        cert: cert ? readFileSync(cert) : undefined,
+        key: key ? readFileSync(key) : undefined,
+        ca: caDir ? readFileSync(join(caDir, "ca.crt")) : undefined,
+        rejectUnauthorized: Boolean(caDir),
+        headers: body ? { "content-type": "application/json", "content-length": Buffer.byteLength(body) } : undefined,
+      },
+      (res) => {
+        res.resume();
+        resolve(res.statusCode ?? 0);
+      },
+    );
+    req.on("error", () => resolve("error"));
+    if (body) {
+      req.write(body);
+    }
+    req.end();
+  });
+}

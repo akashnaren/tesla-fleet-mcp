@@ -14,6 +14,12 @@ import {
 import { AUTH_BASE, fleetApiBaseFor, parseRegion } from "./regions.js";
 import { parseBlockedCommandList } from "./safety.js";
 import { parseToolsets } from "./toolsets.js";
+import { DEFAULT_BILLING_MARGIN_USD, DEFAULT_SIGNAL_BUDGET } from "./api-pricing.js";
+import {
+  DEFAULT_RECEIVE_END_HOUR,
+  DEFAULT_RECEIVE_START_HOUR,
+  DEFAULT_RECEIVE_TIME_ZONE,
+} from "./telemetry-schedule.js";
 import { AppError, type AppConfig } from "./types.js";
 import { loadXdgConfig, xdgConfigToEnv } from "./xdg-config.js";
 
@@ -92,6 +98,23 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     toolsets: parseToolsets(env.TESLA_TOOLSETS),
     telemetryReceiverEnabled: envFlag(env.TESLA_TELEMETRY_RECEIVER),
     telemetryReceiverToken: optional(env.TESLA_TELEMETRY_TOKEN),
+    longevityEnabled: envFlag(env.TESLA_LONGEVITY),
+    longevityFile: sidecarFileFromEnv(env, "TESLA_LONGEVITY_FILE", "longevity.sqlite"),
+    telemetryBudgetFile: sidecarFileFromEnv(env, "TESLA_TELEMETRY_BUDGET_FILE", "telemetry-budget.json"),
+    telemetrySignalBudget: Math.min(
+      DEFAULT_SIGNAL_BUDGET,
+      parsePositiveInt(env.TESLA_TELEMETRY_SIGNAL_BUDGET, DEFAULT_SIGNAL_BUDGET),
+    ),
+    telemetryBillingMarginUsd: parseNonNegativeNumber(env.TESLA_TELEMETRY_BILLING_MARGIN_USD, DEFAULT_BILLING_MARGIN_USD),
+    telemetryReceiveStartHour: parseHour(env.TESLA_TELEMETRY_RECEIVE_START_HOUR, DEFAULT_RECEIVE_START_HOUR, 0, 23),
+    telemetryReceiveEndHour: parseHour(env.TESLA_TELEMETRY_RECEIVE_END_HOUR, DEFAULT_RECEIVE_END_HOUR, 1, 24),
+    telemetryReceiveTimeZone: optional(env.TESLA_TELEMETRY_RECEIVE_TZ) ?? DEFAULT_RECEIVE_TIME_ZONE,
+    telemetryMtlsEnabled: envFlag(env.TESLA_TELEMETRY_MTLS),
+    telemetryMtlsPort: parsePositiveInt(env.TESLA_TELEMETRY_MTLS_PORT, 8443),
+    telemetryMtlsBind: optional(env.TESLA_TELEMETRY_MTLS_BIND) ?? "127.0.0.1",
+    telemetryTlsCert: optional(env.TESLA_TELEMETRY_TLS_CERT),
+    telemetryTlsKey: optional(env.TESLA_TELEMETRY_TLS_KEY),
+    telemetryClientCa: optional(env.TESLA_TELEMETRY_CLIENT_CA),
     bindHost: optional(env.MCP_BIND_HOST) ?? "127.0.0.1",
     wakeTimeoutMs: parsePositiveInt(env.TESLA_WAKE_TIMEOUT_MS, 8_000),
     wakeWaitDeadlineMs: parsePositiveInt(env.TESLA_WAKE_WAIT_DEADLINE_MS, 12_000),
@@ -171,6 +194,22 @@ function sidecarFileFromEnv(env: NodeJS.ProcessEnv, key: string, fallbackName: s
 function parsePositiveInt(value: string | undefined, fallback: number): number {
   const parsed = Number.parseInt(value ?? "", 10);
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+function parseHour(value: string | undefined, fallback: number, min: number, max: number): number {
+  if (value === undefined || value.trim() === "") {
+    return fallback;
+  }
+  const parsed = Number.parseInt(value, 10);
+  if (!Number.isFinite(parsed) || parsed < min || parsed > max) {
+    throw new AppError("telemetry_schedule_invalid", "Telemetry receive hours must be whole hours in range.");
+  }
+  return parsed;
+}
+
+function parseNonNegativeNumber(value: string | undefined, fallback: number): number {
+  const parsed = Number.parseFloat(value ?? "");
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback;
 }
 
 function parseAllowedOrigins(value: string | undefined): string[] {

@@ -1,7 +1,17 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { tokensEqual } from "./auth/mcp-clients.js";
 import { teslaTimestampMs } from "./freshness.js";
+import { longevityStoreFor } from "./longevity-store.js";
+import { parseLongevityPayload } from "./longevity-signals.js";
 import { snapshotFromCachedResponse } from "./snapshot-store.js";
+import {
+  countPayloadSignals,
+  localUsageUsd,
+  receiveScheduleFrom,
+  stopStreamingWithoutWake,
+  telemetryBudgetFor,
+} from "./telemetry-budget.js";
+import { isTelemetryReceiveWindow } from "./telemetry-schedule.js";
 import type { Runtime } from "./runtime.js";
 import { AppError } from "./types.js";
 
@@ -9,6 +19,10 @@ const MAX_TELEMETRY_BYTES = 256_000;
 
 export function telemetryReceiverEnabled(runtime: Runtime): boolean {
   return runtime.config.telemetryReceiverEnabled;
+}
+
+export function longevityReceiveOpen(runtime: Runtime, now = new Date()): boolean {
+  return isTelemetryReceiveWindow(now, receiveScheduleFrom(runtime));
 }
 
 export async function handleTelemetryPush(
@@ -38,8 +52,16 @@ export async function handleTelemetryPush(
     res.end(JSON.stringify({ error: "method_not_allowed" }));
     return;
   }
-  const body = await readBody(req);
-  const payload = JSON.parse(body) as Record<string, unknown>;
+  const payload = JSON.parse(await readBody(req)) as Record<string, unknown>;
+  await ingestTelemetryPayload(runtime, payload, res, { longevityOnlyWindow: true });
+}
+
+export async function ingestTelemetryPayload(
+  runtime: Runtime,
+  payload: Record<string, unknown>,
+  res: ServerResponse,
+  options: { longevityOnlyWindow: boolean },
+): Promise<void> {
   const vin = typeof payload.vin === "string" ? payload.vin.trim().toUpperCase() : "";
   if (!vin) {
     throw new AppError("telemetry_invalid", "Telemetry payload requires a vin.");
@@ -47,6 +69,12 @@ export async function handleTelemetryPush(
   if (runtime.config.allowedVins?.length && !runtime.config.allowedVins.includes(vin)) {
     res.writeHead(403, { "content-type": "application/json" });
     res.end(JSON.stringify({ error: "vehicle_not_allowed" }));
+    return;
+  }
+  const receiveOpen = longevityReceiveOpen(runtime);
+  if (!options.longevityOnlyWindow && !receiveOpen) {
+    res.writeHead(503, { "content-type": "application/json" });
+    res.end(JSON.stringify({ error: "telemetry_receive_closed" }));
     return;
   }
   const vehicle = runtime.client.peekVehicle(vin) ?? {
@@ -58,21 +86,39 @@ export async function handleTelemetryPush(
     access_type: null,
     api_version: null,
   };
-  const snapshot = snapshotFromCachedResponse(vehicle, { response: payload.data ?? payload }, new Date());
-  if (snapshot.odometer_miles !== null) {
-    runtime.callLog.rememberOdometer(
-      snapshot.vin,
-      snapshot.odometer_miles,
-      "cached",
-      teslaTimestampMs(snapshot.block_timestamps?.vehicle_state),
-    );
+  if (options.longevityOnlyWindow || receiveOpen) {
+    const snapshot = snapshotFromCachedResponse(vehicle, { response: payload.data ?? payload }, new Date());
+    if (snapshot.odometer_miles !== null) {
+      runtime.callLog.rememberOdometer(
+        snapshot.vin,
+        snapshot.odometer_miles,
+        "cached",
+        teslaTimestampMs(snapshot.block_timestamps?.vehicle_state),
+      );
+    }
+    runtime.snapshots.set(snapshot);
+    if (typeof payload.state === "string") {
+      runtime.client.updateVehicleState(vin, payload.state);
+    }
   }
-  runtime.snapshots.set(snapshot);
-  if (typeof payload.state === "string") {
-    runtime.client.updateVehicleState(vin, payload.state);
+  const budget = telemetryBudgetFor(runtime);
+  budget.recordObserved(countPayloadSignals(payload));
+  const store = longevityStoreFor(runtime);
+  if (store && receiveOpen) {
+    const sample = parseLongevityPayload(payload, vin, new Date());
+    if (sample) {
+      store.record(sample);
+    }
+  }
+  if (budget.shouldStopStreaming(await localUsageUsd(runtime))) {
+    await stopStreamingWithoutWake(runtime);
   }
   res.writeHead(202, { "content-type": "application/json" });
   res.end(JSON.stringify({ ok: true, vin }));
+}
+
+export async function readTelemetryBody(req: IncomingMessage): Promise<string> {
+  return readBody(req);
 }
 
 function bearer(req: IncomingMessage): string | undefined {

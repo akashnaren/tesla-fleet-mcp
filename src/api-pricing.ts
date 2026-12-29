@@ -6,6 +6,13 @@ export const FLEET_API_PRICES_USD = {
 } as const;
 
 export const DEFAULT_MONTHLY_CREDIT_USD = 10;
+/** Tesla list price: 150,000 streaming signals per USD. */
+export const STREAMING_SIGNALS_PER_USD = 150_000;
+/** Hard telemetry cap: stay strictly under $2.50, 25% of the $10 monthly discount. */
+export const TELEMETRY_CAP_USD = 2.5;
+export const DEFAULT_SIGNAL_BUDGET = Math.ceil(TELEMETRY_CAP_USD * STREAMING_SIGNALS_PER_USD) - 1;
+/** Commands, device data, and wakes share the $10 discount. The signal cap is already separate. */
+export const DEFAULT_BILLING_MARGIN_USD = 0;
 
 export function estimateUsageUsd(counts: {
   live_vehicle_data: number;
