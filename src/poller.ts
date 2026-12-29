@@ -1,3 +1,4 @@
+import { teslaTimestampMs } from "./freshness.js";
 import { logError, logInfo } from "./logger.js";
 import { pollerIntervalMs } from "./poller-schedule.js";
 import type { Runtime } from "./runtime.js";
@@ -106,7 +107,16 @@ export class VehiclePoller {
   private async refreshVehicle(vehicle: VehicleSummary, fetchedAt: Date): Promise<boolean> {
     try {
       const data = await this.runtime.client.getCachedVehicleData(vehicle.vin);
-      this.runtime.snapshots.set(snapshotFromCachedResponse(vehicle, data, fetchedAt));
+      const snapshot = snapshotFromCachedResponse(vehicle, data, fetchedAt);
+      if (snapshot.odometer_miles !== null) {
+        this.runtime.callLog.rememberOdometer(
+          snapshot.vin,
+          snapshot.odometer_miles,
+          "cached",
+          teslaTimestampMs(snapshot.block_timestamps?.vehicle_state),
+        );
+      }
+      this.runtime.snapshots.set(snapshot);
       return true;
     } catch (error) {
       if (isRateLimited(error)) {

@@ -32,7 +32,7 @@ export interface VehicleSnapshot {
   locked: unknown;
   charging_state: unknown;
   odometer_miles: number | null;
-  odometer_source: "cached" | "last_live" | null;
+  odometer_source: "cached" | "last_live" | "overridden" | null;
   odometer_recorded_at: string | null;
   error: { code: string; message: string } | null;
 }
@@ -63,6 +63,7 @@ export class SnapshotStore {
   private loaded = false;
   private writeChain: Promise<void> = Promise.resolve();
   private lastOdometer: ((vin: string) => LastOdometerReading | undefined) | undefined;
+  private lastResetAt: ((vin: string) => string | undefined) | undefined;
 
   constructor(
     private readonly maxEntries = DEFAULT_SNAPSHOT_MAX,
@@ -71,6 +72,10 @@ export class SnapshotStore {
 
   setOdometerLookup(lookup: (vin: string) => LastOdometerReading | undefined): void {
     this.lastOdometer = lookup;
+  }
+
+  setResetLookup(lookup: (vin: string) => string | undefined): void {
+    this.lastResetAt = lookup;
   }
 
   async load(): Promise<void> {
@@ -93,11 +98,12 @@ export class SnapshotStore {
   }
 
   set(snapshot: VehicleSnapshot, persist = true): void {
-    const key = snapshot.vin.toUpperCase();
+    const reconciled = this.withLastOdometer(snapshot);
+    const key = reconciled.vin.toUpperCase();
     if (this.snapshots.has(key)) {
       this.snapshots.delete(key);
     }
-    this.snapshots.set(key, snapshot);
+    this.snapshots.set(key, reconciled);
     while (this.snapshots.size > this.maxEntries) {
       const oldest = this.snapshots.keys().next().value;
       if (oldest === undefined) {
@@ -133,6 +139,21 @@ export class SnapshotStore {
     return this.snapshots.get(vin.trim().toUpperCase());
   }
 
+  invalidateOdometer(vin: string): void {
+    const snapshot = this.get(vin);
+    if (!snapshot) {
+      return;
+    }
+    const vehicleState = asRecord(snapshot.vehicle_state);
+    this.set({
+      ...snapshot,
+      vehicle_state: vehicleState ? { ...vehicleState, odometer: null } : snapshot.vehicle_state,
+      odometer_miles: null,
+      odometer_source: null,
+      odometer_recorded_at: null,
+    });
+  }
+
   list(): VehicleSnapshot[] {
     return [...this.snapshots.values()];
   }
@@ -142,15 +163,29 @@ export class SnapshotStore {
     if (!snapshot) {
       return undefined;
     }
-    return serveSnapshot(this.withLastOdometer(snapshot), config, now);
+    const reconciled = this.withLastOdometer(snapshot);
+    if (snapshotOdometerChanged(snapshot, reconciled)) {
+      this.set(reconciled);
+    }
+    return serveSnapshot(reconciled, config, now);
   }
 
   serveAll(config: AppConfig, now = new Date()): ServedSnapshot[] {
-    return this.list().map((snapshot) => serveSnapshot(this.withLastOdometer(snapshot), config, now));
+    return this.list().map((snapshot) => {
+      const reconciled = this.withLastOdometer(snapshot);
+      if (snapshotOdometerChanged(snapshot, reconciled)) {
+        this.set(reconciled);
+      }
+      return serveSnapshot(reconciled, config, now);
+    });
   }
 
   private withLastOdometer(snapshot: VehicleSnapshot): VehicleSnapshot {
-    return overlayLastLiveOdometer(snapshot, this.lastOdometer?.(snapshot.vin));
+    return overlayLastLiveOdometer(
+      snapshot,
+      this.lastOdometer?.(snapshot.vin),
+      this.lastResetAt?.(snapshot.vin),
+    );
   }
 }
 
@@ -248,21 +283,54 @@ export function serveSnapshot(snapshot: VehicleSnapshot, config: AppConfig, now:
 export function overlayLastLiveOdometer(
   snapshot: VehicleSnapshot,
   lastLive: LastOdometerReading | undefined,
+  resetAt?: string,
 ): VehicleSnapshot {
   if (!lastLive) {
     return snapshot;
   }
-  if (snapshot.odometer_miles != null && snapshot.odometer_miles >= lastLive.miles) {
+  const vehicleState = asRecord(snapshot.vehicle_state) ?? {};
+  const source = overlayOdometerSource(lastLive.source);
+  const snapshotMiles = snapshot.odometer_miles ?? numberOrNull(vehicleState.odometer);
+  const resetMs = resetAt ? Date.parse(resetAt) : Number.NaN;
+  const recordedMs = snapshot.odometer_recorded_at ? Date.parse(snapshot.odometer_recorded_at) : Number.NaN;
+  const resetIsNewer = Number.isFinite(resetMs) && (!Number.isFinite(recordedMs) || recordedMs < resetMs);
+  if (
+    snapshotMiles === lastLive.miles &&
+    vehicleState.odometer === lastLive.miles &&
+    snapshot.odometer_source === source &&
+    snapshot.odometer_recorded_at === lastLive.recorded_at &&
+    !resetIsNewer
+  ) {
     return snapshot;
   }
-  const vehicleState = asRecord(snapshot.vehicle_state) ?? {};
   return {
     ...snapshot,
     vehicle_state: { ...vehicleState, odometer: lastLive.miles },
     odometer_miles: lastLive.miles,
-    odometer_source: lastLive.source === "cached" ? "cached" : "last_live",
+    odometer_source: source,
     odometer_recorded_at: lastLive.recorded_at,
   };
+}
+
+function overlayOdometerSource(source: string | undefined): "cached" | "last_live" | "overridden" {
+  if (source === "cached") {
+    return "cached";
+  }
+  if (source === "override") {
+    return "overridden";
+  }
+  return "last_live";
+}
+
+function snapshotOdometerChanged(before: VehicleSnapshot, after: VehicleSnapshot): boolean {
+  const beforeState = asRecord(before.vehicle_state);
+  const afterState = asRecord(after.vehicle_state);
+  return (
+    before.odometer_miles !== after.odometer_miles ||
+    before.odometer_source !== after.odometer_source ||
+    before.odometer_recorded_at !== after.odometer_recorded_at ||
+    beforeState?.odometer !== afterState?.odometer
+  );
 }
 
 export function snapshotFingerprint(snapshot: VehicleSnapshot): string {

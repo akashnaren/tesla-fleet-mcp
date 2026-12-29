@@ -1,5 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { tokensEqual } from "./auth/mcp-clients.js";
+import { teslaTimestampMs } from "./freshness.js";
 import { snapshotFromCachedResponse } from "./snapshot-store.js";
 import type { Runtime } from "./runtime.js";
 import { AppError } from "./types.js";
@@ -58,6 +59,14 @@ export async function handleTelemetryPush(
     api_version: null,
   };
   const snapshot = snapshotFromCachedResponse(vehicle, { response: payload.data ?? payload }, new Date());
+  if (snapshot.odometer_miles !== null) {
+    runtime.callLog.rememberOdometer(
+      snapshot.vin,
+      snapshot.odometer_miles,
+      "cached",
+      teslaTimestampMs(snapshot.block_timestamps?.vehicle_state),
+    );
+  }
   runtime.snapshots.set(snapshot);
   if (typeof payload.state === "string") {
     runtime.client.updateVehicleState(vin, payload.state);

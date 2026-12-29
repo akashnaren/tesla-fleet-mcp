@@ -12,9 +12,16 @@
 - Stored last-live odometer is kept unless a newer reading is greater than or equal to it. A smaller cached odometer does not replace it.
 - A 404 from `service_data` returns `service_data_not_found`.
 - `stale` means car data older than 2 minutes (`TESLA_FRESH_MAX_AGE_MS`, default 120000).
-- Stored odometer recency uses Tesla's data timestamp when present, and local write time only when it is absent.
+- Stored odometer recency uses Tesla's data timestamp when present. Live readings with no Tesla timestamp still fall back to local write time.
 - `tesla-fleet-mcp odometer reset --reset --vehicle VIN --miles MILES` replaces a stored high odometer after a genuine cluster change. Cached reads never trigger that path.
 - The call-friction HMAC key is created with exclusive create so concurrent first runs share one complete `0600` key.
+- Tesla odometer timestamps more than 5 minutes in the future are dropped and logged as `odometer_timestamp_future`.
+- A cached odometer reading with no Tesla timestamp never replaces a stored value.
+- `odometer reset` requires `--vehicle`, accepts only a plain decimal `--miles`, writes a hashed audit row, refuses `TESLA_READ_ONLY=1`, and invalidates the cached snapshot odometer.
+- After a reset, cached readings cannot replace the stored odometer until the first live reading clears the per-VIN reset marker.
+- Snapshots always show the stored odometer, including after a reset and the first live read. Cached odometer values the store rejected are replaced before a snapshot is persisted.
+- The first live reading after a reset replaces the stored value even when it is lower, but only when its Tesla timestamp is valid and not earlier than the reset. A decrease writes an audit row. A missing, future, or earlier timestamp keeps the marker and logs `odometer_reset_live_rejected` with no values.
+- `odometer reset --miles` rejects leading or trailing whitespace. Overridden snapshot values are labeled `overridden`. Reset audit rows are kept for 90 days.
 
 ## 1.5.1 (upcoming)
 
