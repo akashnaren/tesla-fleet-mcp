@@ -272,7 +272,7 @@ export function longevityStoreFor(runtime: Runtime): LongevityStore | undefined 
   }
   const created = new LongevityStore(
     runtime.config.longevityFile,
-    () => new Date(),
+    () => runtime.now(),
     undefined,
     undefined,
     runtime.config.tokensFile ? join(dirname(runtime.config.tokensFile), "call-friction.key") : undefined,

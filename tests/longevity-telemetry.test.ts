@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadConfig } from "../src/config.js";
 import { LongevityStore } from "../src/longevity-store.js";
 import { LONGEVITY_CONFIG_FIELDS, parseLongevityPayload, summarizeLongevity } from "../src/longevity-signals.js";
@@ -56,6 +56,15 @@ function longevityFields(interval: number): Record<string, { interval_seconds: n
 }
 
 describe("longevity telemetry", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(DAYTIME);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it("stays off by default and does not require new env vars", () => {
     const { runtime } = createTestRuntime(defaultFleetHandler);
     expect(runtime.config.longevityEnabled).toBe(false);
