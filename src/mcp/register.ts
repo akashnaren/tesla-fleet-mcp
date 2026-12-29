@@ -815,6 +815,7 @@ function vehicleGet(
               `/api/1/vehicles/${encodeURIComponent(selected.vin)}/${suffix}`,
               params as Record<string, string | number | boolean | undefined>,
             ),
+            name === "fleet_telemetry_config_get" ? "telemetry_config" : "default",
           ),
         );
       } catch (error) {
