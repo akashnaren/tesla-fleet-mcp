@@ -17,7 +17,11 @@ export function parseAuthorizationPaste(raw: string): ParsedAuthorizationPaste {
 }
 
 export function authorizationCodeFromPaste(raw: string, expectedState?: string): string {
+  const trimmed = raw.trim();
   const parsed = parseAuthorizationPaste(raw);
+  if (isCallbackUrlPaste(trimmed) && !parsed.state) {
+    throw new AppError("oauth_state_required", "Pasted callback URL is missing state.");
+  }
   if (parsed.state !== undefined) {
     if (!expectedState) {
       throw new AppError(
@@ -34,12 +38,18 @@ export function authorizationCodeFromPaste(raw: string, expectedState?: string):
 
 function looksLikeCallbackPaste(value: string): boolean {
   return (
-    value.includes("://") ||
+    isCallbackUrlPaste(value) ||
     value.includes("?") ||
     value.includes("&") ||
-    /(?:^|[?&])code=/.test(value) ||
-    /^[^\s/]+:\d+\//.test(value) ||
-    /^[^\s/]+\/[^\s]*\?/.test(value)
+    /(?:^|[?&])code=/.test(value)
+  );
+}
+
+function isCallbackUrlPaste(value: string): boolean {
+  return (
+    value.includes("://") ||
+    /^[^\s/]+:\d+(?:\/|\?)/.test(value) ||
+    /^[^\s/?#]+\/[^\s]*\?/.test(value)
   );
 }
 
