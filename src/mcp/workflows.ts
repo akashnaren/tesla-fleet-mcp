@@ -6,7 +6,7 @@ import { snapshotDataIsFresh } from "../freshness.js";
 import { ensureFreshSnapshot } from "../live-reads.js";
 import type { Runtime } from "../runtime.js";
 import { assertSafeToExecute, safetyLevelFor } from "../safety.js";
-import type { ServedSnapshot } from "../snapshot-store.js";
+import type { ServedSnapshot, SnapshotWriteStatus } from "../snapshot-store.js";
 import { vehicleStateFromPayload } from "../tesla/client.js";
 import { AppError, type VehicleSummary } from "../types.js";
 import type { UsageCounts } from "../usage-store.js";
@@ -82,7 +82,7 @@ export function registerWorkflowTools(server: McpServer, runtime: Runtime): void
         departure_minutes_from_now: z.number().min(0).optional(),
       },
     },
-    async (args) => runTool(() => checkTripReadiness(runtime, args)),
+    async (args) => runStructuredTool(() => checkTripReadiness(runtime, args)),
   );
 
   server.registerTool(
@@ -95,7 +95,7 @@ export function registerWorkflowTools(server: McpServer, runtime: Runtime): void
         vehicle: vehicleField,
       },
     },
-    async (args) => runTool(() => checkOvernightReadiness(runtime, args)),
+    async (args) => runStructuredTool(() => checkOvernightReadiness(runtime, args)),
   );
 
   server.registerTool(
@@ -110,7 +110,7 @@ export function registerWorkflowTools(server: McpServer, runtime: Runtime): void
         charger_kw: z.number().positive().optional(),
       },
     },
-    async (args) => runTool(() => estimateChargeTime(runtime, args)),
+    async (args) => runStructuredTool(() => estimateChargeTime(runtime, args)),
   );
 
   server.registerTool(
@@ -146,7 +146,7 @@ export function registerWorkflowTools(server: McpServer, runtime: Runtime): void
         confirm: confirmField,
       },
     },
-    async (args) => runTool(() => prepareForDeparture(runtime, args as Record<string, unknown>)),
+    async (args) => runStructuredTool(() => prepareForDeparture(runtime, args as Record<string, unknown>)),
   );
 
   server.registerTool(
@@ -166,7 +166,7 @@ export function registerWorkflowTools(server: McpServer, runtime: Runtime): void
         confirm: confirmField,
       },
     },
-    async (args) => runTool(() => secureVehicle(runtime, args as Record<string, unknown>)),
+    async (args) => runStructuredTool(() => secureVehicle(runtime, args as Record<string, unknown>)),
   );
 
   server.registerTool(
@@ -187,7 +187,7 @@ export function registerWorkflowTools(server: McpServer, runtime: Runtime): void
         confirm: confirmField,
       },
     },
-    async (args) => runTool(() => prepareDrive(runtime, args as Record<string, unknown>)),
+    async (args) => runStructuredTool(() => prepareDrive(runtime, args as Record<string, unknown>)),
   );
 
   server.registerTool(
@@ -202,7 +202,7 @@ export function registerWorkflowTools(server: McpServer, runtime: Runtime): void
         end_time: z.string().max(40).optional(),
       },
     },
-    async (args) => runTool(() => getChargingSummary(runtime, args)),
+    async (args) => runStructuredTool(() => getChargingSummary(runtime, args)),
   );
 
   server.registerTool(
@@ -234,12 +234,12 @@ export async function fleetSummary(runtime: Runtime): Promise<unknown> {
   const vehicles = await runtime.client.listVehicles();
   const views = await Promise.all(vehicles.map((vehicle) => loadCachedView(runtime, vehicle)));
   const usage = await runtime.usage.snapshot();
-  return {
+  return withSnapshotWriteStatus(runtime, {
     vehicles: views.map((view) => summarizeVehicle(view)),
     api_usage_summary: usageSummary(usage.day_counts, usage.month_counts),
     woke_vehicle: false,
     live_vehicle_data: false,
-  };
+  });
 }
 
 export async function checkTripReadiness(
@@ -294,7 +294,7 @@ export async function checkTripReadiness(
       : 0;
   const chargeEstimate = estimateChargeMinutes(fields, battery, chargeNeededPercent > 0 ? battery! + chargeNeededPercent : battery);
 
-  return {
+  return withSnapshotWriteStatus(runtime, {
     vin: view.vehicle.vin,
     display_name: view.vehicle.display_name,
     ready: ready && blockers.length === 0,
@@ -316,7 +316,7 @@ export async function checkTripReadiness(
     stale: view.stale,
     woke_vehicle: false,
     live_vehicle_data: false,
-  };
+  });
 }
 
 export async function checkOvernightReadiness(
@@ -333,12 +333,12 @@ export async function checkOvernightReadiness(
       return overnightVehicle(await loadCachedView(runtime, vehicle));
     }),
   );
-  return {
+  return withSnapshotWriteStatus(runtime, {
     all_ready: results.length > 0 && results.every((item) => item.ready),
     vehicles: results,
     woke_vehicle: false,
     live_vehicle_data: false,
-  };
+  });
 }
 
 export async function estimateChargeTime(
@@ -378,7 +378,7 @@ export async function estimateChargeTime(
         ? Math.ceil((estimatedKwh / charger.kw) * 60)
         : fields?.minutes_to_full_charge ?? null;
 
-  return {
+  return withSnapshotWriteStatus(runtime, {
     vin: view.vehicle.vin,
     display_name: view.vehicle.display_name,
     current_percent: current,
@@ -394,7 +394,7 @@ export async function estimateChargeTime(
     notes,
     woke_vehicle: false,
     live_vehicle_data: false,
-  };
+  });
 }
 
 export async function apiBudgetReport(runtime: Runtime, monthlyCreditUsd?: number): Promise<unknown> {
@@ -441,12 +441,15 @@ export async function apiBudgetReport(runtime: Runtime, monthlyCreditUsd?: numbe
 export async function prepareForDeparture(runtime: Runtime, args: Record<string, unknown>): Promise<unknown> {
   const vehicle = await resolveWorkflowVehicle(runtime, args);
   const steps = planDepartureSteps(vehicle, args);
-  return runCompoundWorkflow(runtime, {
-    workflow: "prepare_for_departure",
-    vehicle,
-    steps,
-    args,
-  });
+  return withSnapshotWriteStatus(
+    runtime,
+    await runCompoundWorkflow(runtime, {
+      workflow: "prepare_for_departure",
+      vehicle,
+      steps,
+      args,
+    }),
+  );
 }
 
 export async function prepareDrive(runtime: Runtime, args: Record<string, unknown>): Promise<unknown> {
@@ -473,7 +476,7 @@ export async function prepareDrive(runtime: Runtime, args: Record<string, unknow
     steps,
     args,
   })) as Record<string, unknown>;
-  return { ...result, readiness, woke_vehicle: false };
+  return withSnapshotWriteStatus(runtime, { ...result, readiness, woke_vehicle: false });
 }
 
 export async function getChargingSummary(
@@ -508,7 +511,7 @@ export async function getChargingSummary(
     }
   }
   const fields = view.fields;
-  return {
+  return withSnapshotWriteStatus(runtime, {
     vin: view.vehicle.vin,
     display_name: view.vehicle.display_name,
     session_count: rows.length,
@@ -524,18 +527,21 @@ export async function getChargingSummary(
     stale: view.stale,
     woke_vehicle: false,
     live_vehicle_data: false,
-  };
+  });
 }
 
 export async function secureVehicle(runtime: Runtime, args: Record<string, unknown>): Promise<unknown> {
   const vehicle = await resolveWorkflowVehicle(runtime, args);
   const steps = planSecureSteps(vehicle, args);
-  return runCompoundWorkflow(runtime, {
-    workflow: "secure_vehicle",
-    vehicle,
-    steps,
-    args,
-  });
+  return withSnapshotWriteStatus(
+    runtime,
+    await runCompoundWorkflow(runtime, {
+      workflow: "secure_vehicle",
+      vehicle,
+      steps,
+      args,
+    }),
+  );
 }
 
 export function planDepartureSteps(vehicle: VehicleSummary, args: Record<string, unknown>): PlannedStep[] {
@@ -1131,6 +1137,22 @@ async function runTool(fn: () => Promise<unknown>) {
   } catch (error) {
     return errorResult(error);
   }
+}
+
+async function runStructuredTool(fn: () => Promise<unknown>) {
+  try {
+    return structuredResult(await fn());
+  } catch (error) {
+    return errorResult(error);
+  }
+}
+
+function withSnapshotWriteStatus(runtime: Runtime, payload: unknown): unknown {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    return payload;
+  }
+  const snapshot: SnapshotWriteStatus = runtime.snapshots.snapshotWriteStatus() ?? "written";
+  return { ...(payload as Record<string, unknown>), snapshot };
 }
 
 function round1(value: number): number {

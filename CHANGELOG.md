@@ -24,6 +24,8 @@
 - `odometer reset --miles` rejects leading or trailing whitespace. Overridden snapshot values are labeled `overridden`. Reset audit rows are kept for 90 days.
 - Startup rewrites the snapshot file when reconciliation changes a stored odometer. Snapshot writes take a cross-process lock, keep mode `0600`, and steal a lock whose holder pid is gone.
 - The first live reading after a reset is rejected when it is `0` after a positive reset, or when it drops by more than 10% of the reset value. The marker stays, an audit row is written, and the server logs `odometer_reset_live_implausible` with no values. An accepted first live read writes the audit row, stored value, and marker clear in one SQLite transaction.
+- If `odometer reset` saves the SQLite value and then times out on the snapshot lock, the CLI says the reset was saved and the snapshot will catch up. Stale snapshot-lock takeover is exclusive. Stop the old service before starting a new version, because older versions do not take the lock.
+- Snapshot writes serialize with `BEGIN IMMEDIATE` on `snapshot-lock.sqlite`, separate from the call-friction store. The server retries a busy lock asynchronously for up to 5 seconds and does not block the event loop. Deferred snapshots retry in the background and, if still unwritten at shutdown, are saved to `snapshots.json.pending` and replayed at startup. The CLI may keep a blocking 5 second wait. PID lock files are gone. A deferred snapshot reset prints `{"snapshot":"deferred"}` and exits `3`. Workflow tools that read a cached snapshot include `snapshot: "written"`, `"deferred"`, or `"pending_retry"`. Startup and a successful lock remove snapshot temp files older than 60 seconds.
 
 ## 1.5.1 (upcoming)
 

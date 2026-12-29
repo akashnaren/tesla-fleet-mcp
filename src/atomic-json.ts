@@ -1,3 +1,13 @@
+import {
+  chmodSync,
+  closeSync,
+  fsyncSync,
+  mkdirSync,
+  openSync,
+  renameSync,
+  unlinkSync,
+  writeSync,
+} from "node:fs";
 import { chmod, mkdir, open, readFile, rename, unlink } from "node:fs/promises";
 import { dirname } from "node:path";
 
@@ -17,6 +27,29 @@ export async function writeFileAtomic(path: string, payload: string, mode = 0o60
     await syncDirectory(dirname(path));
   } catch (error) {
     await unlink(tempPath).catch(() => undefined);
+    throw error;
+  }
+}
+
+export function writeFileAtomicSync(path: string, payload: string, mode = 0o600): void {
+  mkdirSync(dirname(path), { recursive: true });
+  const tempPath = `${path}.${process.pid}.${Date.now()}.tmp`;
+  const fd = openSync(tempPath, "w", mode);
+  try {
+    writeSync(fd, payload, undefined, "utf8");
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+  try {
+    renameSync(tempPath, path);
+    chmodSync(path, mode);
+  } catch (error) {
+    try {
+      unlinkSync(tempPath);
+    } catch {
+      // The temp file may already be gone after a failed rename.
+    }
     throw error;
   }
 }

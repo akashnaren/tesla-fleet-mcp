@@ -7,6 +7,7 @@ import {
   serveSnapshot,
   snapshotFromCachedResponse,
   type ServedSnapshot,
+  type SnapshotWriteStatus,
   type VehicleSnapshot,
 } from "./snapshot-store.js";
 import { compactVehicleData } from "./compact-vehicle-data.js";
@@ -72,23 +73,27 @@ export async function fetchVehicleLocation(runtime: Runtime, vehicle: VehicleSum
   }
 }
 
-export async function fetchCachedVehicleData(runtime: Runtime, vehicle: VehicleSummary): Promise<ServedSnapshot> {
+export async function fetchCachedVehicleData(
+  runtime: Runtime,
+  vehicle: VehicleSummary,
+): Promise<ServedSnapshot & { snapshot: SnapshotWriteStatus }> {
   const data = await runtime.client.getCachedVehicleData(vehicle.vin);
   const snapshot = snapshotFromCachedResponse(vehicle, data, new Date());
   persistSnapshotOdometer(runtime, snapshot, "cached");
   runtime.snapshots.set(snapshot);
-  return serveRuntimeSnapshot(runtime, runtime.snapshots.get(snapshot.vin) ?? snapshot);
+  await runtime.snapshots.flush();
+  return withSnapshotWriteStatus(runtime, serveRuntimeSnapshot(runtime, runtime.snapshots.get(snapshot.vin) ?? snapshot));
 }
 
 export async function ensureFreshSnapshot(
   runtime: Runtime,
   vehicle: VehicleSummary,
   options: { allowLive?: boolean } = {},
-): Promise<ServedSnapshot> {
+): Promise<ServedSnapshot & { snapshot: SnapshotWriteStatus }> {
   const now = new Date();
   const existing = runtime.snapshots.serve(vehicle.vin, runtime.config, now);
   if (existing && snapshotDataIsFresh(existing, runtime.config, now) && !existing.error) {
-    return existing;
+    return withSnapshotWriteStatus(runtime, existing);
   }
   try {
     const cached = await fetchCachedVehicleData(runtime, vehicle);
@@ -110,21 +115,32 @@ export async function ensureFreshSnapshot(
       const snapshot = snapshotFromCachedResponse(vehicle, stripVehicleLocation(data), new Date());
       persistSnapshotOdometer(runtime, snapshot, "live");
       runtime.snapshots.set(snapshot);
-      return serveRuntimeSnapshot(runtime, runtime.snapshots.get(snapshot.vin) ?? snapshot);
+      await runtime.snapshots.flush();
+      return withSnapshotWriteStatus(
+        runtime,
+        serveRuntimeSnapshot(runtime, runtime.snapshots.get(snapshot.vin) ?? snapshot),
+      );
     } catch (error) {
       await runtime.usage.releaseLiveRead(quota.clientId);
       const fallback = runtime.snapshots.serve(vehicle.vin, runtime.config);
       if (fallback) {
-        return fallback;
+        return withSnapshotWriteStatus(runtime, fallback);
       }
       throw error;
     }
   }
   const served = runtime.snapshots.serve(vehicle.vin, runtime.config);
   if (served) {
-    return served;
+    return withSnapshotWriteStatus(runtime, served);
   }
   return fetchCachedVehicleData(runtime, vehicle);
+}
+
+function withSnapshotWriteStatus(runtime: Runtime, snapshot: ServedSnapshot): ServedSnapshot & { snapshot: SnapshotWriteStatus } {
+  return {
+    ...snapshot,
+    snapshot: runtime.snapshots.snapshotWriteStatus() ?? "written",
+  };
 }
 
 function serveRuntimeSnapshot(runtime: Runtime, snapshot: VehicleSnapshot): ServedSnapshot {

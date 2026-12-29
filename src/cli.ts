@@ -13,6 +13,7 @@ import { logError, logInfo } from "./logger.js";
 import { redactError } from "./redact.js";
 import { defaultConfigPath } from "./xdg-config.js";
 import { closeRuntime, createRuntime, type Runtime } from "./runtime.js";
+import { SNAPSHOT_DEFERRED_EXIT_CODE } from "./snapshot-store.js";
 import { closeHttp, startHttp } from "./transports/http.js";
 import { startStdio } from "./transports/stdio.js";
 import { AppError } from "./types.js";
@@ -37,6 +38,10 @@ async function main(): Promise<void> {
   const runtime = createRuntime(env);
   warnIfLooseSecretFile(defaultConfigPath(env), "Config file");
   warnIfLooseSecretFile(runtime.config.tokensFile, "Token file");
+  if (argv[0] !== undefined) {
+    runtime.snapshots.setLockWait("blocking");
+    runtime.callLog.setBusyTimeoutMs(5_000);
+  }
 
   if (argv[0] === "auth") {
     await runAuthCli(runtime, argv.slice(1));
@@ -51,6 +56,13 @@ async function main(): Promise<void> {
   if (argv[0] === "odometer") {
     try {
       await runOdometerCli(runtime, argv.slice(1));
+    } catch (error) {
+      if (error instanceof AppError && error.code === "snapshot_deferred") {
+        logError(`${error.code}: ${error.message}`);
+        process.exitCode = SNAPSHOT_DEFERRED_EXIT_CODE;
+        return;
+      }
+      throw error;
     } finally {
       await closeRuntime(runtime);
     }
