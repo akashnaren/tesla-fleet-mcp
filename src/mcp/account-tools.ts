@@ -82,6 +82,7 @@ export function registerAccountWriteTools(server: McpServer, runtime: Runtime): 
     { vins: z.array(z.string()).min(1).max(100), config: telemetryConfigField },
     async (args) => {
       const vins = [...new Set((args.vins as string[]).map((vin) => assertVin(vin)))];
+      assertTelemetryAllowlist(runtime);
       for (const vin of vins) {
         await client.assertVinAllowed(vin);
       }
@@ -120,11 +121,21 @@ export function registerAccountWriteTools(server: McpServer, runtime: Runtime): 
   );
 
   gatedWrite(server, runtime, "fleet_telemetry_config_delete", { vehicle: vehicleField }, async (args) => {
+    assertTelemetryAllowlist(runtime);
     const vin = await selectVin(args.vehicle);
     const data = await client.fleetDelete(vehiclePath(vin, "fleet_telemetry_config"));
     telemetryBudgetFor(runtime).recordDelete(vin);
     return { data, vin };
   });
+}
+
+function assertTelemetryAllowlist(runtime: Runtime): void {
+  if (runtime.config.longevityEnabled && !runtime.config.allowedVins?.length) {
+    throw new AppError(
+      "allowed_vins_required",
+      "TESLA_ALLOWED_VINS must list every car before telemetry config create or delete.",
+    );
+  }
 }
 
 function gatedWrite(

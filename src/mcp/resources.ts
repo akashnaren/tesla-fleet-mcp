@@ -3,6 +3,7 @@ import { vehicleAllowed } from "../client-context.js";
 import { longevityStoreFor } from "../longevity-store.js";
 import type { Runtime } from "../runtime.js";
 import { localUsageUsd, telemetryBudgetFor } from "../telemetry-budget.js";
+import { flushMqttTelemetry } from "../telemetry-receiver.js";
 import { fleetSummary } from "./workflows.js";
 
 export function registerResourcesAndPrompts(server: McpServer, runtime: Runtime): void {
@@ -96,6 +97,7 @@ async function longevityResource(runtime: Runtime): Promise<Record<string, unkno
   if (!runtime.config.longevityEnabled) {
     return { enabled: false, budget };
   }
+  await flushMqttTelemetry(runtime);
   const store = longevityStoreFor(runtime);
   const vehicles = (await runtime.client.listVehicles()).filter((vehicle) =>
     vehicleAllowed(vehicle.vin, vehicle.display_name, runtime.config.allowedVins),

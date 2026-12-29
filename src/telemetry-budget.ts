@@ -68,6 +68,7 @@ export interface LongevityCostPlan {
 }
 
 const memoryBudgets = new WeakMap<Runtime, TelemetryBudget>();
+const stoppedStreaming = new WeakMap<Runtime, boolean>();
 
 export class TelemetryBudget {
   private month = "";
@@ -466,12 +467,12 @@ export function countPayloadSignals(payload: unknown): number {
 }
 
 export async function stopStreamingWithoutWake(runtime: Runtime): Promise<string[]> {
+  if (stoppedStreaming.get(runtime)) {
+    return [];
+  }
   const budget = telemetryBudgetFor(runtime);
   const stopped: string[] = [];
-  for (const vin of await telemetryStopVins(runtime)) {
-    if (runtime.config.allowedVins?.length && !runtime.config.allowedVins.includes(vin)) {
-      continue;
-    }
+  for (const vin of telemetryStopVins(runtime)) {
     try {
       const current = await runtime.client.fleetGet(
         `/api/1/vehicles/${encodeURIComponent(vin)}/fleet_telemetry_config`,
@@ -486,15 +487,12 @@ export async function stopStreamingWithoutWake(runtime: Runtime): Promise<string
       // A sleeping car may not drop the config until it next connects. Expiry is the backstop.
     }
   }
+  stoppedStreaming.set(runtime, true);
   return stopped;
 }
 
-async function telemetryStopVins(runtime: Runtime): Promise<string[]> {
-  if (runtime.config.allowedVins?.length) {
-    return runtime.config.allowedVins;
-  }
-  const vehicles = await runtime.client.listVehicles();
-  return vehicles.map((vehicle) => vehicle.vin.toUpperCase());
+function telemetryStopVins(runtime: Runtime): string[] {
+  return runtime.config.allowedVins?.length ? [...runtime.config.allowedVins] : [];
 }
 
 export function hasActiveTelemetryConfig(data: unknown): boolean {

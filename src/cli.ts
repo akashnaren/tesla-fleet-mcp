@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import type { MqttClient } from "mqtt";
 import type { Server } from "node:http";
 import type { Server as HttpsServer } from "node:https";
 import { runAuthCli } from "./auth/cli.js";
@@ -16,7 +15,7 @@ import { redactError } from "./redact.js";
 import { defaultConfigPath } from "./xdg-config.js";
 import { closeLongevityStore } from "./longevity-store.js";
 import { closeRuntime, createRuntime, type Runtime } from "./runtime.js";
-import { closeTelemetryMqtt, startTelemetryMqtt } from "./telemetry-mqtt.js";
+import { closeTelemetryMqtt, startTelemetryMqtt, type TelemetryMqttHandle } from "./telemetry-mqtt.js";
 import { closeTelemetryMtls, startTelemetryMtls } from "./telemetry-mtls.js";
 import { closeHttp, startHttp } from "./transports/http.js";
 import { startStdio } from "./transports/stdio.js";
@@ -98,7 +97,7 @@ function installShutdown(
   server?: Server,
   mcp?: McpServer,
   mtls?: HttpsServer,
-  mqttClient?: MqttClient,
+  mqttClient?: TelemetryMqttHandle,
 ): void {
   let shuttingDown = false;
   const shutdown = (signal: string) => {
@@ -134,7 +133,7 @@ async function gracefulShutdown(
   server?: Server,
   mcp?: McpServer,
   mtls?: HttpsServer,
-  mqttClient?: MqttClient,
+  mqttClient?: TelemetryMqttHandle,
 ): Promise<void> {
   await runtime.poller.stop();
   if (mqttClient) {

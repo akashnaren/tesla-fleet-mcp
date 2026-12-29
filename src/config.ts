@@ -213,8 +213,12 @@ function parseHour(value: string | undefined, fallback: number, min: number, max
   if (value === undefined || value.trim() === "") {
     return fallback;
   }
-  const parsed = Number.parseInt(value, 10);
-  if (!Number.isFinite(parsed) || parsed < min || parsed > max) {
+  const trimmed = value.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    throw new AppError("telemetry_schedule_invalid", "Telemetry receive hours must be whole hours in range.");
+  }
+  const parsed = Number(trimmed);
+  if (!Number.isInteger(parsed) || parsed < min || parsed > max) {
     throw new AppError("telemetry_schedule_invalid", "Telemetry receive hours must be whole hours in range.");
   }
   return parsed;

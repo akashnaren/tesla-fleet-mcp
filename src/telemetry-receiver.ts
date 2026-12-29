@@ -16,6 +16,14 @@ import type { Runtime } from "./runtime.js";
 import { AppError } from "./types.js";
 
 const MAX_TELEMETRY_BYTES = 256_000;
+const MQTT_MERGE_TIMEOUT_MS = 2_000;
+
+interface PendingMqttSample {
+  fields: Record<string, unknown>;
+  timer: NodeJS.Timeout;
+}
+
+const pendingMqtt = new WeakMap<Runtime, Map<string, PendingMqttSample>>();
 
 export function telemetryReceiverEnabled(runtime: Runtime): boolean {
   return runtime.config.telemetryReceiverEnabled;
@@ -101,18 +109,77 @@ export async function ingestMqttTelemetry(
   if (!normalized) {
     return "ignored";
   }
+  if (runtime.config.longevityEnabled && !runtime.config.allowedVins?.length) {
+    return "blocked";
+  }
   if (runtime.config.allowedVins?.length && !runtime.config.allowedVins.includes(normalized)) {
     return "blocked";
   }
   if (!longevityReceiveOpen(runtime)) {
     return "closed";
   }
-  const data: Record<string, unknown> = { [field]: value };
-  if (field === "Odometer" && (typeof value === "number" || typeof value === "string")) {
-    data.vehicle_state = { odometer: Number(value) };
+  const pending = pendingMqttFor(runtime);
+  const current = pending.get(normalized);
+  if (current && Object.prototype.hasOwnProperty.call(current.fields, field)) {
+    await flushMqttVin(runtime, normalized);
   }
-  await applyTelemetryPayload(runtime, { vin: normalized, data }, normalized, true, false);
+  const sample = pending.get(normalized) ?? startPendingSample(runtime, normalized);
+  sample.fields[field] = value;
+  pending.set(normalized, sample);
   return "accepted";
+}
+
+export function pendingMqttFields(runtime: Runtime, vin: string): string[] {
+  return Object.keys(pendingMqtt.get(runtime)?.get(vin.trim().toUpperCase())?.fields ?? {});
+}
+
+export async function flushMqttTelemetry(runtime: Runtime): Promise<void> {
+  const pending = pendingMqtt.get(runtime);
+  if (!pending) {
+    return;
+  }
+  for (const vin of [...pending.keys()]) {
+    await flushMqttVin(runtime, vin);
+  }
+}
+
+function pendingMqttFor(runtime: Runtime): Map<string, PendingMqttSample> {
+  const existing = pendingMqtt.get(runtime);
+  if (existing) {
+    return existing;
+  }
+  const created = new Map<string, PendingMqttSample>();
+  pendingMqtt.set(runtime, created);
+  return created;
+}
+
+function startPendingSample(runtime: Runtime, vin: string): PendingMqttSample {
+  const sample: PendingMqttSample = {
+    fields: {},
+    timer: setTimeout(() => {
+      void flushMqttVin(runtime, vin).catch((error: unknown) => {
+        void error;
+      });
+    }, MQTT_MERGE_TIMEOUT_MS),
+  };
+  sample.timer.unref();
+  return sample;
+}
+
+async function flushMqttVin(runtime: Runtime, vin: string): Promise<void> {
+  const pending = pendingMqtt.get(runtime);
+  const sample = pending?.get(vin);
+  if (!pending || !sample) {
+    return;
+  }
+  clearTimeout(sample.timer);
+  pending.delete(vin);
+  const data: Record<string, unknown> = { ...sample.fields };
+  const odometer = sample.fields.Odometer;
+  if (typeof odometer === "number" || typeof odometer === "string") {
+    data.vehicle_state = { odometer: Number(odometer) };
+  }
+  await applyTelemetryPayload(runtime, { vin, data }, vin, true, false);
 }
 
 async function applyTelemetryPayload(
