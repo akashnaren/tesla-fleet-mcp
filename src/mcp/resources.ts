@@ -2,7 +2,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { vehicleAllowed } from "../client-context.js";
 import { longevityStoreFor } from "../longevity-store.js";
 import type { Runtime } from "../runtime.js";
-import { localUsageUsd, telemetryBudgetFor } from "../telemetry-budget.js";
+import { localUsageUsd, telemetryBudgetFor, telemetryStopStatus } from "../telemetry-budget.js";
 import { flushMqttTelemetry } from "../telemetry-receiver.js";
 import { fleetSummary } from "./workflows.js";
 
@@ -95,7 +95,7 @@ export function registerResourcesAndPrompts(server: McpServer, runtime: Runtime)
 async function longevityResource(runtime: Runtime): Promise<Record<string, unknown>> {
   const budget = telemetryBudgetFor(runtime).snapshot(await localUsageUsd(runtime));
   if (!runtime.config.longevityEnabled) {
-    return { enabled: false, budget };
+    return { enabled: false, budget, telemetry_stop: telemetryStopStatus(runtime) };
   }
   await flushMqttTelemetry(runtime);
   const store = longevityStoreFor(runtime);
@@ -105,6 +105,7 @@ async function longevityResource(runtime: Runtime): Promise<Record<string, unkno
   return {
     enabled: true,
     budget,
+    telemetry_stop: telemetryStopStatus(runtime),
     vehicles: vehicles.map((vehicle) => store?.summaryFor(vehicle.vin) ?? { vin: vehicle.vin, sample_count: 0 }),
   };
 }
