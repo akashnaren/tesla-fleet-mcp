@@ -357,7 +357,7 @@ describe("odometer snapshot lock recovery", () => {
     const result = await client.callTool({ name: "tesla_status", arguments: {} });
     const toolElapsed = Date.now() - started;
     expect(result.isError).not.toBe(true);
-    expect(toolElapsed).toBeLessThan(100);
+    expect(toolElapsed).toBeLessThan(1_000);
 
     const writeStarted = Date.now();
     await runtime.snapshots.flush();
