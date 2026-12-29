@@ -420,6 +420,7 @@ export function registerTools(server: McpServer, runtime: Runtime): void {
         const filtered = await client.restrictToAllowedVehicles(raw, "charging");
         return jsonResult(
           withChargingPageFlags(filtered, raw, {
+            pageNo: typeof query.pageNo === "number" ? query.pageNo : undefined,
             pageSize: typeof query.pageSize === "number" ? query.pageSize : undefined,
           }),
         );

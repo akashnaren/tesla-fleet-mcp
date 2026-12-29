@@ -381,7 +381,11 @@ function isChargingContainer(record: Record<string, unknown>): boolean {
   if (Array.isArray(record.response) || (record.response && typeof record.response === "object")) {
     return true;
   }
-  return ["data", "results", "sessions", "history"].some((key) => Array.isArray(record[key]));
+  if (["data", "results", "sessions", "history"].some((key) => Array.isArray(record[key]))) {
+    return true;
+  }
+  const hasTotal = Object.keys(record).some((key) => TOTAL_KEYS.has(normalizeKey(key)));
+  return hasTotal && ["data", "results", "sessions", "history"].some((key) => key in record && record[key] == null);
 }
 
 function looksLikeChargingRecord(record: Record<string, unknown>): boolean {
@@ -406,7 +410,7 @@ function rewriteChargingTotals(value: unknown): void {
   const kept = countKeptRows(record);
   if (isChargingContainer(record)) {
     for (const [key, child] of Object.entries(record)) {
-      if (typeof child === "number" && TOTAL_KEYS.has(normalizeKey(key))) {
+      if (TOTAL_KEYS.has(normalizeKey(key)) && chargingTotalValue(child)) {
         record[key] = kept;
       }
     }
@@ -513,9 +517,16 @@ function rewriteTotals(original: Record<string, unknown>, filtered: Record<strin
   }
 }
 
+function chargingTotalValue(value: unknown): boolean {
+  if (typeof value === "number" && Number.isFinite(value)) {
+    return true;
+  }
+  return typeof value === "string" && value.trim() !== "" && Number.isFinite(Number(value));
+}
+
 function rewriteSummary(summary: Record<string, unknown>, filteredCount: number): void {
   for (const [key, value] of Object.entries(summary)) {
-    if (typeof value === "number" && TOTAL_KEYS.has(normalizeKey(key))) {
+    if (TOTAL_KEYS.has(normalizeKey(key)) && chargingTotalValue(value)) {
       summary[key] = filteredCount;
     }
   }
@@ -525,6 +536,9 @@ function countKeptRows(filtered: Record<string, unknown>): number {
   for (const key of ["response", "data", "results", "sessions", "history"]) {
     if (Array.isArray(filtered[key])) {
       return filtered[key].length;
+    }
+    if (key in filtered && filtered[key] == null) {
+      return 0;
     }
   }
   if (filtered.response && typeof filtered.response === "object" && !Array.isArray(filtered.response)) {
