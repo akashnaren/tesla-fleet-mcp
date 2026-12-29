@@ -435,7 +435,7 @@ export function registerTools(server: McpServer, runtime: Runtime): void {
           pdf_base64: result.binaryBase64 ?? null,
           metadata: result.data,
         };
-      }),
+      }, "charging"),
   );
 
   server.registerTool(

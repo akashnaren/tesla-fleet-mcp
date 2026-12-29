@@ -489,6 +489,7 @@ export async function getChargingSummary(
   const view = await loadSelectedView(runtime, args.vin ?? args.vehicle);
   const rows: unknown[] = [];
   const seenSessions = new Set<string>();
+  const seenKeptSessions = new Set<string>();
   let pagesFetched = 0;
   let unfilteredCount = 0;
   let observedPageSize = 0;
@@ -519,7 +520,13 @@ export async function getChargingSummary(
     }
     unfilteredCount += freshRows.length;
     observedPageSize = Math.max(observedPageSize, rawRows.length);
-    rows.push(...filterChargingRowsForVin(chargingHistoryRows(history), view.vehicle.vin));
+    rows.push(
+      ...takeUnseenChargingRows(
+        filterChargingRowsForVin(chargingHistoryRows(history), view.vehicle.vin),
+        seenKeptSessions,
+        true,
+      ),
+    );
     if (
       chargingHistoryPageComplete(
         raw,
@@ -553,8 +560,10 @@ export async function getChargingSummary(
   }
   const mixed = billedByCurrency.size > 1;
   const singleCurrency = !mixed && billedByCurrency.size === 1 ? [...billedByCurrency.keys()][0] : undefined;
-  const billed = singleCurrency !== undefined ? round1(billedByCurrency.get(singleCurrency) ?? 0) : null;
+  const billed =
+    singleCurrency !== undefined ? roundCurrency(billedByCurrency.get(singleCurrency) ?? 0, singleCurrency) : null;
   const fields = view.fields;
+  const filteredAway = rows.length !== unfilteredCount;
   return withSnapshotWriteStatus(runtime, {
     vin: view.vehicle.vin,
     display_name: view.vehicle.display_name,
@@ -566,7 +575,7 @@ export async function getChargingSummary(
     billed_by_currency: billedByCurrency.size > 0 ? currencyTotals(billedByCurrency) : null,
     net_by_currency: netByCurrency.size > 0 ? currencyTotals(netByCurrency) : null,
     pages_fetched: pagesFetched,
-    total_results: totalResults ?? null,
+    total_results: filteredAway ? rows.length : (totalResults ?? null),
     truncated,
     battery_level: fields?.battery_level ?? null,
     charging_state: fields?.charging_state ?? null,
@@ -830,15 +839,16 @@ function chargingHistoryPageComplete(
   return pageRowCount < requestedPageSize || pageRowCount < observedPageSize;
 }
 
-function takeUnseenChargingRows(rows: unknown[], seen: Set<string>): unknown[] {
+function takeUnseenChargingRows(rows: unknown[], seen: Set<string>, sessionIdOnly = false): unknown[] {
   const fresh: unknown[] = [];
   for (const row of rows) {
     const key = chargingSessionKey(row);
-    if (key && seen.has(key)) {
+    const dedupeKey = sessionIdOnly ? (key?.startsWith("id:") ? key : undefined) : key;
+    if (dedupeKey && seen.has(dedupeKey)) {
       continue;
     }
-    if (key) {
-      seen.add(key);
+    if (dedupeKey) {
+      seen.add(dedupeKey);
     }
     fresh.push(row);
   }
@@ -1000,9 +1010,29 @@ function chargingRowFees(record: Record<string, unknown>): Array<{ amount: numbe
 function currencyTotals(totals: Map<string, number>): Record<string, number> {
   const result: Record<string, number> = {};
   for (const [currency, amount] of totals) {
-    result[currency || "unknown"] = round1(amount);
+    result[currency || "unknown"] = roundCurrency(amount, currency);
   }
   return result;
+}
+
+function roundCurrency(amount: number, currency: string): number {
+  const digits = currencyFractionDigits(currency);
+  const factor = 10 ** digits;
+  return Math.round(amount * factor) / factor;
+}
+
+function currencyFractionDigits(currency: string): number {
+  const code = currency.trim().toUpperCase();
+  if (!/^[A-Z]{3}$/.test(code)) {
+    return 2;
+  }
+  try {
+    const digits = new Intl.NumberFormat("en-US", { style: "currency", currency: code }).resolvedOptions()
+      .maximumFractionDigits;
+    return typeof digits === "number" ? digits : 2;
+  } catch {
+    return 2;
+  }
 }
 
 function stringField(value: unknown): string {

@@ -28,11 +28,11 @@ describe("get_charging_summary field mapping", () => {
     const summary = (await getChargingSummary(runtime, { vin: VIN })) as Summary;
     expect(summary.session_count).toBe(1);
     expect(summary.total_kwh).toBe(39);
-    expect(summary.billed_cost).toBe(18.5);
-    expect(summary.estimated_cost).toBe(18.5);
+    expect(summary.billed_cost).toBe(18.49);
+    expect(summary.estimated_cost).toBe(18.49);
     expect(summary.currency).toBe("USD");
-    expect(summary.billed_by_currency).toEqual({ USD: 18.5 });
-    expect(summary.net_by_currency).toEqual({ USD: 18.5 });
+    expect(summary.billed_by_currency).toEqual({ USD: 18.49 });
+    expect(summary.net_by_currency).toEqual({ USD: 18.49 });
     expect(summary.pages_fetched).toBe(1);
     expect(summary.total_results).toBe(1);
     expect(summary.truncated).toBe(false);
@@ -248,6 +248,7 @@ describe("get_charging_summary field mapping", () => {
     expect(summary.session_count).toBe(1);
     expect(summary.total_kwh).toBe(5);
     expect(summary.billed_cost).toBe(2);
+    expect(summary.total_results).toBe(1);
   });
 
   it("keeps fees on an allowlisted charging record and drops other or missing VINs", async () => {
@@ -345,7 +346,7 @@ describe("get_charging_summary field mapping", () => {
     expect(summary.session_count).toBe(30);
     expect(summary.total_kwh).toBe(30);
     expect(summary.pages_fetched).toBe(2);
-    expect(summary.total_results).toBe(60);
+    expect(summary.total_results).toBe(30);
     expect(summary.truncated).toBe(false);
     expect(calls.filter((call) => call.url.includes("/dx/charging/history"))).toHaveLength(2);
   });
