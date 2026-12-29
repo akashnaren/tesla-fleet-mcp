@@ -1,6 +1,7 @@
 import { stdout } from "node:process";
 import { readFlag } from "./cli-flags.js";
 import type { Runtime } from "./runtime.js";
+import { isSnapshotLockTimeout } from "./snapshot-store.js";
 import { AppError } from "./types.js";
 
 export async function runOdometerCli(runtime: Runtime, argv: string[]): Promise<void> {
@@ -38,8 +39,16 @@ async function resetOdometer(runtime: Runtime, args: string[]): Promise<void> {
   await runtime.snapshots.load();
   runtime.snapshots.invalidateOdometer(selected.vin);
   await runtime.snapshots.flush();
+  const persistError = runtime.snapshots.consumePersistError();
   stdout.write(`stored_odometer_miles=${stored.miles}\n`);
   stdout.write(`odometer_recorded_at=${stored.recorded_at}\n`);
+  if (isSnapshotLockTimeout(persistError)) {
+    stdout.write("The reset was saved. The snapshot file will catch up on the next snapshot write or restart.\n");
+    return;
+  }
+  if (persistError) {
+    throw persistError;
+  }
   stdout.write("Cached and live reads did not change this value. Use this command only after a genuine cluster replacement.\n");
 }
 

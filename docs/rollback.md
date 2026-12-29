@@ -1,6 +1,6 @@
 # Rollback
 
-Keep a copy of the previous image tag, npm version, and `/data` volume before upgrading. Do not start the previous stack until the backup is confirmed present.
+Keep a copy of the previous image tag, npm version, and `/data` volume before upgrading. Fully stop the old service before starting the new one. Older versions write `snapshots.json` without the snapshot file lock. Do not start the previous stack until the backup is confirmed present.
 
 ## Values to preserve
 

@@ -1,4 +1,4 @@
-import { chmod, open, readFile, stat, unlink } from "node:fs/promises";
+import { chmod, open, readFile, rename, stat, unlink } from "node:fs/promises";
 import { readJsonFile, writeFileAtomic } from "./atomic-json.js";
 import { snapshotAgeMs, snapshotDataAgeMs, snapshotDataIsFresh, teslaTimestampMs } from "./freshness.js";
 import { logError } from "./logger.js";
@@ -59,6 +59,7 @@ const SNAPSHOT_FILE_MODE = 0o600;
 const SNAPSHOT_LOCK_RETRY_MS = 25;
 const SNAPSHOT_LOCK_TIMEOUT_MS = 5_000;
 const SNAPSHOT_LOCK_EMPTY_GRACE_MS = 1_000;
+export const SNAPSHOT_LOCK_TIMEOUT = "Timed out waiting for the snapshot file lock.";
 
 interface SnapshotFileShape {
   snapshots?: VehicleSnapshot[];
@@ -68,6 +69,7 @@ export class SnapshotStore {
   private readonly snapshots = new Map<string, VehicleSnapshot>();
   private loaded = false;
   private writeChain: Promise<void> = Promise.resolve();
+  private lastPersistError: unknown;
   private lastOdometer: ((vin: string) => LastOdometerReading | undefined) | undefined;
   private lastResetAt: ((vin: string) => string | undefined) | undefined;
 
@@ -134,6 +136,12 @@ export class SnapshotStore {
     await this.writeChain;
   }
 
+  consumePersistError(): unknown {
+    const error = this.lastPersistError;
+    this.lastPersistError = undefined;
+    return error;
+  }
+
   private async persist(): Promise<void> {
     if (!this.path) {
       return;
@@ -146,10 +154,16 @@ export class SnapshotStore {
         await chmod(path, SNAPSHOT_FILE_MODE);
       }),
     );
-    this.writeChain = run.catch((error) => {
-      logError(`Snapshot persist skipped: ${error instanceof Error ? error.message : String(error)}`);
-    });
-    await run;
+    this.writeChain = run.then(
+      () => {
+        this.lastPersistError = undefined;
+      },
+      (error) => {
+        this.lastPersistError = error;
+        logError(`Snapshot persist skipped: ${error instanceof Error ? error.message : String(error)}`);
+      },
+    );
+    await this.writeChain;
   }
 
   private async mergeDiskSnapshots(path: string): Promise<void> {
@@ -392,15 +406,56 @@ async function withSnapshotFileLock<T>(path: string, fn: () => Promise<T>): Prom
         throw error;
       }
       if (await snapshotLockIsStale(lockPath)) {
-        await unlink(lockPath).catch(() => undefined);
+        await takeOverStaleSnapshotLock(lockPath);
         continue;
       }
       if (Date.now() - started > SNAPSHOT_LOCK_TIMEOUT_MS) {
-        throw new Error("Timed out waiting for the snapshot file lock.");
+        throw new Error(SNAPSHOT_LOCK_TIMEOUT);
       }
       await new Promise((resolve) => setTimeout(resolve, SNAPSHOT_LOCK_RETRY_MS));
     }
   }
+}
+
+async function takeOverStaleSnapshotLock(lockPath: string): Promise<void> {
+  const reclaimPath = `${lockPath}.reclaim`;
+  try {
+    const handle = await open(reclaimPath, "wx", SNAPSHOT_FILE_MODE);
+    try {
+      await handle.writeFile(`${process.pid}\n`, "utf8");
+      await handle.sync();
+      await chmod(reclaimPath, SNAPSHOT_FILE_MODE);
+      if (await snapshotLockIsStale(lockPath)) {
+        await unlink(lockPath).catch((error) => {
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+            throw error;
+          }
+        });
+      }
+    } finally {
+      await handle.close();
+      await unlink(reclaimPath).catch(() => undefined);
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") {
+      throw error;
+    }
+    if (await snapshotLockIsStale(reclaimPath)) {
+      const abandoned = `${reclaimPath}.stale.${process.pid}`;
+      try {
+        await rename(reclaimPath, abandoned);
+        await unlink(abandoned).catch(() => undefined);
+      } catch (renameError) {
+        if ((renameError as NodeJS.ErrnoException).code !== "ENOENT") {
+          throw renameError;
+        }
+      }
+    }
+  }
+}
+
+export function isSnapshotLockTimeout(error: unknown): boolean {
+  return error instanceof Error && error.message === SNAPSHOT_LOCK_TIMEOUT;
 }
 
 async function snapshotLockIsStale(lockPath: string): Promise<boolean> {
