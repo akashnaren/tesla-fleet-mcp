@@ -1,5 +1,6 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import * as z from "zod/v4";
+import { CHARGING_HISTORY_MAX_PAGE_SIZE } from "../charging-history-page.js";
 import { assertEnergyAccess, effectiveSafety, getClientContext, vehicleAllowed } from "../client-context.js";
 import {
   ensureFreshSnapshot,
@@ -398,8 +399,8 @@ export function registerTools(server: McpServer, runtime: Runtime): void {
         end_time: z.string().optional(),
         pageNo: z.number().int().positive().optional(),
         page_no: z.number().int().positive().optional(),
-        pageSize: z.number().int().positive().max(100).optional(),
-        page_size: z.number().int().positive().max(100).optional(),
+        pageSize: z.number().int().positive().max(CHARGING_HISTORY_MAX_PAGE_SIZE).optional(),
+        page_size: z.number().int().positive().max(CHARGING_HISTORY_MAX_PAGE_SIZE).optional(),
         sortBy: z.string().optional(),
         sort_by: z.string().optional(),
         sortOrder: z.enum(["ASC", "DESC"]).optional(),
