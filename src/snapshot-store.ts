@@ -60,6 +60,7 @@ export interface LastOdometerReading {
 const DEFAULT_SNAPSHOT_MAX = 64;
 const SNAPSHOT_FILE_MODE = 0o600;
 const SNAPSHOT_LOCK_TIMEOUT_MS = 5_000;
+const SNAPSHOT_SHUTDOWN_WAIT_MS = 1_000;
 const SNAPSHOT_TEMP_MAX_AGE_MS = 60_000;
 export const SNAPSHOT_LOCK_TIMEOUT = "Timed out waiting for the snapshot file lock.";
 export const SNAPSHOT_DEFERRED_EXIT_CODE = 3;
@@ -177,24 +178,35 @@ export class SnapshotStore {
     await this.writeChain;
   }
 
-  async shutdownFlush(timeoutMs = SNAPSHOT_LOCK_TIMEOUT_MS): Promise<void> {
+  async shutdownFlush(timeoutMs = SNAPSHOT_SHUTDOWN_WAIT_MS): Promise<void> {
     this.closed = true;
     this.clearPendingRetryTimer();
-    const deadline = Date.now() + timeoutMs;
-    while (this.pendingVins.size > 0 && Date.now() < deadline) {
-      await this.persist();
-      if (this.pendingVins.size === 0) {
-        return;
-      }
-      const remaining = deadline - Date.now();
-      if (remaining <= 0) {
-        break;
-      }
-      await sleep(Math.min(50, remaining));
+    if (this.pendingVins.size === 0) {
+      return;
+    }
+    if (this.lastSnapshotWrite !== "deferred") {
+      await Promise.race([this.writeChain.then(() => undefined), sleep(timeoutMs)]);
     }
     if (this.pendingVins.size > 0) {
       this.writePendingFile();
     }
+  }
+
+  refreshCommittedFile(): void {
+    if (!this.path || !this.loaded) {
+      return;
+    }
+    this.mergeDiskSnapshotsSync(this.path);
+  }
+
+  async persistWithoutLockWait(): Promise<void> {
+    if (!this.path || this.pendingVins.size === 0) {
+      return;
+    }
+    if (snapshotLockIsBusy(this.lockDatabasePath ?? defaultLockDatabasePath(this.path))) {
+      return;
+    }
+    await this.writeChain;
   }
 
   consumePersistError(): unknown {
@@ -318,8 +330,11 @@ export class SnapshotStore {
         continue;
       }
       const memory = this.get(snapshot.vin);
-      const chosen = !memory || snapshotFetchedAtMs(snapshot) >= snapshotFetchedAtMs(memory) ? snapshot : memory;
-      this.set(this.withLastOdometer(chosen), false);
+      if (memory && snapshotFetchedAtMs(snapshot) <= snapshotFetchedAtMs(memory)) {
+        continue;
+      }
+      const chosen = this.withLastOdometer(snapshot);
+      this.set(chosen, false);
       this.pendingVins.add(chosen.vin.toUpperCase());
     }
     if (this.pendingVins.size > 0) {
@@ -387,6 +402,7 @@ export class SnapshotStore {
   }
 
   serve(vin: string, config: AppConfig, now = new Date()): ServedSnapshot | undefined {
+    this.refreshCommittedFile();
     const snapshot = this.get(vin);
     if (!snapshot) {
       return undefined;
@@ -399,6 +415,7 @@ export class SnapshotStore {
   }
 
   serveAll(config: AppConfig, now = new Date()): ServedSnapshot[] {
+    this.refreshCommittedFile();
     return this.list().map((snapshot) => {
       const reconciled = this.withLastOdometer(snapshot);
       if (snapshotOdometerChanged(snapshot, reconciled)) {
@@ -559,6 +576,15 @@ function defaultLockDatabasePath(snapshotPath: string): string {
   return join(dirname(snapshotPath), "snapshot-lock.sqlite");
 }
 
+function snapshotLockIsBusy(lockDatabasePath: string): boolean {
+  try {
+    runSnapshotSqliteLock(lockDatabasePath, 0, undefined, () => undefined, false);
+    return false;
+  } catch (error) {
+    return isSqliteBusy(error) || isSnapshotLockTimeout(error);
+  }
+}
+
 async function withSnapshotSqliteLock(
   lockDatabasePath: string,
   mode: "async" | "blocking",
@@ -601,11 +627,11 @@ function runSnapshotSqliteLock(
   mkdirSync(dirname(lockDatabasePath), { recursive: true });
   const db = new DatabaseSync(lockDatabasePath);
   try {
-    db.exec(`PRAGMA busy_timeout=${busyTimeoutMs};`);
-    db.exec("PRAGMA journal_mode=DELETE;");
-    db.exec("CREATE TABLE IF NOT EXISTS snapshot_lock (id INTEGER PRIMARY KEY);");
-    chmodSync(lockDatabasePath, SNAPSHOT_FILE_MODE);
     try {
+      db.exec(`PRAGMA busy_timeout=${busyTimeoutMs};`);
+      db.exec("PRAGMA journal_mode=DELETE;");
+      db.exec("CREATE TABLE IF NOT EXISTS snapshot_lock (id INTEGER PRIMARY KEY);");
+      chmodSync(lockDatabasePath, SNAPSHOT_FILE_MODE);
       db.exec("BEGIN IMMEDIATE;");
     } catch (error) {
       if (isSqliteBusy(error) && mapBusyToTimeout) {

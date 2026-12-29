@@ -215,7 +215,8 @@ export function registerTools(server: McpServer, runtime: Runtime): void {
             allowedVehicles.some((item) => item.vin === snapshot.vin) &&
             vehicleAllowed(snapshot.vin, snapshot.display_name, config.allowedVins),
         );
-        await runtime.snapshots.flush();
+        await runtime.snapshots.persistWithoutLockWait();
+        runtime.snapshots.refreshCommittedFile();
         return {
           ...structuredResult({
             snapshots: payload,
