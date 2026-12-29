@@ -83,6 +83,22 @@ function filterValue(
   }
 
   const record = value as Record<string, unknown>;
+  if (mode === "charging" && topLevel && shouldDropBareChargingTopLevel(record, allowlist)) {
+    return DROP;
+  }
+  if (
+    mode === "charging" &&
+    !topLevel &&
+    parentKey &&
+    normalizeKey(parentKey) === "metadata" &&
+    !insideMatchedChargingRecord &&
+    !chargingRecordAllowed(record, allowlist) &&
+    (looksLikeChargingRecord(record) ||
+      chargingSubtreeDisallowed(record, allowlist) ||
+      Object.keys(record).length === 0)
+  ) {
+    return DROP;
+  }
   if (!topLevel && shouldDropRecord(record, allowlist, mode, insideMatchedChargingRecord)) {
     return DROP;
   }
@@ -159,6 +175,20 @@ function filterArrayItem(
     return DROP;
   }
   return filterValue(record, allowlist, mode === "products" ? "default" : mode, false, undefined, false);
+}
+
+function shouldDropBareChargingTopLevel(record: Record<string, unknown>, allowlist: VehicleAllowlist): boolean {
+  if (isChargingContainer(record) || chargingRecordAllowed(record, allowlist)) {
+    return false;
+  }
+  if (chargingSubtreeDisallowed(record, allowlist)) {
+    return true;
+  }
+  if (looksLikeChargingRecord(record) || hasVehicleIdentity(record) || objectLooksLikeUnidentifiedVehicleRecord(record)) {
+    return true;
+  }
+  const keys = Object.keys(record).map((key) => normalizeKey(key));
+  return keys.length > 0 && keys.every((key) => key === "metadata");
 }
 
 function chargingRecordAllowed(record: Record<string, unknown>, allowlist: VehicleAllowlist): boolean {
@@ -256,7 +286,11 @@ function shouldDropRecord(
       return true;
     }
     if (!insideMatchedChargingRecord && !isChargingContainer(record) && !chargingRecordAllowed(record, allowlist)) {
-      return objectLooksLikeUnidentifiedVehicleRecord(record) || hasVehicleIdentity(record);
+      return (
+        objectLooksLikeUnidentifiedVehicleRecord(record) ||
+        hasVehicleIdentity(record) ||
+        looksLikeChargingRecord(record)
+      );
     }
     return false;
   }

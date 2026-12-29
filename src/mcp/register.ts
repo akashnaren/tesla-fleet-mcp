@@ -25,7 +25,7 @@ import {
 } from "./tool-catalog.js";
 import { metadataFor } from "./tool-metadata.js";
 import { mergedToolsets } from "../toolsets.js";
-import { registerWorkflowTools } from "./workflows.js";
+import { registerWorkflowTools, withChargingPageFlags } from "./workflows.js";
 
 export { REQUIRED_READ_TOOLS, REQUIRED_WORKFLOW_COMMAND_TOOLS, REQUIRED_WORKFLOW_READ_TOOLS };
 
@@ -406,16 +406,27 @@ export function registerTools(server: McpServer, runtime: Runtime): void {
         sort_order: z.enum(["ASC", "DESC"]).optional(),
       },
     }),
-    async (args) =>
-      read(async () => {
+    async (args) => {
+      try {
         const query = chargingHistoryQuery(args);
+        let raw: unknown;
         if (query.vin) {
           const vin = assertVin(String(query.vin));
           await client.assertVinAllowed(vin);
-          return client.fleetGet("/api/1/dx/charging/history", { ...query, vin });
+          raw = await client.fleetGet("/api/1/dx/charging/history", { ...query, vin });
+        } else {
+          raw = await client.fleetGet("/api/1/dx/charging/history", query);
         }
-        return client.fleetGet("/api/1/dx/charging/history", query);
-      }, "charging"),
+        const filtered = await client.restrictToAllowedVehicles(raw, "charging");
+        return jsonResult(
+          withChargingPageFlags(filtered, raw, {
+            pageSize: typeof query.pageSize === "number" ? query.pageSize : undefined,
+          }),
+        );
+      } catch (error) {
+        return errorResult(error);
+      }
+    },
   );
 
   server.registerTool(
@@ -449,15 +460,27 @@ export function registerTools(server: McpServer, runtime: Runtime): void {
         offset: z.number().int().min(0).optional(),
       },
     }),
-    async (args) =>
-      read(async () => {
+    async (args) => {
+      try {
+        let raw: unknown;
         if (args.vin) {
           const vin = assertVin(args.vin);
           await client.assertVinAllowed(vin);
-          return client.fleetGet("/api/1/dx/charging/sessions", { ...args, vin });
+          raw = await client.fleetGet("/api/1/dx/charging/sessions", { ...args, vin });
+        } else {
+          raw = await client.fleetGet("/api/1/dx/charging/sessions", args);
         }
-        return client.fleetGet("/api/1/dx/charging/sessions", args);
-      }, "charging"),
+        const filtered = await client.restrictToAllowedVehicles(raw, "charging");
+        return jsonResult(
+          withChargingPageFlags(filtered, raw, {
+            limit: typeof args.limit === "number" ? args.limit : undefined,
+            offset: typeof args.offset === "number" ? args.offset : undefined,
+          }),
+        );
+      } catch (error) {
+        return errorResult(error);
+      }
+    },
   );
 
   server.registerTool("energy_products", toolConfig("energy_products"), async () =>

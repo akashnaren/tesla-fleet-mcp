@@ -482,6 +482,18 @@ export async function prepareDrive(runtime: Runtime, args: Record<string, unknow
 const CHARGING_HISTORY_PAGE_SIZE = 50;
 const CHARGING_HISTORY_MAX_PAGES = 20;
 
+export function withChargingPageFlags(
+  filtered: unknown,
+  raw: unknown,
+  request: { pageSize?: number; limit?: number; offset?: number } = {},
+): unknown {
+  const flags = chargingPageFlags(raw, request);
+  if (filtered && typeof filtered === "object" && !Array.isArray(filtered)) {
+    return { ...(filtered as Record<string, unknown>), ...flags };
+  }
+  return { response: filtered, ...flags };
+}
+
 export async function getChargingSummary(
   runtime: Runtime,
   args: { vin?: string; vehicle?: string; start_time?: string; end_time?: string },
@@ -957,6 +969,71 @@ function filterChargingRowsForVin(
     }
     return chargingRowVin(row as Record<string, unknown>, wanted, vehicleIds) === wanted;
   });
+}
+
+function chargingPageFlags(
+  raw: unknown,
+  request: { pageSize?: number; limit?: number; offset?: number },
+): { has_more: boolean; truncated: boolean } {
+  const rows = chargingPageRows(raw);
+  const meta = chargingPageMeta(raw);
+  const offset = request.offset ?? 0;
+  const pageSize = request.pageSize ?? request.limit;
+  let more = false;
+  if (meta.hasMore === true) {
+    more = true;
+  } else if (meta.hasMore === false) {
+    more = false;
+  } else if (meta.total !== undefined) {
+    more = offset + rows.length < meta.total;
+  } else if (pageSize !== undefined) {
+    more = rows.length >= pageSize;
+  } else {
+    more = rows.length >= CHARGING_HISTORY_PAGE_SIZE;
+  }
+  return { has_more: more, truncated: more };
+}
+
+function chargingPageRows(page: unknown): unknown[] {
+  const rows = chargingHistoryRows(page);
+  if (rows.length > 0 || !page || typeof page !== "object") {
+    return rows;
+  }
+  const record = page as Record<string, unknown>;
+  for (const key of ["sessions", "history", "results"]) {
+    if (Array.isArray(record[key])) {
+      return record[key] as unknown[];
+    }
+  }
+  if (record.response && typeof record.response === "object" && !Array.isArray(record.response)) {
+    const nested = record.response as Record<string, unknown>;
+    for (const key of ["sessions", "history", "results"]) {
+      if (Array.isArray(nested[key])) {
+        return nested[key] as unknown[];
+      }
+    }
+  }
+  return rows;
+}
+
+function chargingPageMeta(page: unknown): { total?: number; hasMore?: boolean } {
+  if (!page || typeof page !== "object") {
+    return {};
+  }
+  const record = page as Record<string, unknown>;
+  const nested =
+    record.response && typeof record.response === "object" && !Array.isArray(record.response)
+      ? (record.response as Record<string, unknown>)
+      : record;
+  const total = numberField(
+    nested.totalResults ?? nested.total_results ?? nested.total ?? record.totalResults ?? record.total_results,
+  );
+  const hasMoreRaw =
+    nested.hasMoreData ?? nested.has_more_data ?? nested.hasMore ?? nested.has_more ?? record.hasMoreData ?? record.hasMore;
+  return {
+    ...(total !== null ? { total } : {}),
+    ...(typeof hasMoreRaw === "boolean" ? { hasMore: hasMoreRaw } : {}),
+  };
 }
 
 function chargingHistoryMeta(page: unknown): { total?: number; hasMore?: boolean } {
