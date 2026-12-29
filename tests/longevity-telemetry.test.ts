@@ -17,11 +17,13 @@ import {
   telemetryBudgetFor,
   worstCaseSignals,
 } from "../src/telemetry-budget.js";
-import { handleTelemetryPush } from "../src/telemetry-receiver.js";
+import { fetchCachedVehicleData, fetchOnDemandVehicleData } from "../src/live-reads.js";
+import { runOdometerCli } from "../src/odometer-cli.js";
+import { handleTelemetryPush, ingestTelemetryPayload } from "../src/telemetry-receiver.js";
 import { closeTelemetryMtls, startTelemetryMtls } from "../src/telemetry-mtls.js";
 import { isTelemetryReceiveWindow } from "../src/telemetry-schedule.js";
 import { startHttp } from "../src/transports/http.js";
-import { createTestRuntime, defaultFleetHandler } from "./helpers.js";
+import { createTestRuntime, defaultFleetHandler, jsonResponse } from "./helpers.js";
 
 const VIN = "5YJ3E1EA1KF000001";
 const BLOCKED = "5YJ3E1EA1KF000002";
@@ -335,6 +337,69 @@ describe("longevity telemetry", () => {
     const resource = await client.readResource({ uri: "tesla://vehicles/longevity" });
     const text = resource.contents[0] && "text" in resource.contents[0] ? resource.contents[0].text : "";
     expect(text).not.toContain("ModuleTempMax");
+  });
+
+  it("keeps the stored reset odometer on snapshots after telemetry ingest", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "tfm-longevity-odo-"));
+    const liveAt = Date.now() - 60_000;
+    const { runtime } = createTestRuntime((call) => {
+      if (call.url.includes("/vehicle_data")) {
+        return jsonResponse({
+          response: {
+            charge_state: { battery_level: 70, timestamp: liveAt },
+            vehicle_state: { odometer: 11111.1, locked: true, timestamp: liveAt },
+          },
+        });
+      }
+      return defaultFleetHandler(call);
+    }, {
+      TESLA_TOKENS_FILE: join(dir, "tokens.json"),
+      TESLA_CALL_LOG_FILE: join(dir, "call-friction.sqlite"),
+      TESLA_SNAPSHOT_FILE: join(dir, "snapshots.json"),
+      TESLA_DEFAULT_VEHICLE: VIN,
+      TESLA_TELEMETRY_RECEIVER: "1",
+      TESLA_TELEMETRY_TOKEN: "telemetry-secret-token",
+      TESLA_LONGEVITY: "1",
+      TESLA_LONGEVITY_FILE: join(dir, "longevity.sqlite"),
+      ...OPEN_WINDOW,
+    });
+    const vehicle = (await runtime.client.listVehicles()).find((item) => item.vin === VIN);
+    if (!vehicle) {
+      throw new Error("missing vehicle");
+    }
+    await fetchOnDemandVehicleData(runtime, vehicle);
+    await fetchCachedVehicleData(runtime, vehicle);
+    await runOdometerCli(runtime, ["reset", "--reset", "--vehicle", VIN, "--miles", "1200"]);
+    expect(runtime.snapshots.serve(VIN, runtime.config)?.odometer_miles).toBe(1200);
+
+    const res = {
+      writeHead() {
+        return res;
+      },
+      end() {
+        return res;
+      },
+    } as unknown as ServerResponse;
+    await ingestTelemetryPayload(
+      runtime,
+      {
+        vin: VIN,
+        data: {
+          vehicle_state: { odometer: 11111.1, timestamp: Date.now() },
+          Odometer: 11111.1,
+          Soc: 70,
+        },
+      },
+      res,
+      { longevityOnlyWindow: false },
+    );
+
+    expect(runtime.callLog.lastOdometer(VIN)?.miles).toBe(1200);
+    const served = runtime.snapshots.serve(VIN, runtime.config);
+    expect(served?.odometer_miles).toBe(1200);
+    expect(served?.odometer_source).toBe("overridden");
+    const vehicleState = served?.vehicle_state;
+    expect(vehicleState && typeof vehicleState === "object" ? (vehicleState as { odometer?: unknown }).odometer : undefined).toBe(1200);
   });
 
   it("rejects an mTLS connection that has no client certificate", async () => {
