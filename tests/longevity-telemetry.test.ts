@@ -93,10 +93,15 @@ describe("longevity telemetry", () => {
     const three = planLongevityCost(3, LONGEVITY_CONFIG_FIELDS.length, DEFAULT_SIGNAL_BUDGET, schedule);
     expect(one.window_hours).toBe(24);
     expect(one.interval_lengthened).toBe(true);
-    expect(one.interval_seconds).toBe(122);
+    expect(LONGEVITY_CONFIG_FIELDS).toContain("TpmsLastSeenPressureTimeFl");
+    expect(LONGEVITY_CONFIG_FIELDS).toContain("TpmsLastSeenPressureTimeFr");
+    expect(LONGEVITY_CONFIG_FIELDS).toContain("TpmsLastSeenPressureTimeRl");
+    expect(LONGEVITY_CONFIG_FIELDS).toContain("TpmsLastSeenPressureTimeRr");
+    expect(LONGEVITY_CONFIG_FIELDS).toHaveLength(21);
+    expect(one.interval_seconds).toBe(150);
     expect(one.worst_case_signals).toBeLessThan(DEFAULT_SIGNAL_BUDGET);
-    expect(two.interval_seconds).toBe(243);
-    expect(three.interval_seconds).toBe(365);
+    expect(two.interval_seconds).toBe(301);
+    expect(three.interval_seconds).toBe(451);
     expect(three.worst_case_usd).toBeLessThan(2.5);
   });
 
@@ -135,6 +140,28 @@ describe("longevity telemetry", () => {
     expect(summary.brick_voltage_imbalance).toBeCloseTo(0.07);
     expect(summary.phantom_drain_soc).toBe(2);
     expect(summary.limits.per_cell_voltage).toBe(false);
+  });
+
+  it("stores Tesla TPMS last-seen times and uses the oldest as the tyre read time", () => {
+    const sample = parseLongevityPayload(
+      {
+        vin: VIN,
+        data: {
+          TpmsPressureFl: 2.9,
+          TpmsLastSeenPressureTimeFl: 1_700_000_100,
+          TpmsLastSeenPressureTimeFr: { seconds: 1_700_000_050, nanos: 0 },
+          TpmsLastSeenPressureTimeRl: "2023-11-14T22:14:20.000Z",
+          TpmsLastSeenPressureTimeRr: "1700000200",
+        },
+      },
+      VIN,
+      new Date("2026-12-01T16:00:00.000Z"),
+    );
+    expect(sample?.fields.TpmsLastSeenPressureTimeFl).toBe(1_700_000_100);
+    expect(sample?.fields.TpmsLastSeenPressureTimeFr).toBe(1_700_000_050);
+    expect(sample?.recorded_at).toBe("2026-12-01T16:00:00.000Z");
+    const summary = summarizeLongevity(VIN, [sample!]);
+    expect(summary.tpms_read_at).toBe(new Date(1_700_000_050 * 1000).toISOString());
   });
 
   it("drops invalid datums and unknown fields", () => {
@@ -208,7 +235,7 @@ describe("longevity telemetry", () => {
     expect(accepted.isError).toBe(false);
     const sent = calls.find((item) => item.method === "POST" && item.url.includes("/fleet_telemetry_config"));
     const body = JSON.parse(sent?.body ?? "{}") as { config: { fields: Record<string, { interval_seconds: number }> } };
-    expect(body.config.fields.Soc?.interval_seconds).toBe(243);
+    expect(body.config.fields.Soc?.interval_seconds).toBe(301);
   });
 
   it("refuses delivery_policy and refuses a partial rewrite after the allowlist grows", async () => {
@@ -357,6 +384,51 @@ describe("longevity telemetry", () => {
     const resource = await client.readResource({ uri: "tesla://vehicles/longevity" });
     const text = resource.contents[0] && "text" in resource.contents[0] ? resource.contents[0].text : "";
     expect(text).not.toContain("ModuleTempMax");
+  });
+
+  it("accepts the old bearer receiver at night when longevity is off", async () => {
+    const { runtime } = createTestRuntime(defaultFleetHandler, {
+      TESLA_TELEMETRY_RECEIVER: "1",
+      TESLA_TELEMETRY_TOKEN: "telemetry-secret-token",
+    });
+    closeReceiveWindow(runtime);
+    let status = 0;
+    const req = {
+      method: "POST",
+      headers: { authorization: "Bearer telemetry-secret-token" },
+      async *[Symbol.asyncIterator]() {
+        yield Buffer.from(JSON.stringify({ vin: VIN, data: { Soc: 70 } }));
+      },
+    } as unknown as IncomingMessage;
+    const res = {
+      writeHead(code: number) {
+        status = code;
+        return res;
+      },
+      end() {
+        return res;
+      },
+    } as unknown as ServerResponse;
+    await handleTelemetryPush(runtime, req, res);
+    expect(runtime.config.longevityEnabled).toBe(false);
+    expect(status).toBe(202);
+  });
+
+  it("binds telemetry systemd units to the rest-timer daytime target", () => {
+    const receiver = readFileSync(new URL("../deploy/systemd/fleet-telemetry-receiver.service", import.meta.url), "utf8");
+    const stack = readFileSync(new URL("../deploy/systemd/fleet-telemetry-stack.service", import.meta.url), "utf8");
+    const startTimer = readFileSync(new URL("../deploy/systemd/fleet-telemetry-receiver-start.timer", import.meta.url), "utf8");
+    const stopTimer = readFileSync(new URL("../deploy/systemd/fleet-telemetry-receiver-stop.timer", import.meta.url), "utf8");
+    for (const unit of [receiver, stack]) {
+      expect(unit).toContain("WantedBy=<daytime-rest-target>");
+      expect(unit).toContain("PartOf=<daytime-rest-target>");
+      expect(unit).toContain("Requires=<daytime-rest-target>");
+      expect(unit).not.toMatch(/OnCalendar=/);
+    }
+    expect(startTimer).toContain("OnCalendar=<morning-rest-oncalendar>");
+    expect(stopTimer).toContain("OnCalendar=<evening-rest-oncalendar>");
+    expect(startTimer).not.toMatch(/OnCalendar=.*07:00/);
+    expect(stopTimer).not.toMatch(/OnCalendar=.*20:00/);
   });
 
   it("keeps the stored reset odometer on snapshots after telemetry ingest", async () => {

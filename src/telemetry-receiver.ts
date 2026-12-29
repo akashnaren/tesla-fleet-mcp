@@ -58,14 +58,17 @@ export async function handleTelemetryPush(
     return;
   }
   const payload = JSON.parse(await readBody(req)) as Record<string, unknown>;
-  await ingestTelemetryPayload(runtime, payload, res, { longevityOnlyWindow: !runtime.config.longevityEnabled });
+  await ingestTelemetryPayload(runtime, payload, res, {
+    longevityOnlyWindow: !runtime.config.longevityEnabled,
+    applyReceiveWindow: runtime.config.longevityEnabled,
+  });
 }
 
 export async function ingestTelemetryPayload(
   runtime: Runtime,
   payload: Record<string, unknown>,
   res: ServerResponse,
-  options: { longevityOnlyWindow: boolean },
+  options: { longevityOnlyWindow: boolean; applyReceiveWindow?: boolean },
 ): Promise<void> {
   const vin = typeof payload.vin === "string" ? payload.vin.trim().toUpperCase() : "";
   if (!vin) {
@@ -76,13 +79,14 @@ export async function ingestTelemetryPayload(
     res.end(JSON.stringify({ error: "vehicle_not_allowed" }));
     return;
   }
-  const receiveOpen = longevityReceiveOpen(runtime);
-  if (!options.longevityOnlyWindow && !receiveOpen) {
+  const applyReceiveWindow = options.applyReceiveWindow ?? runtime.config.longevityEnabled;
+  const receiveOpen = applyReceiveWindow ? longevityReceiveOpen(runtime) : true;
+  if (applyReceiveWindow && !options.longevityOnlyWindow && !receiveOpen) {
     res.writeHead(503, { "content-type": "application/json" });
     res.end(JSON.stringify({ error: "telemetry_receive_closed" }));
     return;
   }
-  await applyTelemetryPayload(runtime, payload, vin, receiveOpen, options.longevityOnlyWindow);
+  await applyTelemetryPayload(runtime, payload, vin, receiveOpen, options.longevityOnlyWindow || !applyReceiveWindow);
   res.writeHead(202, { "content-type": "application/json" });
   res.end(JSON.stringify({ ok: true, vin }));
 }

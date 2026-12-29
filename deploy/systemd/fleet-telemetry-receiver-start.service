@@ -1,0 +1,7 @@
+[Unit]
+Description=Start Tesla Fleet Telemetry receiver and stack
+# Used only with the paired timers. Those timers copy OnCalendar from the rest timers.
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/systemctl start fleet-telemetry-stack.service fleet-telemetry-receiver.service

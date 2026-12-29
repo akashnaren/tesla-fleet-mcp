@@ -1,0 +1,11 @@
+[Unit]
+Description=Stop Tesla Fleet Telemetry receiver with the evening rest timer
+# Copy OnCalendar from the existing evening rest timer. Do not invent a second schedule.
+
+[Timer]
+OnCalendar=<evening-rest-oncalendar>
+Persistent=true
+Unit=fleet-telemetry-receiver-stop.service
+
+[Install]
+WantedBy=timers.target

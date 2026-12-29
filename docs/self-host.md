@@ -348,7 +348,7 @@ Tesla Fleet Telemetry can stream pack thermistor min/max, brick voltage min/max,
 
 Cars speak protobuf over mTLS WebSocket to Tesla's official `tesla/fleet-telemetry` server. That public hop terminates the vehicle client certificate. The reference server then publishes each field as JSON on MQTT topic `telemetry/<VIN>/v/<field>`. Mosquitto listens only on the internal Compose network, with no published port. This MCP process subscribes to that local hop. The car-to-reference-server hop needs mTLS. The reference-server-to-receiver hop is local and unexposed.
 
-The Compose `longevity` profile starts the pinned reference server and broker. The default stack is unchanged. Broker passwords are supplied at deploy time and are not stored in the repo. The older `TESLA_TELEMETRY_RECEIVER` JSON push stays off by default. It is not the car protocol. When longevity is on, that bearer path returns 503 outside the receive window.
+The Compose `longevity` profile starts the pinned reference server and broker. The default stack is unchanged. Broker passwords are supplied at deploy time and are not stored in the repo. The older `TESLA_TELEMETRY_RECEIVER` JSON push stays off by default. It is not the car protocol. When longevity is off, that bearer path has no receive window: the window check is not called, and a payload is accepted at any hour. When longevity is on, that bearer path returns 503 outside the receive window.
 
 Read local history from `tesla://vehicles/longevity`. Results honor `TESLA_ALLOWED_VINS` and per-client allowlists.
 
@@ -356,7 +356,7 @@ Deploy steps, hostname options, partner registration, and virtual-key pairing fo
 
 ## Receive window
 
-The longevity receiver accepts samples from 7 AM up to 8 PM `America/Los_Angeles`, DST-aware. That window is the inverse of the 8 PM–7 AM rest window used by SQLite maintenance (`isPacificRestWindow`). Startup refuses a wrapped range, equal hours, a 24-hour range, a bad time zone, or any zone other than `America/Los_Angeles`. Payloads that arrive while the window is closed are dropped. When longevity is on, the bearer receiver returns 503 outside the window.
+The longevity receiver accepts samples from 7 AM up to 8 PM `America/Los_Angeles`, DST-aware. That window is the inverse of the 8 PM–7 AM rest window used by SQLite maintenance (`isPacificRestWindow`). Startup refuses a wrapped range, equal hours, a 24-hour range, a bad time zone, or any zone other than `America/Los_Angeles`. Payloads that arrive while the window is closed are dropped on the longevity MQTT path. When longevity is off, the old bearer receiver does not consult the receive window at all. When longevity is on, the bearer receiver returns 503 outside the window.
 
 Dropping a payload does not by itself decide the Tesla bill. See the billing section.
 
@@ -369,9 +369,12 @@ When longevity is on, `fleet_telemetry_config_create` accepts only this field se
 - Brick voltage: `BrickVoltageMin`, `BrickVoltageMax`
 - Charge state and type: `DetailedChargeState`, `ChargingCableType`, `FastChargerPresent`
 - `Soc`, `Odometer`
-- TPMS: `TpmsPressureFl`, `TpmsPressureFr`, `TpmsPressureRl`, `TpmsPressureRr`
+- TPMS pressure: `TpmsPressureFl`, `TpmsPressureFr`, `TpmsPressureRl`, `TpmsPressureRr`
+- TPMS last-seen time: `TpmsLastSeenPressureTimeFl`, `TpmsLastSeenPressureTimeFr`, `TpmsLastSeenPressureTimeRl`, `TpmsLastSeenPressureTimeRr`
 
-Each stored sample also keeps `recorded_at`. Extra decoded fields such as `BatteryLevel`, `EnergyRemaining`, `Gear`, and `ChargeState` are dropped.
+Tesla's Available Data list names those last-seen fields as timestamps. The matching `vehicle_data` fields are `vehicle_state.tpms_last_seen_pressure_time_fl`, `_fr`, `_rl`, and `_rr`. The fleet-telemetry v0.10.2 proto lists `TpmsLastSeenPressureTimeFl=81`, `Fr=82`, `Rl=83`, and `Rr=84`. The Value oneof in that proto has no timestamp arm, so a car may send a unix-seconds number, a numeric or RFC3339 string, or a `{seconds, nanos}` object. MQTT from the pinned reference server JSON-encodes that value on `telemetry/<VIN>/v/<field>`.
+
+Each stored sample also keeps `recorded_at`, which is the ingest clock. The tyre read time is `tpms_read_at`, the oldest of the four last-seen times on the latest sample. Tesla's docs say timestamp fields report incorrectly, and that treating the reported value as Pacific Time yields the vehicle's local time. This server stores the reported value and does not shift it. Extra decoded fields such as `BatteryLevel`, `EnergyRemaining`, `Gear`, and `ChargeState` are dropped.
 
 `include_fields`, `resend_interval_seconds`, and `alert_types` are refused. The preferred interval is 60 seconds. If the worst-case monthly count for every allowed car would reach the signal cap, the server raises `interval_seconds` until the worst case stays under the cap. It does not assume a value rarely changes.
 
@@ -385,11 +388,11 @@ Worst case counts every configured field as emitted once per interval for 24 hou
 
 | Allowed cars | Fields | 60 s worst case | Interval used | Worst-case signals | Worst-case USD |
 | --- | --- | --- | --- | --- | --- |
-| 1 | 17 | 758,897 signals, $5.059 | 122 s | 373,252 | $2.488 |
-| 2 | 17 | 1,517,794 signals, $10.119 | 243 s | 374,816 | $2.499 |
-| 3 | 17 | 2,276,691 signals, $15.178 | 365 s | 374,340 | $2.496 |
+| 1 | 21 | 937,461 signals, $6.250 | 150 s | 374,997 | $2.500 |
+| 2 | 21 | 1,874,922 signals, $12.499 | 301 s | 373,800 | $2.492 |
+| 3 | 21 | 2,812,383 signals, $18.749 | 451 s | 374,220 | $2.495 |
 
-60 seconds cannot stay under the cap for this 17-field set, including a single car. The server lengthens the interval.
+60 seconds cannot stay under the cap for this 21-field set, including a single car. The server lengthens the interval.
 
 ## Billing and re-send while the receiver is unreachable
 
@@ -464,18 +467,28 @@ All optional. Existing installs can ignore them.
 
 The receive window is 7 AM–8 PM Pacific, the inverse of the rest window. SQLite maintenance still treats 8 PM–7 AM as the rest window.
 
-If the host already stops services overnight, hook the telemetry units to those same timers. Do not guess unit names. Templates are in `deploy/systemd/`.
+If the host already stops services overnight, hook the telemetry units to those same timers. Do not guess unit names. Templates are in `deploy/systemd/`. The hours are not separately configurable. The receiver starts when the existing morning rest timer starts the daytime target, and stops when the evening rest timer stops that target.
 
-`Requires=` starts the listed units and stops this unit if a required unit is stopped. `PartOf=` propagates stop and restart only. It does not start this unit when the other unit starts. Starting the receiver at 7 AM needs the daytime target to `Wants=` the receiver, or the morning timer to start both.
+`WantedBy=<daytime-rest-target>` makes an enabled unit start when that target starts. `PartOf=<daytime-rest-target>` stops the unit when that target stops. `Requires=` also stops the unit if the target stops. `PartOf=` alone does not start the unit.
+
+If the host has a daytime target:
 
 1. List timers: `systemctl list-timers --all`
 2. List services: `systemctl list-units --type=service --all`
 3. Identify the existing rest timer and the service it already stops and starts. Call them `<rest-stop-timer>`, `<rest-start-timer>`, and `<existing-rest-service>`. Call the daytime target `<daytime-rest-target>`.
-4. Copy the templates and replace `<daytime-rest-target>` and `<repo-directory>`. Leave them disabled until certificates and broker passwords exist.
-5. Bind the receiver and compose stack to the same stop action the rest timer already uses, and to the same start action the morning timer already uses.
-6. Confirm with `systemctl cat <rest-stop-timer>` and `systemctl cat <telemetry-receiver-service>` before enabling anything.
+4. Copy `fleet-telemetry-receiver.service` and `fleet-telemetry-stack.service` to `/etc/systemd/system/`. Replace `<daytime-rest-target>` and `<repo-directory>`. Do not add hour settings.
+5. Run `sudo systemctl daemon-reload`.
+6. Run `sudo systemctl enable fleet-telemetry-receiver.service fleet-telemetry-stack.service`. Enable creates the `WantedBy` links. Do not start the units by hand outside the rest-timer window.
+7. Confirm with `systemctl cat <rest-stop-timer>`, `systemctl cat fleet-telemetry-receiver.service`, and `systemctl show -p WantedBy,PartOf fleet-telemetry-receiver.service`.
 
-The in-process window still drops samples if the process is up outside those hours.
+If the host has no daytime target, use the paired timers instead. Copy `OnCalendar` from the existing morning and evening rest timers into `<morning-rest-oncalendar>` and `<evening-rest-oncalendar>`. Do not invent a second schedule.
+
+1. Copy the receiver, stack, start, and stop units and both timers to `/etc/systemd/system/`. Replace `<repo-directory>` and the two `OnCalendar` placeholders. Delete the `Requires=`, `PartOf=`, `After=`, and `WantedBy=` lines that name `<daytime-rest-target>`.
+2. Run `sudo systemctl daemon-reload`.
+3. Run `sudo systemctl enable --now fleet-telemetry-receiver-start.timer fleet-telemetry-receiver-stop.timer`.
+4. Confirm with `systemctl cat <rest-start-timer>` and `systemctl cat fleet-telemetry-receiver-start.timer` that both use the same `OnCalendar`.
+
+The in-process window still drops samples if the process is up outside those hours. This runbook was not executed on a host.
 
 ### Partner registration
 

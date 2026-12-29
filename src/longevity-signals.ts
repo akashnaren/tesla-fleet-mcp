@@ -17,6 +17,17 @@ export const LONGEVITY_CONFIG_FIELDS = [
   "TpmsPressureFr",
   "TpmsPressureRl",
   "TpmsPressureRr",
+  "TpmsLastSeenPressureTimeFl",
+  "TpmsLastSeenPressureTimeFr",
+  "TpmsLastSeenPressureTimeRl",
+  "TpmsLastSeenPressureTimeRr",
+] as const;
+
+export const TPMS_LAST_SEEN_FIELDS = [
+  "TpmsLastSeenPressureTimeFl",
+  "TpmsLastSeenPressureTimeFr",
+  "TpmsLastSeenPressureTimeRl",
+  "TpmsLastSeenPressureTimeRr",
 ] as const;
 
 /** Stored longevity fields. Extra decoded fields outside this set are dropped. */
@@ -26,6 +37,7 @@ export type LongevityField = (typeof LONGEVITY_FIELDS)[number];
 
 const FIELD_SET = new Set<string>(LONGEVITY_FIELDS);
 const CONFIG_FIELD_SET = new Set<string>(LONGEVITY_CONFIG_FIELDS);
+const TPMS_LAST_SEEN_SET = new Set<string>(TPMS_LAST_SEEN_FIELDS);
 
 export interface LongevitySample {
   vin: string;
@@ -40,6 +52,7 @@ export interface LongevitySummary {
   brick_voltage_imbalance: number | null;
   phantom_drain_soc: number | null;
   phantom_drain_kwh: number | null;
+  tpms_read_at: string | null;
   limits: {
     per_cell_voltage: false;
     per_brick_map: false;
@@ -59,7 +72,7 @@ export function parseLongevityPayload(payload: Record<string, unknown>, vin: str
     if (!FIELD_SET.has(key) || isInvalid(value)) {
       continue;
     }
-    const parsed = scalar(value);
+    const parsed = TPMS_LAST_SEEN_SET.has(key) ? timestampValue(value) : scalar(value);
     if (parsed !== undefined) {
       fields[key as LongevityField] = parsed;
     }
@@ -82,6 +95,7 @@ export function summarizeLongevity(vin: string, samples: LongevitySample[]): Lon
     brick_voltage_imbalance: brickMax !== null && brickMin !== null ? brickMax - brickMin : null,
     phantom_drain_soc: parked?.socDrop ?? null,
     phantom_drain_kwh: null,
+    tpms_read_at: tpmsReadAt(latest),
     limits: {
       per_cell_voltage: false,
       per_brick_map: false,
@@ -148,6 +162,60 @@ function extractFieldMap(payload: Record<string, unknown>): Record<string, unkno
 
 function isInvalid(value: unknown): boolean {
   return Boolean(value && typeof value === "object" && (value as { invalid?: unknown }).invalid === true);
+}
+
+function tpmsReadAt(sample: LongevitySample | null): string | null {
+  if (!sample) {
+    return null;
+  }
+  const times: number[] = [];
+  for (const field of TPMS_LAST_SEEN_FIELDS) {
+    const ms = timestampMs(sample.fields[field]);
+    if (ms !== null) {
+      times.push(ms);
+    }
+  }
+  if (times.length === 0) {
+    return null;
+  }
+  return new Date(Math.min(...times)).toISOString();
+}
+
+function timestampValue(value: unknown): number | string | undefined {
+  if (typeof value === "number" && Number.isFinite(value)) {
+    return value;
+  }
+  if (typeof value === "string" && value.trim()) {
+    return value.trim();
+  }
+  if (value && typeof value === "object") {
+    const record = value as Record<string, unknown>;
+    if (typeof record.seconds === "number" && Number.isFinite(record.seconds)) {
+      return record.seconds;
+    }
+    for (const key of ["timestampValue", "longValue", "intValue", "stringValue", "value"]) {
+      const nested = record[key];
+      if (typeof nested === "number" || typeof nested === "string") {
+        return nested;
+      }
+    }
+  }
+  return undefined;
+}
+
+function timestampMs(value: unknown): number | null {
+  if (typeof value === "number" && Number.isFinite(value) && value > 0) {
+    return value > 1_000_000_000_000 ? value : value * 1000;
+  }
+  if (typeof value === "string" && value.trim()) {
+    const numeric = Number(value);
+    if (Number.isFinite(numeric) && numeric > 0) {
+      return numeric > 1_000_000_000_000 ? numeric : numeric * 1000;
+    }
+    const parsed = Date.parse(value);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
 }
 
 function scalar(value: unknown): number | string | boolean | undefined {
