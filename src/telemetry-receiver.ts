@@ -1,14 +1,17 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { tokensEqual } from "./auth/mcp-clients.js";
 import { teslaTimestampMs } from "./freshness.js";
+import { logError } from "./logger.js";
 import { longevityStoreFor } from "./longevity-store.js";
 import { parseLongevityPayload } from "./longevity-signals.js";
+import { redactError } from "./redact.js";
 import { snapshotFromCachedResponse } from "./snapshot-store.js";
 import {
   countPayloadSignals,
   localUsageUsd,
   receiveScheduleFrom,
   armTelemetryStopRetry,
+  persistPendingTelemetryStop,
   stopStreamingWithoutWake,
   telemetryBudgetFor,
   telemetryStopStatus,
@@ -66,7 +69,9 @@ export async function handleTelemetryPush(
     return;
   }
   if (runtime.config.longevityEnabled) {
-    await armTelemetryStopRetry(runtime);
+    void armTelemetryStopRetry(runtime).catch((error: unknown) => {
+      logError(redactError(error));
+    });
   }
   if (runtime.config.longevityEnabled && !longevityReceiveOpen(runtime)) {
     res.writeHead(503, { "content-type": "application/json" });
@@ -123,7 +128,9 @@ export async function ingestMqttTelemetry(
     return "ignored";
   }
   if (runtime.config.longevityEnabled) {
-    await armTelemetryStopRetry(runtime);
+    void armTelemetryStopRetry(runtime).catch((error: unknown) => {
+      logError(redactError(error));
+    });
   }
   if (runtime.config.longevityEnabled && !runtime.config.allowedVins?.length) {
     return "blocked";
@@ -251,10 +258,15 @@ async function applyTelemetryPayload(
     }
   }
   if (runtime.config.longevityEnabled) {
-    await armTelemetryStopRetry(runtime);
+    void armTelemetryStopRetry(runtime).catch((error: unknown) => {
+      logError(redactError(error));
+    });
   }
   if (budget.shouldStopStreaming(await localUsageUsd(runtime)) || telemetryStopStatus(runtime).pending) {
-    await stopStreamingWithoutWake(runtime);
+    persistPendingTelemetryStop(runtime);
+    void stopStreamingWithoutWake(runtime).catch((error: unknown) => {
+      logError(redactError(error));
+    });
   }
 }
 

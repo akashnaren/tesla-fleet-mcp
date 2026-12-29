@@ -1,5 +1,6 @@
 import mqtt, { type MqttClient } from "mqtt";
 import { logError, logInfo } from "./logger.js";
+import { redactError } from "./redact.js";
 import type { Runtime } from "./runtime.js";
 import { armTelemetryStopRetry } from "./telemetry-budget.js";
 import { flushMqttTelemetry, ingestMqttTelemetry } from "./telemetry-receiver.js";
@@ -61,7 +62,9 @@ export function longevityAllowlistReady(runtime: Runtime): boolean {
 export async function startTelemetryMqtt(runtime: Runtime): Promise<TelemetryMqttHandle | undefined> {
   const url = runtime.config.telemetryMqttUrl;
   if (runtime.config.longevityEnabled && longevityAllowlistReady(runtime)) {
-    await armTelemetryStopRetry(runtime);
+    void armTelemetryStopRetry(runtime).catch((error: unknown) => {
+      logError(redactError(error));
+    });
   }
   if (!url) {
     setTelemetryMqttStatus(runtime, "disabled");

@@ -12,6 +12,7 @@ import {
 } from "./api-pricing.js";
 import { isLongevityConfigField, LONGEVITY_CONFIG_FIELDS } from "./longevity-signals.js";
 import { logError } from "./logger.js";
+import { redactError } from "./redact.js";
 import type { Runtime } from "./runtime.js";
 import { worstCaseWindowSeconds, type ReceiveSchedule } from "./telemetry-schedule.js";
 import { AppError } from "./types.js";
@@ -95,9 +96,13 @@ export interface LongevityCostPlan {
 const memoryBudgets = new WeakMap<Runtime, TelemetryBudget>();
 const stopRetryTimers = new WeakMap<Runtime, NodeJS.Timeout>();
 const stopRounds = new WeakMap<Runtime, Promise<string[]>>();
+const stopAborts = new WeakMap<Runtime, boolean>();
+const emptyAllowlistWarnings = new WeakMap<Runtime, { lastAt: number; suppressed: number }>();
+export const SHUTDOWN_BUDGET_MS = 4_000;
 const STOP_RETRY_DELAYS_MS = [50, 100, 200];
 const STOP_COOLDOWN_BASE_MS = 15 * 60 * 1000;
 const STOP_COOLDOWN_CAP_MS = 6 * 60 * 60 * 1000;
+export const EMPTY_ALLOWLIST_WARN_INTERVAL_MS = 10 * 60 * 1000;
 
 export class TelemetryBudget {
   private month = "";
@@ -299,6 +304,18 @@ export class TelemetryBudget {
     if (!this.stopPending) {
       this.stopThresholdMonth = month;
     }
+    this.stopPending = true;
+    this.stopCompleted = false;
+    this.persist();
+  }
+
+  markStopInterrupted(): void {
+    this.load();
+    if (this.stopCompleted && !this.stopPending) {
+      return;
+    }
+    this.stopPending = true;
+    this.stopCompleted = false;
     this.persist();
   }
 
@@ -601,7 +618,17 @@ export function countPayloadSignals(payload: unknown): number {
   return 0;
 }
 
+export function persistPendingTelemetryStop(runtime: Runtime): void {
+  const budget = telemetryBudgetFor(runtime);
+  const status = budget.stopStatus();
+  if (status.stopped && status.threshold_month === billingMonth(runtime)) {
+    return;
+  }
+  budget.beginStopRound(billingMonth(runtime));
+}
+
 export async function stopStreamingWithoutWake(runtime: Runtime): Promise<string[]> {
+  persistPendingTelemetryStop(runtime);
   const existing = stopRounds.get(runtime);
   if (existing) {
     return existing;
@@ -636,14 +663,15 @@ async function runStopRound(runtime: Runtime): Promise<string[]> {
     return [];
   }
   if (status.pending && budget.stopCooldownActive(runtime.now())) {
-    void armTelemetryStopRetry(runtime);
+    void armTelemetryStopRetry(runtime).catch((error: unknown) => {
+      logError(redactError(error));
+    });
     return [];
   }
   const vins = telemetryStopVins(runtime);
   if (vins.length === 0) {
-    logError(
-      `Telemetry stop is still pending because TESLA_ALLOWED_VINS is empty. No telemetry config delete was sent. ${COOLDOWN_BILLING_NOTE}`,
-    );
+    budget.beginStopRound(month);
+    logEmptyAllowlistWarning(runtime);
     return [];
   }
   budget.beginStopRound(month);
@@ -657,6 +685,10 @@ async function runStopRound(runtime: Runtime): Promise<string[]> {
       failed = true;
     }
   }
+  if (stopRoundAborted(runtime)) {
+    budget.markStopInterrupted();
+    return stopped;
+  }
   if (!failed) {
     budget.markStopSucceeded();
     clearTelemetryStopRetry(runtime);
@@ -667,7 +699,9 @@ async function runStopRound(runtime: Runtime): Promise<string[]> {
   logError(
     `Telemetry config delete failed after 4 attempts; cooling down ${Math.round((next.cooldown_ms ?? 0) / 60000)} minutes before the next stop round. ${COOLDOWN_BILLING_NOTE}`,
   );
-  void armTelemetryStopRetry(runtime);
+  void armTelemetryStopRetry(runtime).catch((error: unknown) => {
+    logError(redactError(error));
+  });
   return stopped;
 }
 
@@ -705,15 +739,72 @@ export async function armTelemetryStopRetry(runtime: Runtime): Promise<void> {
     stopRetryTimers.delete(runtime);
   }
   if (remaining <= 0) {
-    await resumePendingTelemetryStop(runtime);
+    startBackgroundStopRound(runtime);
     return;
   }
   const timer = setTimeout(() => {
     stopRetryTimers.delete(runtime);
-    void resumePendingTelemetryStop(runtime);
+    startBackgroundStopRound(runtime);
   }, remaining);
   timer.unref();
   stopRetryTimers.set(runtime, timer);
+}
+
+export async function waitForTelemetryStopRound(runtime: Runtime, timeoutMs?: number): Promise<void> {
+  const existing = stopRounds.get(runtime);
+  if (!existing) {
+    return;
+  }
+  try {
+    if (timeoutMs === undefined) {
+      await existing;
+      return;
+    }
+    await Promise.race([
+      existing.then(() => undefined),
+      new Promise<void>((resolve) => {
+        setTimeout(resolve, Math.max(0, timeoutMs));
+      }),
+    ]);
+  } catch (error) {
+    logError(redactError(error));
+  }
+}
+
+export function abortTelemetryStopRound(runtime: Runtime): void {
+  stopAborts.set(runtime, true);
+  clearTelemetryStopRetry(runtime);
+  const budget = telemetryBudgetFor(runtime);
+  const status = budget.stopStatus();
+  if (status.pending || stopRounds.has(runtime)) {
+    budget.markStopInterrupted();
+  }
+}
+
+function stopRoundAborted(runtime: Runtime): boolean {
+  return stopAborts.get(runtime) === true;
+}
+
+function startBackgroundStopRound(runtime: Runtime): void {
+  void resumePendingTelemetryStop(runtime).catch((error: unknown) => {
+    logError(redactError(error));
+  });
+}
+
+function logEmptyAllowlistWarning(runtime: Runtime): void {
+  const now = runtime.now().getTime();
+  const state = emptyAllowlistWarnings.get(runtime) ?? { lastAt: 0, suppressed: 0 };
+  if (state.lastAt !== 0 && now - state.lastAt < EMPTY_ALLOWLIST_WARN_INTERVAL_MS) {
+    state.suppressed += 1;
+    emptyAllowlistWarnings.set(runtime, state);
+    return;
+  }
+  const suppressed = state.suppressed;
+  emptyAllowlistWarnings.set(runtime, { lastAt: now, suppressed: 0 });
+  const suppressedNote = suppressed > 0 ? ` Suppressed ${suppressed} similar warnings.` : "";
+  logError(
+    `Telemetry stop is still pending because TESLA_ALLOWED_VINS is empty. No telemetry config delete was sent. ${COOLDOWN_BILLING_NOTE}${suppressedNote}`,
+  );
 }
 
 export async function resumePendingTelemetryStop(runtime: Runtime): Promise<void> {
@@ -746,6 +837,9 @@ async function stopVinWithoutWake(
   vin: string,
 ): Promise<"stopped" | "idle" | "failed"> {
   for (let attempt = 0; attempt <= STOP_RETRY_DELAYS_MS.length; attempt += 1) {
+    if (stopRoundAborted(runtime)) {
+      return "failed";
+    }
     try {
       const current = await runtime.client.fleetGet(
         `/api/1/vehicles/${encodeURIComponent(vin)}/fleet_telemetry_config`,
