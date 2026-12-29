@@ -560,6 +560,7 @@ export async function getChargingSummary(
     truncated = true;
   }
   let totalKwh = 0;
+  let billedMinutes = 0;
   let chargingMinutes = 0;
   const billedByCurrency = new Map<string, number>();
   const netByCurrency = new Map<string, number>();
@@ -570,7 +571,11 @@ export async function getChargingSummary(
     if (kwh !== null) {
       totalKwh += kwh;
     }
-    chargingMinutes += chargingRowMinutes(record);
+    billedMinutes += chargingRowBilledMinutes(record);
+    const durationMinutes = chargingRowDurationMinutes(record);
+    if (durationMinutes !== null) {
+      chargingMinutes += durationMinutes;
+    }
     const sessionRefunded = chargingStatusRefunded(record);
     for (const fee of chargingRowFees(record)) {
       if (sessionRefunded || fee.refunded) {
@@ -585,8 +590,13 @@ export async function getChargingSummary(
   }
   const mixed = billedByCurrency.size > 1;
   const singleCurrency = !mixed && billedByCurrency.size === 1 ? [...billedByCurrency.keys()][0] : undefined;
+  const allFeesRefunded = billedByCurrency.size === 0 && refundedByCurrency.size > 0;
   const billed =
-    singleCurrency !== undefined ? roundCurrency(billedByCurrency.get(singleCurrency) ?? 0, singleCurrency) : null;
+    singleCurrency !== undefined
+      ? roundCurrency(billedByCurrency.get(singleCurrency) ?? 0, singleCurrency)
+      : allFeesRefunded
+        ? 0
+        : null;
   const refundedMixed = refundedByCurrency.size > 1;
   const refundedCurrency =
     !refundedMixed && refundedByCurrency.size === 1 ? [...refundedByCurrency.keys()][0] : undefined;
@@ -603,6 +613,7 @@ export async function getChargingSummary(
     display_name: view.vehicle.display_name,
     session_count: rows.length,
     total_kwh: round1(totalKwh),
+    billed_minutes: billedMinutes,
     charging_minutes: chargingMinutes,
     billed_cost: billed,
     estimated_cost: billed,
@@ -1152,7 +1163,7 @@ function chargingFeeEnergyTiered(fee: Record<string, unknown>): boolean {
   return false;
 }
 
-function chargingRowMinutes(record: Record<string, unknown>): number {
+function chargingRowBilledMinutes(record: Record<string, unknown>): number {
   const fees = record.fees;
   if (!Array.isArray(fees)) {
     return 0;
@@ -1174,6 +1185,27 @@ function chargingRowMinutes(record: Record<string, unknown>): number {
     }
   }
   return minutes;
+}
+
+function chargingRowDurationMinutes(record: Record<string, unknown>): number | null {
+  const start = chargingTimestampMs(record.chargeStartDateTime ?? record.charge_start_date_time);
+  const stop = chargingTimestampMs(record.chargeStopDateTime ?? record.charge_stop_date_time);
+  if (start === null || stop === null) {
+    return null;
+  }
+  const minutes = (stop - start) / 60_000;
+  if (!Number.isFinite(minutes) || minutes < 0) {
+    return null;
+  }
+  return minutes;
+}
+
+function chargingTimestampMs(value: unknown): number | null {
+  if (typeof value !== "string" || !value.trim()) {
+    return null;
+  }
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? parsed : null;
 }
 
 function chargingStatusRefunded(value: Record<string, unknown>): boolean {
