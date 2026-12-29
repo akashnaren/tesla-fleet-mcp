@@ -70,6 +70,9 @@ function filterValue(
   insideMatchedChargingRecord: boolean,
 ): unknown {
   if (typeof value === "string") {
+    if (isCertificateText(value, parentKey)) {
+      return DROP;
+    }
     return stringHasDisallowedVin(value, allowlist) ? DROP : value;
   }
   if (Array.isArray(value)) {
@@ -107,6 +110,9 @@ function filterValue(
     mode === "charging" && (insideMatchedChargingRecord || chargingRecordAllowed(record, allowlist));
   const next: Record<string, unknown> = {};
   for (const [key, child] of Object.entries(record)) {
+    if (isCertificateKey(key)) {
+      continue;
+    }
     if (isVinShaped(key) && !allowlist.vins.has(key.toUpperCase())) {
       continue;
     }
@@ -214,6 +220,9 @@ function chargingSubtreeDisallowed(value: unknown, allowlist: VehicleAllowlist):
 
 function collectChargingVins(value: unknown, keyHint?: string): string[] {
   if (typeof value === "string") {
+    if (isCertificateText(value, keyHint)) {
+      return [];
+    }
     const found = vinsInText(value);
     if (keyHint && isVinKey(keyHint) && value.trim()) {
       found.push(value.trim().toUpperCase());
@@ -228,6 +237,9 @@ function collectChargingVins(value: unknown, keyHint?: string): string[] {
   }
   const found: string[] = [];
   for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
+    if (isCertificateKey(key)) {
+      continue;
+    }
     if (isVinShaped(key)) {
       found.push(key.toUpperCase());
     }
@@ -455,6 +467,9 @@ function referencesDisallowedVin(value: unknown, allowlist: VehicleAllowlist): b
 
 function collectRecordVins(value: unknown, keyHint?: string): string[] {
   if (typeof value === "string") {
+    if (isCertificateText(value, keyHint)) {
+      return [];
+    }
     const found = vinsInText(value);
     if (keyHint && isVinKey(keyHint) && value.trim()) {
       found.push(value.trim().toUpperCase());
@@ -466,6 +481,9 @@ function collectRecordVins(value: unknown, keyHint?: string): string[] {
   }
   const found: string[] = [];
   for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
+    if (isCertificateKey(key)) {
+      continue;
+    }
     if (isVinShaped(key)) {
       found.push(key.toUpperCase());
     }
@@ -475,7 +493,22 @@ function collectRecordVins(value: unknown, keyHint?: string): string[] {
 }
 
 function stringHasDisallowedVin(value: string, allowlist: VehicleAllowlist): boolean {
+  if (looksLikePem(value)) {
+    return false;
+  }
   return vinsInText(value).some((vin) => !allowlist.vins.has(vin));
+}
+
+function isCertificateKey(key: string): boolean {
+  return normalizeKey(key) === "ca";
+}
+
+function looksLikePem(value: string): boolean {
+  return value.includes("-----BEGIN");
+}
+
+function isCertificateText(value: string, keyHint: string | undefined): boolean {
+  return Boolean(keyHint && isCertificateKey(keyHint)) || looksLikePem(value);
 }
 
 function vinsInText(value: string): string[] {
