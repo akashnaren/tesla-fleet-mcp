@@ -2,8 +2,8 @@ import type { VehicleSummary } from "./types.js";
 
 const VIN_PATTERN = /^[A-HJ-NPR-Z0-9]{17}$/i;
 const VIN_IN_TEXT = /[A-HJ-NPR-Z0-9]{17}/gi;
-const VEHICLE_ID_KEYS = new Set(["vehicleid"]);
-const VEHICLE_RECORD_KEYS = new Set(["vin", "vehiclevin", "vehicleid", "displayname", "accesstype"]);
+const VEHICLE_ID_KEYS = new Set(["vehicleid", "vehicleids"]);
+const VEHICLE_RECORD_KEYS = new Set(["vin", "vehiclevin", "vehicleid", "vehicleids", "displayname", "accesstype"]);
 const VEHICLE_ARRAY_KEYS = new Set(["vehicles", "vehiclelist"]);
 const TOTAL_KEYS = new Set(["count", "total", "totalresults", "totalcount", "sessions"]);
 const DROP = Symbol("drop");
@@ -53,8 +53,12 @@ export function filterAllowlistedData(
   allowlist: VehicleAllowlist,
   mode: AllowlistFilterMode = "default",
 ): unknown {
-  const filtered = filterValue(data, allowlist, mode, true, undefined);
-  return filtered === DROP ? null : filtered;
+  const filtered = filterValue(data, allowlist, mode, true, undefined, false);
+  const result = filtered === DROP ? null : filtered;
+  if (mode === "charging" && result && typeof result === "object") {
+    rewriteChargingTotals(result);
+  }
+  return result;
 }
 
 function filterValue(
@@ -63,6 +67,7 @@ function filterValue(
   mode: AllowlistFilterMode,
   topLevel: boolean,
   parentKey: string | undefined,
+  insideMatchedChargingRecord: boolean,
 ): unknown {
   if (typeof value === "string") {
     return stringHasDisallowedVin(value, allowlist) ? DROP : value;
@@ -70,7 +75,7 @@ function filterValue(
   if (Array.isArray(value)) {
     const itemMode = parentKey && VEHICLE_ARRAY_KEYS.has(normalizeKey(parentKey)) ? "account" : mode;
     return value
-      .map((item) => filterArrayItem(item, allowlist, itemMode))
+      .map((item) => filterArrayItem(item, allowlist, itemMode, parentKey, insideMatchedChargingRecord))
       .filter((item) => item !== DROP);
   }
   if (!value || typeof value !== "object") {
@@ -78,50 +83,162 @@ function filterValue(
   }
 
   const record = value as Record<string, unknown>;
-  if (!topLevel && shouldDropRecord(record, allowlist, mode)) {
+  if (!topLevel && shouldDropRecord(record, allowlist, mode, insideMatchedChargingRecord)) {
     return DROP;
   }
 
+  const nextInsideMatched =
+    mode === "charging" && (insideMatchedChargingRecord || chargingRecordAllowed(record, allowlist));
   const next: Record<string, unknown> = {};
   for (const [key, child] of Object.entries(record)) {
     if (isVinShaped(key) && !allowlist.vins.has(key.toUpperCase())) {
       continue;
     }
-    const filtered = filterValue(child, allowlist, mode, false, key);
+    const filtered = filterValue(child, allowlist, mode, false, key, nextInsideMatched);
     if (filtered !== DROP) {
       next[key] = filtered;
     }
   }
-  rewriteTotals(record, next);
+  if (mode !== "charging") {
+    rewriteTotals(record, next);
+  }
   return next;
 }
 
-function filterArrayItem(item: unknown, allowlist: VehicleAllowlist, mode: AllowlistFilterMode): unknown {
+function filterArrayItem(
+  item: unknown,
+  allowlist: VehicleAllowlist,
+  mode: AllowlistFilterMode,
+  parentKey: string | undefined,
+  insideMatchedChargingRecord: boolean,
+): unknown {
   if (!item || typeof item !== "object" || Array.isArray(item)) {
-    return filterValue(item, allowlist, mode, false, undefined);
+    if (
+      mode === "charging" &&
+      parentKey &&
+      isVehicleIdKey(parentKey) &&
+      (typeof item === "string" || typeof item === "number") &&
+      !allowlist.ids.has(String(item).trim())
+    ) {
+      return DROP;
+    }
+    return filterValue(item, allowlist, mode, false, undefined, insideMatchedChargingRecord);
   }
   const record = item as Record<string, unknown>;
   if (mode === "products" && isEnergySiteRecord(record) && !hasVehicleIdentity(record)) {
     return referencesDisallowedVin(record, allowlist)
       ? DROP
-      : filterValue(record, allowlist, "default", false, undefined);
+      : filterValue(record, allowlist, "default", false, undefined, false);
   }
   if (mode === "profile") {
     if (isVehicleRecord(record) && !positivelyMatched(record, allowlist)) {
       return DROP;
     }
-    return filterValue(record, allowlist, "profile", false, undefined);
+    return filterValue(record, allowlist, "profile", false, undefined, false);
   }
-  if ((mode === "charging" || mode === "account") && !positivelyMatched(record, allowlist)) {
+  if (mode === "charging") {
+    if (chargingSubtreeDisallowed(record, allowlist)) {
+      return DROP;
+    }
+    if (!insideMatchedChargingRecord && !chargingRecordAllowed(record, allowlist)) {
+      return DROP;
+    }
+    return filterValue(
+      record,
+      allowlist,
+      mode,
+      false,
+      undefined,
+      insideMatchedChargingRecord || chargingRecordAllowed(record, allowlist),
+    );
+  }
+  if (mode === "account" && !positivelyMatched(record, allowlist)) {
     return DROP;
   }
-  if (shouldDropRecord(record, allowlist, mode)) {
+  if (shouldDropRecord(record, allowlist, mode, false)) {
     return DROP;
   }
-  return filterValue(record, allowlist, mode === "products" ? "default" : mode, false, undefined);
+  return filterValue(record, allowlist, mode === "products" ? "default" : mode, false, undefined, false);
 }
 
-function shouldDropRecord(record: Record<string, unknown>, allowlist: VehicleAllowlist, mode: AllowlistFilterMode): boolean {
+function chargingRecordAllowed(record: Record<string, unknown>, allowlist: VehicleAllowlist): boolean {
+  if (chargingSubtreeDisallowed(record, allowlist)) {
+    return false;
+  }
+  const vins = recordVins(record);
+  if (vins.length > 0) {
+    return vins.every((vin) => allowlist.vins.has(vin));
+  }
+  // charging_sessions and charging_history fixtures on main keep a row that has no vin
+  // but a vehicle_id belonging to an allowed car. A row with neither is dropped.
+  const ids = recordVehicleIds(record);
+  return ids.length > 0 && ids.every((id) => allowlist.ids.has(id));
+}
+
+function chargingSubtreeDisallowed(value: unknown, allowlist: VehicleAllowlist): boolean {
+  if (collectChargingVins(value).some((vin) => !allowlist.vins.has(vin))) {
+    return true;
+  }
+  return collectChargingVehicleIds(value, allowlist).some((id) => !allowlist.ids.has(id));
+}
+
+function collectChargingVins(value: unknown, keyHint?: string): string[] {
+  if (typeof value === "string") {
+    const found = vinsInText(value);
+    if (keyHint && isVinKey(keyHint) && value.trim()) {
+      found.push(value.trim().toUpperCase());
+    }
+    return found;
+  }
+  if (Array.isArray(value)) {
+    return value.flatMap((item) => collectChargingVins(item, keyHint));
+  }
+  if (!value || typeof value !== "object") {
+    return [];
+  }
+  const found: string[] = [];
+  for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
+    if (isVinShaped(key)) {
+      found.push(key.toUpperCase());
+    }
+    found.push(...collectChargingVins(child, key));
+  }
+  return found;
+}
+
+function collectChargingVehicleIds(value: unknown, allowlist: VehicleAllowlist, keyHint?: string): string[] {
+  if (typeof value === "string" || typeof value === "number") {
+    const normalized = String(value).trim();
+    if (!normalized) {
+      return [];
+    }
+    if (keyHint && isVehicleIdKey(keyHint)) {
+      return [normalized];
+    }
+    if (keyHint && normalizeKey(keyHint) === "id" && allowlist.knownIds.has(normalized)) {
+      return [normalized];
+    }
+    return [];
+  }
+  if (Array.isArray(value)) {
+    return value.flatMap((item) => collectChargingVehicleIds(item, allowlist, keyHint));
+  }
+  if (!value || typeof value !== "object") {
+    return [];
+  }
+  const ids: string[] = [];
+  for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
+    ids.push(...collectChargingVehicleIds(child, allowlist, key));
+  }
+  return ids;
+}
+
+function shouldDropRecord(
+  record: Record<string, unknown>,
+  allowlist: VehicleAllowlist,
+  mode: AllowlistFilterMode,
+  insideMatchedChargingRecord: boolean,
+): boolean {
   if (mode === "profile") {
     if (isVehicleRecord(record) && !positivelyMatched(record, allowlist)) {
       return true;
@@ -131,8 +248,17 @@ function shouldDropRecord(record: Record<string, unknown>, allowlist: VehicleAll
     }
     return false;
   }
-  if (referencesDisallowedVin(record, allowlist)) {
+  if (mode !== "charging" && referencesDisallowedVin(record, allowlist)) {
     return true;
+  }
+  if (mode === "charging") {
+    if (!isChargingContainer(record) && chargingSubtreeDisallowed(record, allowlist)) {
+      return true;
+    }
+    if (!insideMatchedChargingRecord && !isChargingContainer(record) && !chargingRecordAllowed(record, allowlist)) {
+      return objectLooksLikeUnidentifiedVehicleRecord(record) || hasVehicleIdentity(record);
+    }
+    return false;
   }
   if (mode === "products" && isEnergySiteRecord(record) && !hasVehicleIdentity(record)) {
     return false;
@@ -192,22 +318,71 @@ function recordVehicleIds(record: Record<string, unknown>): string[] {
   const vehicleRecord = isVehicleRecord(record);
   for (const [key, value] of Object.entries(record)) {
     const lowered = normalizeKey(key);
-    if (typeof value !== "string" && typeof value !== "number") {
-      continue;
-    }
-    const normalized = String(value).trim();
-    if (!normalized) {
-      continue;
-    }
-    if (VEHICLE_ID_KEYS.has(lowered)) {
-      ids.push(normalized);
-      continue;
-    }
-    if (lowered === "id" && vehicleRecord) {
-      ids.push(normalized);
+    if (VEHICLE_ID_KEYS.has(lowered) || (lowered === "id" && vehicleRecord)) {
+      ids.push(...vehicleIdsFromValue(value));
     }
   }
   return ids;
+}
+
+function vehicleIdsFromValue(value: unknown): string[] {
+  if (typeof value === "string" || typeof value === "number") {
+    const normalized = String(value).trim();
+    return normalized ? [normalized] : [];
+  }
+  if (Array.isArray(value)) {
+    return value.flatMap((item) => vehicleIdsFromValue(item));
+  }
+  return [];
+}
+
+function isVehicleIdKey(key: string): boolean {
+  return VEHICLE_ID_KEYS.has(normalizeKey(key));
+}
+
+function isChargingContainer(record: Record<string, unknown>): boolean {
+  if (looksLikeChargingRecord(record)) {
+    return false;
+  }
+  if (Array.isArray(record.response) || (record.response && typeof record.response === "object")) {
+    return true;
+  }
+  return ["data", "results", "sessions", "history"].some((key) => Array.isArray(record[key]));
+}
+
+function looksLikeChargingRecord(record: Record<string, unknown>): boolean {
+  if (hasVehicleIdentity(record) || objectLooksLikeUnidentifiedVehicleRecord(record) || isVehicleScopedRecord(record)) {
+    return true;
+  }
+  const keys = Object.keys(record).map((key) => normalizeKey(key));
+  return keys.includes("fees") || keys.includes("invoices") || keys.includes("usagebase") || keys.includes("totaldue");
+}
+
+function rewriteChargingTotals(value: unknown): void {
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      rewriteChargingTotals(item);
+    }
+    return;
+  }
+  if (!value || typeof value !== "object") {
+    return;
+  }
+  const record = value as Record<string, unknown>;
+  const kept = countKeptRows(record);
+  if (isChargingContainer(record)) {
+    for (const [key, child] of Object.entries(record)) {
+      if (typeof child === "number" && TOTAL_KEYS.has(normalizeKey(key))) {
+        record[key] = kept;
+      }
+    }
+    if (record.summary && typeof record.summary === "object" && !Array.isArray(record.summary)) {
+      rewriteSummary(record.summary as Record<string, unknown>, kept);
+    }
+  }
+  for (const child of Object.values(record)) {
+    rewriteChargingTotals(child);
+  }
 }
 
 function isVehicleRecord(record: Record<string, unknown>): boolean {
@@ -286,15 +461,21 @@ function rewriteTotals(original: Record<string, unknown>, filtered: Record<strin
     if (filtered.summary && typeof filtered.summary === "object" && !Array.isArray(filtered.summary)) {
       rewriteSummary(filtered.summary as Record<string, unknown>, countKeptRows(filtered));
     }
-    return;
-  }
-  for (const key of Object.keys(original)) {
-    if (TOTAL_KEYS.has(normalizeKey(key)) && typeof original[key] === "number") {
-      filtered[key] = filteredCount;
+  } else {
+    for (const key of Object.keys(original)) {
+      if (TOTAL_KEYS.has(normalizeKey(key)) && typeof original[key] === "number") {
+        filtered[key] = filteredCount;
+      }
+    }
+    if (filtered.summary && typeof filtered.summary === "object" && !Array.isArray(filtered.summary)) {
+      rewriteSummary(filtered.summary as Record<string, unknown>, filteredCount);
     }
   }
-  if (filtered.summary && typeof filtered.summary === "object" && !Array.isArray(filtered.summary)) {
-    rewriteSummary(filtered.summary as Record<string, unknown>, filteredCount);
+  for (const [key, child] of Object.entries(filtered)) {
+    const source = original[key];
+    if (child && typeof child === "object" && !Array.isArray(child) && source && typeof source === "object" && !Array.isArray(source)) {
+      rewriteTotals(source as Record<string, unknown>, child as Record<string, unknown>);
+    }
   }
 }
 
@@ -311,6 +492,9 @@ function countKeptRows(filtered: Record<string, unknown>): number {
     if (Array.isArray(filtered[key])) {
       return filtered[key].length;
     }
+  }
+  if (filtered.response && typeof filtered.response === "object" && !Array.isArray(filtered.response)) {
+    return countKeptRows(filtered.response as Record<string, unknown>);
   }
   return 0;
 }
