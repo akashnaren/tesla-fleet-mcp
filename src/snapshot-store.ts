@@ -99,6 +99,12 @@ export class SnapshotStore {
   }
 
   snapshotWriteStatus(): SnapshotWriteStatus | undefined {
+    if (this.pendingRetry && this.pendingRetryTimer === undefined) {
+      return "pending_retry";
+    }
+    if (this.lastSnapshotWrite === "deferred") {
+      return "deferred";
+    }
     if (this.pendingVins.size > 0) {
       return "pending_retry";
     }
@@ -243,11 +249,11 @@ export class SnapshotStore {
     if (this.closed || this.pendingRetry || this.pendingVins.size === 0) {
       return;
     }
-    this.lastSnapshotWrite = "pending_retry";
     const delayMs = 10 + Math.floor(Math.random() * 20);
     this.pendingRetry = new Promise<void>((resolve) => {
       this.pendingRetryTimer = setTimeout(() => {
         this.pendingRetryTimer = undefined;
+        this.lastSnapshotWrite = "pending_retry";
         void this.persist()
           .catch(() => undefined)
           .finally(() => {

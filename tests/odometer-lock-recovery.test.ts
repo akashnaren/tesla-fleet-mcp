@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { mkdtemp, readFile, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -542,4 +542,127 @@ describe("odometer snapshot lock recovery", () => {
     const structured = result.structuredContent as { snapshot?: string };
     expect(["written", "deferred", "pending_retry"]).toContain(structured.snapshot);
   });
+
+  it("removes only aged snapshot temp files that match the temp-name pattern", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "tfm-odo-temp-cleanup-"));
+    const snapPath = join(dir, "snapshots.json");
+    const oldTemp = `${snapPath}.4242.1000.tmp`;
+    const youngTemp = `${snapPath}.4242.2000.tmp`;
+    const foreignPattern = `${snapPath}.notes.tmp`;
+    const foreignName = join(dir, "other.json.4242.1000.tmp");
+    const pending = `${snapPath}.pending`;
+    await writeFile(snapPath, `${JSON.stringify({ snapshots: [] }, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
+    await writeFile(oldTemp, "old\n", { encoding: "utf8", mode: 0o600 });
+    await writeFile(youngTemp, "young\n", { encoding: "utf8", mode: 0o600 });
+    await writeFile(foreignPattern, "foreign-pattern\n", { encoding: "utf8", mode: 0o600 });
+    await writeFile(foreignName, "foreign-name\n", { encoding: "utf8", mode: 0o600 });
+    await writeFile(pending, `${JSON.stringify({ snapshots: [] }, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
+    const old = new Date(Date.now() - 61_000);
+    await utimes(oldTemp, old, old);
+    await utimes(foreignName, old, old);
+    await utimes(foreignPattern, old, old);
+    const store = new SnapshotStore(64, snapPath, join(dir, "snapshot-lock.sqlite"));
+    await store.load({ persistRewrite: false });
+    const names = await readdir(dir);
+    expect(names).not.toContain("snapshots.json.4242.1000.tmp");
+    expect(names).toContain("snapshots.json.4242.2000.tmp");
+    expect(names).toContain("snapshots.json.notes.tmp");
+    expect(names).toContain("other.json.4242.1000.tmp");
+    expect(names).toContain("snapshots.json.pending");
+    expect(await readFile(youngTemp, "utf8")).toBe("young\n");
+  });
+
+  it("reports written, deferred, and pending_retry on workflow snapshot results", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "tfm-odo-workflow-snapshot-"));
+    const snapPath = join(dir, "snapshots.json");
+    const lockDb = join(dir, "snapshot-lock.sqlite");
+    const readyPath = join(dir, "holder-ready");
+    const env = {
+      TESLA_TOKENS_FILE: join(dir, "tokens.json"),
+      TESLA_SNAPSHOT_FILE: snapPath,
+      TESLA_CALL_LOG_FILE: join(dir, "call-friction.sqlite"),
+      TESLA_DEFAULT_VEHICLE: VIN,
+    };
+    const freshHandler = (call: { url: string }) => {
+      if (call.url.includes("/vehicle_data")) {
+        const now = Date.now();
+        return jsonResponse({
+          response: {
+            charge_state: { battery_level: 70, timestamp: now },
+            climate_state: { inside_temp: 21, timestamp: now },
+            gui_settings: { gui_distance_units: "mi/hr", timestamp: now },
+            vehicle_state: { odometer: 11111.1, locked: true, timestamp: now },
+          },
+        });
+      }
+      if (call.url.includes("/dx/charging/history")) {
+        return jsonResponse({ response: [] });
+      }
+      return defaultFleetHandler(call);
+    };
+    const { runtime } = createTestRuntime(freshHandler, env);
+    await runtime.snapshots.load();
+    const server = createMcpServer(runtime);
+    const client = new Client({ name: "test", version: "0" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+
+    const written = await client.callTool({ name: "fleet_summary", arguments: {} });
+    expect(written.isError).not.toBe(true);
+    expect((written.structuredContent as { snapshot?: string }).snapshot).toBe("written");
+
+    const workflowCalls: Array<{ name: string; arguments: Record<string, unknown> }> = [
+      { name: "check_trip_readiness", arguments: { vehicle: VIN, trip_miles: 10 } },
+      { name: "check_overnight_readiness", arguments: { vehicle: VIN } },
+      { name: "estimate_charge_time", arguments: { vehicle: VIN } },
+      { name: "get_charging_summary", arguments: { vehicle: VIN } },
+      { name: "prepare_drive", arguments: { vehicle: VIN, dry_run: true } },
+      { name: "prepare_for_departure", arguments: { vehicle: VIN, dry_run: true } },
+      { name: "secure_vehicle", arguments: { vehicle: VIN, dry_run: true, close_windows: false } },
+    ];
+    for (const call of workflowCalls) {
+      const result = await client.callTool(call);
+      expect(result.isError).not.toBe(true);
+      expect((result.structuredContent as { snapshot?: string }).snapshot).toBe("written");
+    }
+
+    const holder = holdSqliteLock(lockDb, readyPath);
+    await waitForFile(readyPath, 5_000);
+    const freshAt = Date.now();
+    runtime.snapshots.set({
+      ...snapshot(VIN, 1500, new Date(freshAt).toISOString()),
+      block_timestamps: {
+        charge_state: freshAt,
+        climate_state: freshAt,
+        gui_settings: freshAt,
+        vehicle_state: freshAt,
+        tpms: null,
+      },
+    });
+    await runtime.snapshots.flush();
+    expect(runtime.snapshots.snapshotWriteStatus()).toBe("deferred");
+    const deferred = await client.callTool({ name: "fleet_summary", arguments: {} });
+    expect(deferred.isError).not.toBe(true);
+    expect((deferred.structuredContent as { snapshot?: string }).snapshot).toBe("deferred");
+
+    const retryDeadline = Date.now() + 2_000;
+    let pendingStatus: string | undefined;
+    while (Date.now() < retryDeadline) {
+      pendingStatus = runtime.snapshots.snapshotWriteStatus();
+      if (pendingStatus === "pending_retry") {
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    expect(pendingStatus).toBe("pending_retry");
+    const pending = await client.callTool({ name: "check_overnight_readiness", arguments: { vehicle: VIN } });
+    expect(pending.isError).not.toBe(true);
+    expect((pending.structuredContent as { snapshot?: string }).snapshot).toBe("pending_retry");
+
+    holder.kill("SIGKILL");
+    await new Promise((resolve) => holder.once("exit", resolve));
+    await client.close();
+    await server.close();
+    await closeRuntime(runtime);
+  }, 25_000);
 });
