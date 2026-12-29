@@ -174,13 +174,22 @@ export class CallFrictionLog {
       const recordedAt = this.now().toISOString();
       const dataAt = dataAtIso(this.acceptedOdometerTimestampMs(dataAtMs));
       const existing = this.readOdometerRow(vinHash);
+      if (existing && source === "cached" && this.hasResetMarker(vinHash)) {
+        return;
+      }
       if (existing && source === "cached" && !dataAt) {
         return;
       }
       if (existing && !shouldReplaceOdometer(existing, miles, recordedAt, dataAt)) {
+        if (source === "live") {
+          this.clearResetMarker(vinHash);
+        }
         return;
       }
       this.writeOdometerRow(vinHash, miles, recordedAt, source, dataAt);
+      if (source === "live") {
+        this.clearResetMarker(vinHash);
+      }
     } catch (error) {
       logError(`Odometer persist skipped: ${error instanceof Error ? error.message : String(error)}`);
     }
@@ -200,6 +209,7 @@ export class CallFrictionLog {
     const vinHash = hashVin(vin, this.requireHashKey());
     const recordedAt = this.now().toISOString();
     const previous = this.readOdometerRow(vinHash);
+    this.ensureResetMarkersTable();
     this.db.exec("BEGIN;");
     try {
       this.writeOdometerRow(vinHash, miles, recordedAt, "override", recordedAt);
@@ -209,6 +219,13 @@ export class CallFrictionLog {
            VALUES (?, ?, ?, ?, ?)`,
         )
         .run(recordedAt, vinHash, previous?.miles ?? null, miles, ODOMETER_RESET_REASON);
+      this.db
+        .prepare(
+          `INSERT INTO odometer_reset_markers (vin_hash, reset_at)
+           VALUES (?, ?)
+           ON CONFLICT(vin_hash) DO UPDATE SET reset_at = excluded.reset_at`,
+        )
+        .run(vinHash, recordedAt);
       this.db.exec("COMMIT;");
     } catch (error) {
       this.db.exec("ROLLBACK;");
@@ -410,6 +427,10 @@ export class CallFrictionLog {
         reason TEXT NOT NULL
       );
       CREATE INDEX IF NOT EXISTS odometer_resets_ts ON odometer_resets (ts);
+      CREATE TABLE IF NOT EXISTS odometer_reset_markers (
+        vin_hash TEXT PRIMARY KEY,
+        reset_at TEXT NOT NULL
+      );
     `);
     this.ensureOdometerDataAtColumn(db);
     this.db = db;
@@ -422,6 +443,35 @@ export class CallFrictionLog {
     if (!columns.some((column) => column.name === "data_at")) {
       db.exec(`ALTER TABLE last_odometer ADD COLUMN data_at TEXT`);
     }
+  }
+
+  private ensureResetMarkersTable(): void {
+    if (!this.db) {
+      return;
+    }
+    this.db.exec(`CREATE TABLE IF NOT EXISTS odometer_reset_markers (
+      vin_hash TEXT PRIMARY KEY,
+      reset_at TEXT NOT NULL
+    )`);
+  }
+
+  private hasResetMarker(vinHash: string): boolean {
+    if (!this.db) {
+      return false;
+    }
+    this.ensureResetMarkersTable();
+    const row = this.db.prepare(`SELECT vin_hash FROM odometer_reset_markers WHERE vin_hash = ?`).get(vinHash) as
+      | { vin_hash?: string }
+      | undefined;
+    return typeof row?.vin_hash === "string";
+  }
+
+  private clearResetMarker(vinHash: string): void {
+    if (!this.db) {
+      return;
+    }
+    this.ensureResetMarkersTable();
+    this.db.prepare(`DELETE FROM odometer_reset_markers WHERE vin_hash = ?`).run(vinHash);
   }
 
   private readOdometerRow(vinHash: string): StoredOdometerRow | undefined {
@@ -597,9 +647,16 @@ export class CallFrictionLog {
           .prepare(`DELETE FROM odometer_resets WHERE id IN (SELECT id FROM odometer_resets ORDER BY id ASC LIMIT 500)`)
           .run();
         if (Number(resets.changes ?? 0) === 0) {
-          const rolled = this.db.prepare(`DELETE FROM rollups WHERE rowid IN (SELECT rowid FROM rollups ORDER BY period ASC LIMIT 100)`).run();
-          if (Number(rolled.changes ?? 0) === 0) {
-            break;
+          const markers = this.db
+            .prepare(
+              `DELETE FROM odometer_reset_markers WHERE vin_hash IN (SELECT vin_hash FROM odometer_reset_markers ORDER BY reset_at ASC LIMIT 500)`,
+            )
+            .run();
+          if (Number(markers.changes ?? 0) === 0) {
+            const rolled = this.db.prepare(`DELETE FROM rollups WHERE rowid IN (SELECT rowid FROM rollups ORDER BY period ASC LIMIT 100)`).run();
+            if (Number(rolled.changes ?? 0) === 0) {
+              break;
+            }
           }
         }
       }

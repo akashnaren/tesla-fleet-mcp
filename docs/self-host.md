@@ -33,7 +33,7 @@ If a cluster replacement makes the true odometer lower than the stored last-live
 npx tesla-fleet-mcp odometer reset --reset --vehicle 5YJ3E1EA1KF000001 --miles 1200
 ```
 
-`--reset` and `--vehicle` are required. `--miles` must be a plain decimal. `TESLA_READ_ONLY=1`, including `read_only` in the config file, refuses the reset. Cached and live reads never take this path.
+`--reset` and `--vehicle` are required. `--miles` must be a plain decimal. `TESLA_READ_ONLY=1`, including `read_only` in the config file, refuses the reset. Cached and live reads never take this path. After a reset, cached readings cannot replace the stored value until the first live reading. That live reading clears the hold even if its miles are lower or its timestamp is missing or more than 5 minutes in the future.
 
 ## Token file persistence
 

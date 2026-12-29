@@ -18,6 +18,7 @@
 - Tesla odometer timestamps more than 5 minutes in the future are dropped and logged as `odometer_timestamp_future`.
 - A cached odometer reading with no Tesla timestamp never replaces a stored value.
 - `odometer reset` requires `--vehicle`, accepts only a plain decimal `--miles`, writes a hashed audit row, refuses `TESLA_READ_ONLY=1`, and invalidates the cached snapshot odometer.
+- After a reset, cached readings cannot replace the stored odometer until the first live reading clears the per-VIN reset marker.
 
 ## 1.5.1 (upcoming)
 
