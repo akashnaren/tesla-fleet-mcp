@@ -17,9 +17,12 @@ import { AppError } from "./types.js";
 
 const MAX_TELEMETRY_BYTES = 256_000;
 const MQTT_MERGE_TIMEOUT_MS = 2_000;
+const MQTT_SEGMENT_GAP_MS = 1_000;
 
 interface PendingMqttSample {
   fields: Record<string, unknown>;
+  receivedAt: Date;
+  lastMessageAt: number;
   timer: NodeJS.Timeout;
 }
 
@@ -119,12 +122,17 @@ export async function ingestMqttTelemetry(
     return "closed";
   }
   const pending = pendingMqttFor(runtime);
+  const now = runtime.now();
   const current = pending.get(normalized);
-  if (current && Object.prototype.hasOwnProperty.call(current.fields, field)) {
+  if (
+    current &&
+    (Object.prototype.hasOwnProperty.call(current.fields, field) || now.getTime() - current.lastMessageAt > MQTT_SEGMENT_GAP_MS)
+  ) {
     await flushMqttVin(runtime, normalized);
   }
-  const sample = pending.get(normalized) ?? startPendingSample(runtime, normalized);
+  const sample = pending.get(normalized) ?? startPendingSample(runtime, normalized, now);
   sample.fields[field] = value;
+  sample.lastMessageAt = now.getTime();
   pending.set(normalized, sample);
   return "accepted";
 }
@@ -153,9 +161,11 @@ function pendingMqttFor(runtime: Runtime): Map<string, PendingMqttSample> {
   return created;
 }
 
-function startPendingSample(runtime: Runtime, vin: string): PendingMqttSample {
+function startPendingSample(runtime: Runtime, vin: string, receivedAt: Date): PendingMqttSample {
   const sample: PendingMqttSample = {
     fields: {},
+    receivedAt,
+    lastMessageAt: receivedAt.getTime(),
     timer: setTimeout(() => {
       void flushMqttVin(runtime, vin).catch((error: unknown) => {
         void error;
@@ -179,7 +189,10 @@ async function flushMqttVin(runtime: Runtime, vin: string): Promise<void> {
   if (typeof odometer === "number" || typeof odometer === "string") {
     data.vehicle_state = { odometer: Number(odometer) };
   }
-  await applyTelemetryPayload(runtime, { vin, data }, vin, true, false);
+  await applyTelemetryPayload(runtime, { vin, data }, vin, true, false, {
+    at: sample.receivedAt,
+    ts_source: "receive",
+  });
 }
 
 async function applyTelemetryPayload(
@@ -188,8 +201,9 @@ async function applyTelemetryPayload(
   vin: string,
   receiveOpen: boolean,
   longevityOnlyWindow: boolean,
+  stamp?: { at: Date; ts_source: "receive" },
 ): Promise<void> {
-  const now = runtime.now();
+  const now = stamp?.at ?? runtime.now();
   const vehicle = runtime.client.peekVehicle(vin) ?? {
     id: vin,
     vehicle_id: vin,
@@ -220,7 +234,7 @@ async function applyTelemetryPayload(
   if (store && receiveOpen) {
     const sample = parseLongevityPayload(payload, vin, now);
     if (sample) {
-      store.record(sample);
+      store.record(stamp ? { ...sample, ts_source: stamp.ts_source } : sample);
     }
   }
   if (budget.shouldStopStreaming(await localUsageUsd(runtime))) {

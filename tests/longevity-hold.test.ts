@@ -10,7 +10,7 @@ import { longevityStoreFor } from "../src/longevity-store.js";
 import { LONGEVITY_CONFIG_FIELDS } from "../src/longevity-signals.js";
 import { createMcpServer } from "../src/mcp/server.js";
 import { closeTelemetryMqtt, startTelemetryMqtt, telemetryMqttStatus } from "../src/telemetry-mqtt.js";
-import { flushMqttTelemetry, pendingMqttFields } from "../src/telemetry-receiver.js";
+import { flushMqttTelemetry, ingestMqttTelemetry, pendingMqttFields } from "../src/telemetry-receiver.js";
 import { stopStreamingWithoutWake, telemetryBudgetFor } from "../src/telemetry-budget.js";
 import { closeHttp, startHttp } from "../src/transports/http.js";
 import {
@@ -147,6 +147,8 @@ describe("longevity hold", () => {
       expect(summary?.brick_voltage_imbalance).toBeCloseTo(0.05);
       expect(summary?.phantom_drain_soc).toBe(2);
       expect(summary?.tpms_read_at).toBe(new Date(1_784_000_000 * 1000).toISOString());
+      expect(summary?.latest?.ts_source).toBe("receive");
+      expect(summary?.latest?.recorded_at).toBe(DAYTIME.toISOString());
       for (const field of LONGEVITY_CONFIG_FIELDS) {
         expect(summary?.latest?.fields[field]).not.toBeUndefined();
       }
@@ -320,6 +322,82 @@ describe("longevity hold", () => {
 
   it("rejects a non-integer receive hour", () => {
     expect(() => loadConfig(testEnv({ TESLA_TELEMETRY_RECEIVE_START_HOUR: "7.5" }))).toThrow(/whole hours/);
+  });
+
+  it("keeps two back-to-back payloads for the same VIN as two samples", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "tfm-hold-burst-"));
+    const { runtime } = createTestRuntime(defaultFleetHandler, {
+      TESLA_LONGEVITY: "1",
+      TESLA_LONGEVITY_FILE: join(dir, "longevity.sqlite"),
+      TESLA_TOKENS_FILE: join(dir, "tokens.json"),
+      TESLA_ALLOWED_VINS: VIN_A,
+    });
+    runtime.now = () => DAYTIME;
+    const first = sampleFields(80);
+    const second = sampleFields(78);
+    for (const field of LONGEVITY_CONFIG_FIELDS) {
+      await ingestMqttTelemetry(runtime, VIN_A, field, first[field]);
+    }
+    for (const field of LONGEVITY_CONFIG_FIELDS) {
+      await ingestMqttTelemetry(runtime, VIN_A, field, second[field]);
+    }
+    await flushMqttTelemetry(runtime);
+    const samples = longevityStoreFor(runtime)?.samplesFor(VIN_A) ?? [];
+    expect(samples).toHaveLength(2);
+    expect(samples[0]?.fields.Soc).toBe(80);
+    expect(samples[1]?.fields.Soc).toBe(78);
+    expect(samples[0]?.ts_source).toBe("receive");
+    expect(samples[1]?.ts_source).toBe("receive");
+    expect(samples[0]?.recorded_at).toBe(DAYTIME.toISOString());
+    expect(longevityStoreFor(runtime)?.summaryFor(VIN_A).phantom_drain_soc).toBe(2);
+  });
+
+  it("never mixes interleaved VIN field messages", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "tfm-hold-interleave-"));
+    const { runtime } = createTestRuntime(defaultFleetHandler, {
+      TESLA_LONGEVITY: "1",
+      TESLA_LONGEVITY_FILE: join(dir, "longevity.sqlite"),
+      TESLA_TOKENS_FILE: join(dir, "tokens.json"),
+      TESLA_ALLOWED_VINS: `${VIN_A},${VIN_B}`,
+    });
+    runtime.now = () => DAYTIME;
+    await ingestMqttTelemetry(runtime, VIN_A, "Soc", 80);
+    await ingestMqttTelemetry(runtime, VIN_B, "Soc", 40);
+    await ingestMqttTelemetry(runtime, VIN_A, "BrickVoltageMin", 3.7);
+    await ingestMqttTelemetry(runtime, VIN_B, "BrickVoltageMax", 3.9);
+    await ingestMqttTelemetry(runtime, VIN_A, "BrickVoltageMax", 3.75);
+    await ingestMqttTelemetry(runtime, VIN_B, "BrickVoltageMin", 3.6);
+    await flushMqttTelemetry(runtime);
+    const sampleA = longevityStoreFor(runtime)?.samplesFor(VIN_A)[0];
+    const sampleB = longevityStoreFor(runtime)?.samplesFor(VIN_B)[0];
+    expect(longevityStoreFor(runtime)?.samplesFor(VIN_A)).toHaveLength(1);
+    expect(longevityStoreFor(runtime)?.samplesFor(VIN_B)).toHaveLength(1);
+    expect(sampleA?.fields).toEqual({ Soc: 80, BrickVoltageMin: 3.7, BrickVoltageMax: 3.75 });
+    expect(sampleB?.fields).toEqual({ Soc: 40, BrickVoltageMax: 3.9, BrickVoltageMin: 3.6 });
+    expect(sampleA?.ts_source).toBe("receive");
+    expect(sampleB?.ts_source).toBe("receive");
+  });
+
+  it("starts a new sample when the gap since the last VIN message exceeds 1s", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "tfm-hold-gap-"));
+    const { runtime } = createTestRuntime(defaultFleetHandler, {
+      TESLA_LONGEVITY: "1",
+      TESLA_LONGEVITY_FILE: join(dir, "longevity.sqlite"),
+      TESLA_TOKENS_FILE: join(dir, "tokens.json"),
+      TESLA_ALLOWED_VINS: VIN_A,
+    });
+    let now = DAYTIME;
+    runtime.now = () => now;
+    await ingestMqttTelemetry(runtime, VIN_A, "Soc", 80);
+    now = new Date(DAYTIME.getTime() + 1_001);
+    await ingestMqttTelemetry(runtime, VIN_A, "BrickVoltageMin", 3.7);
+    await flushMqttTelemetry(runtime);
+    const samples = longevityStoreFor(runtime)?.samplesFor(VIN_A) ?? [];
+    expect(samples).toHaveLength(2);
+    expect(samples[0]?.fields).toEqual({ Soc: 80 });
+    expect(samples[1]?.fields).toEqual({ BrickVoltageMin: 3.7 });
+    expect(samples[0]?.recorded_at).toBe(DAYTIME.toISOString());
+    expect(samples[1]?.recorded_at).toBe(now.toISOString());
   });
 });
 

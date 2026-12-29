@@ -46,7 +46,11 @@ export class LongevityStore {
       }
       this.db
         .prepare(`INSERT INTO samples (vin_hash, ts, payload) VALUES (?, ?, ?)`)
-        .run(this.hashVin(sample.vin), sample.recorded_at, JSON.stringify(sample.fields));
+        .run(
+          this.hashVin(sample.vin),
+          sample.recorded_at,
+          JSON.stringify(sample.ts_source ? { ...sample.fields, ts_source: sample.ts_source } : sample.fields),
+        );
       this.restrictDbFiles();
       this.maybeMaintain();
     } catch (error) {
@@ -65,11 +69,16 @@ export class LongevityStore {
         .all(this.hashVin(vin), Math.min(2_000, Math.max(1, limit))) as Array<{ ts: string; payload: string }>;
       return rows
         .reverse()
-        .map((row) => ({
-          vin: vin.toUpperCase(),
-          recorded_at: row.ts,
-          fields: JSON.parse(row.payload) as LongevitySample["fields"],
-        }));
+        .map((row) => {
+          const parsed = JSON.parse(row.payload) as LongevitySample["fields"] & { ts_source?: unknown };
+          const { ts_source: tsSource, ...fields } = parsed;
+          return {
+            vin: vin.toUpperCase(),
+            recorded_at: row.ts,
+            ...(tsSource === "receive" ? { ts_source: "receive" as const } : {}),
+            fields,
+          };
+        });
     } catch (error) {
       logError(`Longevity read skipped: ${error instanceof Error ? error.message : String(error)}`);
       return [];

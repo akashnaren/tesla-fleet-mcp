@@ -42,6 +42,7 @@ const TPMS_LAST_SEEN_SET = new Set<string>(TPMS_LAST_SEEN_FIELDS);
 export interface LongevitySample {
   vin: string;
   recorded_at: string;
+  ts_source?: "receive";
   fields: Partial<Record<LongevityField, number | string | boolean>>;
 }
 
