@@ -1,7 +1,7 @@
 import * as z from "zod/v4";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { DEFAULT_MONTHLY_CREDIT_USD, estimateUsageUsd, FLEET_API_PRICES_USD, roundUsd } from "../api-pricing.js";
-import { effectiveSafety } from "../client-context.js";
+import { effectiveSafety, hasVehicleAllowlist } from "../client-context.js";
 import { snapshotDataIsFresh } from "../freshness.js";
 import { ensureFreshSnapshot } from "../live-reads.js";
 import type { Runtime } from "../runtime.js";
@@ -513,7 +513,7 @@ export async function getChargingSummary(
     if (rawRows.length === 0) {
       break;
     }
-    const freshRows = takeUnseenChargingRows(rawRows, seenSessions);
+    const freshRows = takeUnseenChargingRows(rawRows, seenSessions, view.vehicle.vin);
     if (freshRows.length === 0) {
       truncated = totalResults !== undefined && unfilteredCount < totalResults;
       break;
@@ -524,7 +524,7 @@ export async function getChargingSummary(
       ...takeUnseenChargingRows(
         filterChargingRowsForVin(chargingHistoryRows(history), view.vehicle.vin),
         seenKeptSessions,
-        true,
+        view.vehicle.vin,
       ),
     );
     if (
@@ -563,7 +563,7 @@ export async function getChargingSummary(
   const billed =
     singleCurrency !== undefined ? roundCurrency(billedByCurrency.get(singleCurrency) ?? 0, singleCurrency) : null;
   const fields = view.fields;
-  const filteredAway = rows.length !== unfilteredCount;
+  const allowlisted = hasVehicleAllowlist() || Boolean(runtime.config.allowedVins?.length);
   return withSnapshotWriteStatus(runtime, {
     vin: view.vehicle.vin,
     display_name: view.vehicle.display_name,
@@ -575,7 +575,7 @@ export async function getChargingSummary(
     billed_by_currency: billedByCurrency.size > 0 ? currencyTotals(billedByCurrency) : null,
     net_by_currency: netByCurrency.size > 0 ? currencyTotals(netByCurrency) : null,
     pages_fetched: pagesFetched,
-    total_results: filteredAway ? rows.length : (totalResults ?? null),
+    total_results: allowlisted ? rows.length : (totalResults ?? null),
     truncated,
     battery_level: fields?.battery_level ?? null,
     charging_state: fields?.charging_state ?? null,
@@ -839,41 +839,46 @@ function chargingHistoryPageComplete(
   return pageRowCount < requestedPageSize || pageRowCount < observedPageSize;
 }
 
-function takeUnseenChargingRows(rows: unknown[], seen: Set<string>, sessionIdOnly = false): unknown[] {
+function takeUnseenChargingRows(rows: unknown[], seen: Set<string>, selectedVin: string): unknown[] {
   const fresh: unknown[] = [];
   for (const row of rows) {
-    const key = chargingSessionKey(row);
-    const dedupeKey = sessionIdOnly ? (key?.startsWith("id:") ? key : undefined) : key;
-    if (dedupeKey && seen.has(dedupeKey)) {
+    const key = chargingSessionKey(row, selectedVin);
+    if (key && seen.has(key)) {
       continue;
     }
-    if (dedupeKey) {
-      seen.add(dedupeKey);
+    if (key) {
+      seen.add(key);
     }
     fresh.push(row);
   }
   return fresh;
 }
 
-function chargingSessionKey(row: unknown): string | undefined {
+function chargingSessionKey(row: unknown, selectedVin: string): string | undefined {
   if (!row || typeof row !== "object") {
     return undefined;
   }
   const record = row as Record<string, unknown>;
+  const vin = chargingRowVin(record, selectedVin);
   const sessionId = record.sessionId ?? record.session_id ?? record.chargeSessionId ?? record.charge_session_id;
   if (typeof sessionId === "number" && Number.isFinite(sessionId)) {
-    return `id:${sessionId}`;
+    return `${vin}|id:${sessionId}`;
   }
   if (typeof sessionId === "string" && sessionId.trim()) {
-    return `id:${sessionId.trim()}`;
+    return `${vin}|id:${sessionId.trim()}`;
   }
-  const vin = typeof record.vin === "string" ? record.vin.trim().toUpperCase() : "";
   const start = stringField(record.chargeStartDateTime ?? record.charge_start_date_time ?? record.startTime);
   const stop = stringField(record.chargeStopDateTime ?? record.charge_stop_date_time ?? record.endTime);
-  if (vin || start || stop) {
-    return `row:${vin}|${start}|${stop}`;
+  if (start || stop) {
+    return `${vin}|row:${start}|${stop}`;
   }
   return undefined;
+}
+
+function chargingRowVin(record: Record<string, unknown>, selectedVin: string): string {
+  return typeof record.vin === "string" && record.vin.trim()
+    ? record.vin.trim().toUpperCase()
+    : selectedVin.trim().toUpperCase();
 }
 
 function filterChargingRowsForVin(rows: unknown[], vin: string): unknown[] {

@@ -264,13 +264,16 @@ export class TeslaClient {
     }
     const pageSize = 50;
     const maxPages = 20;
+    let collected = 0;
     for (let pageNo = 1; pageNo <= maxPages; pageNo += 1) {
       const page = await this.fleetGet("/api/1/dx/charging/history", { pageNo, pageSize });
       const history = await this.restrictToAllowedVehicles(page, "charging");
       if (containsInvoiceId(history, invoiceId)) {
         return;
       }
-      if (chargingHistoryPageDone(page, pageSize)) {
+      const rows = chargingHistoryRows(page);
+      collected += rows.length;
+      if (chargingHistoryPageDone(page, collected, pageSize)) {
         break;
       }
     }
@@ -646,13 +649,39 @@ function looksLikeSigningRequired(error: AppError): boolean {
   return SIGNING_HINTS.some((hint) => haystack.includes(hint));
 }
 
-function chargingHistoryPageDone(page: unknown, pageSize: number): boolean {
+function chargingHistoryPageDone(page: unknown, collected: number, pageSize: number): boolean {
   const rows = chargingHistoryRows(page);
-  if (rows.length === 0 || rows.length < pageSize) {
+  if (rows.length === 0) {
     return true;
   }
-  const total = chargingHistoryTotal(page);
-  return total !== undefined && rows.length >= total;
+  const meta = chargingHistoryPageMeta(page);
+  if (meta.hasMore === false) {
+    return true;
+  }
+  if (meta.total !== undefined) {
+    return collected >= meta.total;
+  }
+  if (meta.hasMore === true) {
+    return false;
+  }
+  return rows.length < pageSize;
+}
+
+function chargingHistoryPageMeta(page: unknown): { total?: number; hasMore?: boolean } {
+  if (!page || typeof page !== "object") {
+    return {};
+  }
+  const record = page as Record<string, unknown>;
+  const nested =
+    record.response && typeof record.response === "object" && !Array.isArray(record.response)
+      ? (record.response as Record<string, unknown>)
+      : record;
+  const total = chargingHistoryTotal(nested) ?? chargingHistoryTotal(record);
+  const hasMoreRaw = nested.hasMoreData ?? nested.has_more_data ?? nested.hasMore ?? record.hasMoreData;
+  return {
+    ...(total !== undefined ? { total } : {}),
+    ...(typeof hasMoreRaw === "boolean" ? { hasMore: hasMoreRaw } : {}),
+  };
 }
 
 function chargingHistoryRows(page: unknown): unknown[] {

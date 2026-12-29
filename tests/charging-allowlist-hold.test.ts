@@ -152,7 +152,7 @@ describe("charging allowlist hold cases", () => {
       },
     };
     const serialized = JSON.stringify(filterAllowlistedData(payload, allowlist, "charging"));
-    expect(serialized).toContain("keep-4");
+    expect(serialized).not.toContain("keep-4");
     expect(serialized).not.toContain("nested-adj");
     expect(serialized).not.toContain("nested-object-adj");
     expect(serialized).not.toContain("8.88");

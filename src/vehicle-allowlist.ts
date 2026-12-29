@@ -54,7 +54,11 @@ export function filterAllowlistedData(
   mode: AllowlistFilterMode = "default",
 ): unknown {
   const filtered = filterValue(data, allowlist, mode, true, undefined, false);
-  return filtered === DROP ? null : filtered;
+  const result = filtered === DROP ? null : filtered;
+  if (mode === "charging" && result && typeof result === "object") {
+    rewriteChargingTotals(result);
+  }
+  return result;
 }
 
 function filterValue(
@@ -95,7 +99,9 @@ function filterValue(
       next[key] = filtered;
     }
   }
-  rewriteTotals(record, next);
+  if (mode !== "charging") {
+    rewriteTotals(record, next);
+  }
   return next;
 }
 
@@ -131,16 +137,20 @@ function filterArrayItem(
     return filterValue(record, allowlist, "profile", false, undefined, false);
   }
   if (mode === "charging") {
-    if (chargingOwnConflict(record, allowlist) || referencesDisallowedVin(record, allowlist)) {
+    if (chargingSubtreeDisallowed(record, allowlist)) {
       return DROP;
     }
     if (!insideMatchedChargingRecord && !chargingRecordAllowed(record, allowlist)) {
       return DROP;
     }
-    if (insideMatchedChargingRecord && hasVehicleIdentity(record) && !chargingRecordAllowed(record, allowlist)) {
-      return DROP;
-    }
-    return filterValue(record, allowlist, mode, false, undefined, insideMatchedChargingRecord || chargingRecordAllowed(record, allowlist));
+    return filterValue(
+      record,
+      allowlist,
+      mode,
+      false,
+      undefined,
+      insideMatchedChargingRecord || chargingRecordAllowed(record, allowlist),
+    );
   }
   if (mode === "account" && !positivelyMatched(record, allowlist)) {
     return DROP;
@@ -152,7 +162,7 @@ function filterArrayItem(
 }
 
 function chargingRecordAllowed(record: Record<string, unknown>, allowlist: VehicleAllowlist): boolean {
-  if (chargingOwnConflict(record, allowlist) || referencesDisallowedVin(record, allowlist)) {
+  if (chargingSubtreeDisallowed(record, allowlist)) {
     return false;
   }
   const vins = recordVins(record);
@@ -165,14 +175,62 @@ function chargingRecordAllowed(record: Record<string, unknown>, allowlist: Vehic
   return ids.length > 0 && ids.every((id) => allowlist.ids.has(id));
 }
 
-function chargingOwnConflict(record: Record<string, unknown>, allowlist: VehicleAllowlist): boolean {
-  if (recordVins(record).some((vin) => !allowlist.vins.has(vin))) {
+function chargingSubtreeDisallowed(value: unknown, allowlist: VehicleAllowlist): boolean {
+  if (collectChargingVins(value).some((vin) => !allowlist.vins.has(vin))) {
     return true;
   }
-  if (Object.keys(record).some((key) => isVinShaped(key) && !allowlist.vins.has(key.toUpperCase()))) {
-    return true;
+  return collectChargingVehicleIds(value, allowlist).some((id) => !allowlist.ids.has(id));
+}
+
+function collectChargingVins(value: unknown, keyHint?: string): string[] {
+  if (typeof value === "string") {
+    const found = vinsInText(value);
+    if (keyHint && isVinKey(keyHint) && value.trim()) {
+      found.push(value.trim().toUpperCase());
+    }
+    return found;
   }
-  return recordVehicleIds(record).some((id) => !allowlist.ids.has(id));
+  if (Array.isArray(value)) {
+    return value.flatMap((item) => collectChargingVins(item, keyHint));
+  }
+  if (!value || typeof value !== "object") {
+    return [];
+  }
+  const found: string[] = [];
+  for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
+    if (isVinShaped(key)) {
+      found.push(key.toUpperCase());
+    }
+    found.push(...collectChargingVins(child, key));
+  }
+  return found;
+}
+
+function collectChargingVehicleIds(value: unknown, allowlist: VehicleAllowlist, keyHint?: string): string[] {
+  if (typeof value === "string" || typeof value === "number") {
+    const normalized = String(value).trim();
+    if (!normalized) {
+      return [];
+    }
+    if (keyHint && isVehicleIdKey(keyHint)) {
+      return [normalized];
+    }
+    if (keyHint && normalizeKey(keyHint) === "id" && allowlist.knownIds.has(normalized)) {
+      return [normalized];
+    }
+    return [];
+  }
+  if (Array.isArray(value)) {
+    return value.flatMap((item) => collectChargingVehicleIds(item, allowlist, keyHint));
+  }
+  if (!value || typeof value !== "object") {
+    return [];
+  }
+  const ids: string[] = [];
+  for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
+    ids.push(...collectChargingVehicleIds(child, allowlist, key));
+  }
+  return ids;
 }
 
 function shouldDropRecord(
@@ -194,13 +252,13 @@ function shouldDropRecord(
     return true;
   }
   if (mode === "charging") {
-    if (chargingOwnConflict(record, allowlist) || referencesDisallowedVin(record, allowlist)) {
+    if (!isChargingContainer(record) && chargingSubtreeDisallowed(record, allowlist)) {
       return true;
     }
-    if (!insideMatchedChargingRecord && objectLooksLikeUnidentifiedVehicleRecord(record)) {
-      return true;
+    if (!insideMatchedChargingRecord && !isChargingContainer(record) && !chargingRecordAllowed(record, allowlist)) {
+      return objectLooksLikeUnidentifiedVehicleRecord(record) || hasVehicleIdentity(record);
     }
-    return hasVehicleIdentity(record) && !chargingRecordAllowed(record, allowlist);
+    return false;
   }
   if (mode === "products" && isEnergySiteRecord(record) && !hasVehicleIdentity(record)) {
     return false;
@@ -280,6 +338,51 @@ function vehicleIdsFromValue(value: unknown): string[] {
 
 function isVehicleIdKey(key: string): boolean {
   return VEHICLE_ID_KEYS.has(normalizeKey(key));
+}
+
+function isChargingContainer(record: Record<string, unknown>): boolean {
+  if (looksLikeChargingRecord(record)) {
+    return false;
+  }
+  if (Array.isArray(record.response) || (record.response && typeof record.response === "object")) {
+    return true;
+  }
+  return ["data", "results", "sessions", "history"].some((key) => Array.isArray(record[key]));
+}
+
+function looksLikeChargingRecord(record: Record<string, unknown>): boolean {
+  if (hasVehicleIdentity(record) || objectLooksLikeUnidentifiedVehicleRecord(record) || isVehicleScopedRecord(record)) {
+    return true;
+  }
+  const keys = Object.keys(record).map((key) => normalizeKey(key));
+  return keys.includes("fees") || keys.includes("invoices") || keys.includes("usagebase") || keys.includes("totaldue");
+}
+
+function rewriteChargingTotals(value: unknown): void {
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      rewriteChargingTotals(item);
+    }
+    return;
+  }
+  if (!value || typeof value !== "object") {
+    return;
+  }
+  const record = value as Record<string, unknown>;
+  const kept = countKeptRows(record);
+  if (isChargingContainer(record)) {
+    for (const [key, child] of Object.entries(record)) {
+      if (typeof child === "number" && TOTAL_KEYS.has(normalizeKey(key))) {
+        record[key] = kept;
+      }
+    }
+    if (record.summary && typeof record.summary === "object" && !Array.isArray(record.summary)) {
+      rewriteSummary(record.summary as Record<string, unknown>, kept);
+    }
+  }
+  for (const child of Object.values(record)) {
+    rewriteChargingTotals(child);
+  }
 }
 
 function isVehicleRecord(record: Record<string, unknown>): boolean {
@@ -389,6 +492,9 @@ function countKeptRows(filtered: Record<string, unknown>): number {
     if (Array.isArray(filtered[key])) {
       return filtered[key].length;
     }
+  }
+  if (filtered.response && typeof filtered.response === "object" && !Array.isArray(filtered.response)) {
+    return countKeptRows(filtered.response as Record<string, unknown>);
   }
   return 0;
 }
