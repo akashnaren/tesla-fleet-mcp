@@ -11,6 +11,10 @@
 - `scripts/print-authorize-url.mjs` and `auth url` print a re-consent authorize URL that requests `vehicle_charging_cmds`. They never print tokens or the client secret.
 - Stored last-live odometer is kept unless a newer reading is greater than or equal to it. A smaller cached odometer does not replace it.
 - A 404 from `service_data` returns `service_data_not_found`.
+- `stale` means car data older than 2 minutes (`TESLA_FRESH_MAX_AGE_MS`, default 120000).
+- Stored odometer recency uses Tesla's data timestamp when present, and local write time only when it is absent.
+- `tesla-fleet-mcp odometer reset --reset --vehicle VIN --miles MILES` replaces a stored high odometer after a genuine cluster change. Cached reads never trigger that path.
+- The call-friction HMAC key is created with exclusive create so concurrent first runs share one complete `0600` key.
 
 ## 1.5.1 (upcoming)
 

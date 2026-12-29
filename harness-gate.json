@@ -1,0 +1,1 @@
+{"check": ["sh", ".githooks/pre-push"], "hooksPath": ".githooks", "extra_test_paths": ["verification/verify_invariants.py", "scripts/stdio-smoke.mjs"]}

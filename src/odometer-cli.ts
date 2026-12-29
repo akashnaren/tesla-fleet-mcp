@@ -1,0 +1,50 @@
+import { stdout } from "node:process";
+import { readFlag } from "./cli-flags.js";
+import type { Runtime } from "./runtime.js";
+import { AppError } from "./types.js";
+
+export async function runOdometerCli(runtime: Runtime, argv: string[]): Promise<void> {
+  const [subcommand, ...rest] = argv;
+  switch (subcommand) {
+    case "reset":
+      await resetOdometer(runtime, rest);
+      return;
+    case "help":
+    case undefined:
+      printHelp();
+      return;
+    default:
+      throw new AppError("unknown_odometer_command", `Unknown odometer command '${subcommand}'. Use odometer help.`);
+  }
+}
+
+async function resetOdometer(runtime: Runtime, args: string[]): Promise<void> {
+  if (!args.includes("--reset")) {
+    throw new AppError(
+      "odometer_reset_required",
+      "Refusing to replace the stored odometer without --reset. Cached reads never trigger this path.",
+    );
+  }
+  const milesRaw = readFlag(args, "--miles");
+  const miles = milesRaw === undefined ? Number.NaN : Number(milesRaw);
+  if (!Number.isFinite(miles) || miles < 0) {
+    throw new AppError("invalid_odometer", "Pass --miles with a finite number greater than or equal to 0.");
+  }
+  const vehicle = readFlag(args, "--vehicle") ?? readFlag(args, "--vin");
+  const selected = await runtime.client.resolveVehicle(vehicle);
+  const stored = runtime.callLog.overrideOdometer(selected.vin, miles);
+  stdout.write(`stored_odometer_miles=${stored.miles}\n`);
+  stdout.write(`odometer_recorded_at=${stored.recorded_at}\n`);
+  stdout.write("Cached and live reads did not change this value. Use this command only after a genuine cluster replacement.\n");
+}
+
+function printHelp(): void {
+  stdout.write(`Tesla Fleet odometer helper
+
+Usage:
+  tesla-fleet-mcp odometer reset --reset --vehicle VIN --miles MILES
+
+--reset is required. This writes the local last-odometer store so a genuinely
+lower reading can replace a stored high value. Cached reads never call it.
+`);
+}

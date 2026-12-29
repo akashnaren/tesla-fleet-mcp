@@ -1,5 +1,5 @@
 import { getClientContext } from "./client-context.js";
-import { snapshotDataIsFresh } from "./freshness.js";
+import { snapshotDataIsFresh, teslaTimestampMs } from "./freshness.js";
 import { assertVehicleDataEndpointsSafe, stripVehicleLocation } from "./location-guard.js";
 import type { Runtime } from "./runtime.js";
 import {
@@ -137,7 +137,12 @@ function serveRuntimeSnapshot(runtime: Runtime, snapshot: VehicleSnapshot): Serv
 
 function persistSnapshotOdometer(runtime: Runtime, snapshot: VehicleSnapshot, source: "live" | "cached"): void {
   if (snapshot.odometer_miles !== null) {
-    runtime.callLog.rememberOdometer(snapshot.vin, snapshot.odometer_miles, source);
+    runtime.callLog.rememberOdometer(
+      snapshot.vin,
+      snapshot.odometer_miles,
+      source,
+      teslaTimestampMs(snapshot.block_timestamps?.vehicle_state),
+    );
   }
 }
 
@@ -153,7 +158,7 @@ function rememberLiveOdometer(runtime: Runtime, vin: string, data: unknown): voi
       : undefined;
   const miles = vehicleState?.odometer;
   if (typeof miles === "number" && Number.isFinite(miles)) {
-    runtime.callLog.rememberOdometer(vin, miles, "live");
+    runtime.callLog.rememberOdometer(vin, miles, "live", teslaTimestampMs(vehicleState?.timestamp));
   }
 }
 

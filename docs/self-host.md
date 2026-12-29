@@ -25,6 +25,16 @@ The authorize URL requests `vehicle_charging_cmds` and sets `prompt_missing_scop
 
 Refresh tokens are single-use. Set `TESLA_TOKENS_FILE` so rotated tokens survive process restarts. Keep one running instance per token file so two processes cannot rotate the same refresh token. `auth exchange` writes that file and does not print the refresh token. If the file already exists, exchange refuses to overwrite it unless you pass `--replace` for a deliberate new login.
 
+## Stored odometer reset
+
+If a cluster replacement makes the true odometer lower than the stored last-live value, replace the stored value with:
+
+```bash
+npx tesla-fleet-mcp odometer reset --reset --vehicle 5YJ3E1EA1KF000001 --miles 1200
+```
+
+`--reset` is required. Cached and live reads never take this path.
+
 ## Token file persistence
 
 Rotated refresh tokens are written to `TESLA_TOKENS_FILE`. The server keeps one in-process refresh lock and writes the token file atomically (`0600`, `fsync`, rename). Mount a durable volume at that path and run **one instance per token file**. Two processes sharing one refresh token will invalidate each other after the first rotation. Multiple MCP clients can share the one running server.

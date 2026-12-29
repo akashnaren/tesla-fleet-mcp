@@ -6,6 +6,7 @@ import { runClientCli } from "./auth/client-cli.js";
 import { applyCliFlags, parseCliFlags } from "./cli-flags.js";
 import { runDoctorCli } from "./doctor-cli.js";
 import { runInitCli } from "./init-cli.js";
+import { runOdometerCli } from "./odometer-cli.js";
 import { runPrintConfigCli } from "./print-config.js";
 import { warnIfLooseSecretFile } from "./file-permissions.js";
 import { logError, logInfo } from "./logger.js";
@@ -45,6 +46,15 @@ async function main(): Promise<void> {
   if (argv[0] === "doctor") {
     const code = await runDoctorCli(runtime, env);
     process.exit(code);
+  }
+
+  if (argv[0] === "odometer") {
+    try {
+      await runOdometerCli(runtime, argv.slice(1));
+    } finally {
+      await closeRuntime(runtime);
+    }
+    return;
   }
 
   if (argv[0] === "init") {

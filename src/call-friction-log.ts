@@ -1,5 +1,16 @@
 import { createHmac, randomBytes } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, statfsSync, statSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  closeSync,
+  constants,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  statfsSync,
+  statSync,
+  writeSync,
+} from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { getClientContext } from "./client-context.js";
@@ -141,7 +152,7 @@ export class CallFrictionLog {
     }
   }
 
-  rememberOdometer(vin: string, miles: number, source: "live" | "cached"): void {
+  rememberOdometer(vin: string, miles: number, source: "live" | "cached", dataAtMs?: number | null): void {
     try {
       if (!Number.isFinite(miles) || miles < 0) {
         return;
@@ -158,34 +169,33 @@ export class CallFrictionLog {
       }
       const vinHash = hashVin(vin, this.requireHashKey());
       const recordedAt = this.now().toISOString();
-      const existing = this.db
-        .prepare(`SELECT miles, recorded_at FROM last_odometer WHERE vin_hash = ?`)
-        .get(vinHash) as { miles?: number; recorded_at?: string } | undefined;
-      if (
-        existing &&
-        typeof existing.miles === "number" &&
-        Number.isFinite(existing.miles) &&
-        typeof existing.recorded_at === "string"
-      ) {
-        const newer = Date.parse(recordedAt) > Date.parse(existing.recorded_at);
-        if (!newer || miles < existing.miles) {
-          return;
-        }
+      const dataAt = dataAtIso(dataAtMs);
+      const existing = this.readOdometerRow(vinHash);
+      if (existing && !shouldReplaceOdometer(existing, miles, recordedAt, dataAt)) {
+        return;
       }
-      this.db
-        .prepare(
-          `INSERT INTO last_odometer (vin_hash, miles, recorded_at, source)
-           VALUES (?, ?, ?, ?)
-           ON CONFLICT(vin_hash) DO UPDATE SET
-             miles = excluded.miles,
-             recorded_at = excluded.recorded_at,
-             source = excluded.source`,
-        )
-        .run(vinHash, miles, recordedAt, source);
-      this.restrictDbFiles();
+      this.writeOdometerRow(vinHash, miles, recordedAt, source, dataAt);
     } catch (error) {
       logError(`Odometer persist skipped: ${error instanceof Error ? error.message : String(error)}`);
     }
+  }
+
+  overrideOdometer(vin: string, miles: number): { miles: number; recorded_at: string; source: string } {
+    if (!Number.isFinite(miles) || miles < 0) {
+      throw new Error("Odometer miles must be a finite number greater than or equal to 0.");
+    }
+    this.open();
+    if (!this.db) {
+      throw new Error("Odometer store is unavailable.");
+    }
+    const vinHash = hashVin(vin, this.requireHashKey());
+    const recordedAt = this.now().toISOString();
+    this.writeOdometerRow(vinHash, miles, recordedAt, "override", recordedAt);
+    const stored = this.lastOdometer(vin);
+    if (!stored) {
+      throw new Error("Odometer override did not persist.");
+    }
+    return stored;
   }
 
   lastOdometer(vin: string): { miles: number; recorded_at: string; source: string } | undefined {
@@ -355,9 +365,63 @@ export class CallFrictionLog {
         source TEXT NOT NULL
       );
     `);
+    this.ensureOdometerDataAtColumn(db);
     this.db = db;
     this.restrictDbFiles();
     this.requireHashKey();
+  }
+
+  private ensureOdometerDataAtColumn(db: DatabaseSync): void {
+    const columns = db.prepare(`PRAGMA table_info(last_odometer)`).all() as Array<{ name?: string }>;
+    if (!columns.some((column) => column.name === "data_at")) {
+      db.exec(`ALTER TABLE last_odometer ADD COLUMN data_at TEXT`);
+    }
+  }
+
+  private readOdometerRow(vinHash: string): StoredOdometerRow | undefined {
+    if (!this.db) {
+      return undefined;
+    }
+    const row = this.db
+      .prepare(`SELECT miles, recorded_at, data_at FROM last_odometer WHERE vin_hash = ?`)
+      .get(vinHash) as { miles?: number; recorded_at?: string; data_at?: string | null } | undefined;
+    if (
+      !row ||
+      typeof row.miles !== "number" ||
+      !Number.isFinite(row.miles) ||
+      typeof row.recorded_at !== "string"
+    ) {
+      return undefined;
+    }
+    return {
+      miles: row.miles,
+      recorded_at: row.recorded_at,
+      data_at: typeof row.data_at === "string" && row.data_at.length > 0 ? row.data_at : null,
+    };
+  }
+
+  private writeOdometerRow(
+    vinHash: string,
+    miles: number,
+    recordedAt: string,
+    source: string,
+    dataAt: string | null,
+  ): void {
+    if (!this.db) {
+      return;
+    }
+    this.db
+      .prepare(
+        `INSERT INTO last_odometer (vin_hash, miles, recorded_at, source, data_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(vin_hash) DO UPDATE SET
+           miles = excluded.miles,
+           recorded_at = excluded.recorded_at,
+           source = excluded.source,
+           data_at = excluded.data_at`,
+      )
+      .run(vinHash, miles, recordedAt, source, dataAt);
+    this.restrictDbFiles();
   }
 
   private restrictDbFiles(): void {
@@ -536,6 +600,30 @@ export function loadOrCreateHashKey(keyPath: string | undefined): Buffer {
   if (!keyPath) {
     return randomBytes(HASH_KEY_BYTES);
   }
+  const existing = readCompleteHashKey(keyPath);
+  if (existing) {
+    return existing;
+  }
+  mkdirSync(dirname(keyPath), { recursive: true, mode: 0o700 });
+  const created = randomBytes(HASH_KEY_BYTES);
+  try {
+    const fd = openSync(keyPath, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600);
+    try {
+      writeSync(fd, created);
+    } finally {
+      closeSync(fd);
+    }
+    chmodSync(keyPath, 0o600);
+    return created;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") {
+      throw error;
+    }
+    return waitForCompleteHashKey(keyPath);
+  }
+}
+
+function readCompleteHashKey(keyPath: string): Buffer | undefined {
   try {
     const existing = readFileSync(keyPath);
     if (existing.length >= HASH_KEY_BYTES) {
@@ -547,11 +635,64 @@ export function loadOrCreateHashKey(keyPath: string | undefined): Buffer {
       throw error;
     }
   }
-  mkdirSync(dirname(keyPath), { recursive: true, mode: 0o700 });
-  const created = randomBytes(HASH_KEY_BYTES);
-  writeFileSync(keyPath, created, { mode: 0o600 });
-  chmodSync(keyPath, 0o600);
-  return created;
+  return undefined;
+}
+
+function waitForCompleteHashKey(keyPath: string): Buffer {
+  const deadline = Date.now() + 2_000;
+  while (Date.now() < deadline) {
+    const existing = readCompleteHashKey(keyPath);
+    if (existing) {
+      return existing;
+    }
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+  }
+  throw new Error("HMAC key file exists but is incomplete.");
+}
+
+interface StoredOdometerRow {
+  miles: number;
+  recorded_at: string;
+  data_at: string | null;
+}
+
+function dataAtIso(dataAtMs: number | null | undefined): string | null {
+  if (typeof dataAtMs !== "number" || !Number.isFinite(dataAtMs) || dataAtMs <= 0) {
+    return null;
+  }
+  return new Date(dataAtMs).toISOString();
+}
+
+function recencyMs(dataAt: string | null, recordedAt: string): number {
+  if (dataAt) {
+    const dataMs = Date.parse(dataAt);
+    if (Number.isFinite(dataMs)) {
+      return dataMs;
+    }
+  }
+  return Date.parse(recordedAt);
+}
+
+function shouldReplaceOdometer(
+  existing: StoredOdometerRow,
+  miles: number,
+  recordedAt: string,
+  dataAt: string | null,
+): boolean {
+  if (miles < existing.miles) {
+    return false;
+  }
+  const incoming = recencyMs(dataAt, recordedAt);
+  const stored = recencyMs(existing.data_at, existing.recorded_at);
+  if (incoming > stored) {
+    return true;
+  }
+  // Existing rows stored only a local write time. A Tesla timestamp can sit
+  // slightly before that write even when the reading itself is new.
+  if (!existing.data_at && Date.parse(recordedAt) > Date.parse(existing.recorded_at)) {
+    return true;
+  }
+  return false;
 }
 
 export function classifyCall(result: unknown, error: unknown, empty: boolean): FrictionErrorClass | null {
