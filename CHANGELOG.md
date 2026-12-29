@@ -8,6 +8,9 @@
 
 ### Fixed
 
+- When longevity is on, the optional bearer ingest path refuses an empty `TESLA_ALLOWED_VINS` and never stores a VIN outside that list.
+- A failed telemetry-config delete at the 90% stop is retried with bounded backoff. The stop flag clears at 00:00 UTC on the first of the month.
+- A pending snapshot file that is valid JSON but not a snapshot list is quarantined.
 - Cached and snapshot `age_ms`/`stale` use the oldest Tesla block timestamp. `cache_age_ms` keeps the local record age.
 - Cached snapshots expose `tpms_timestamp`, the four `tpms_last_seen_pressure_time_*` fields, and reuse the last live odometer with `odometer_age_ms` when Tesla's cached subset omits it.
 - Empty `service_data` and unknown service-visit IDs return documented errors.

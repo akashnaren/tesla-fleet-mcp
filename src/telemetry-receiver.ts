@@ -85,6 +85,11 @@ export async function ingestTelemetryPayload(
   if (!vin) {
     throw new AppError("telemetry_invalid", "Telemetry payload requires a vin.");
   }
+  if (runtime.config.longevityEnabled && !runtime.config.allowedVins?.length) {
+    res.writeHead(403, { "content-type": "application/json" });
+    res.end(JSON.stringify({ error: "allowed_vins_required" }));
+    return;
+  }
   if (runtime.config.allowedVins?.length && !runtime.config.allowedVins.includes(vin)) {
     res.writeHead(403, { "content-type": "application/json" });
     res.end(JSON.stringify({ error: "vehicle_not_allowed" }));

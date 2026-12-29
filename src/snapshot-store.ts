@@ -2,7 +2,7 @@ import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFile
 import { unlink } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { readJsonFile, writeFileAtomicSync } from "./atomic-json.js";
+import { quarantineCorruptFile, readJsonFile, writeFileAtomicSync } from "./atomic-json.js";
 import { snapshotAgeMs, snapshotDataAgeMs, snapshotDataIsFresh, teslaTimestampMs } from "./freshness.js";
 import { logError } from "./logger.js";
 import { pollerIntervalMs } from "./poller-schedule.js";
@@ -322,7 +322,11 @@ export class SnapshotStore {
       return;
     }
     const parsed = await readJsonFile<SnapshotFileShape>(pendingPath);
-    if (!parsed.ok || !Array.isArray(parsed.value.snapshots)) {
+    if (!parsed.ok) {
+      return;
+    }
+    if (!Array.isArray(parsed.value.snapshots)) {
+      await quarantineCorruptFile(pendingPath);
       return;
     }
     for (const snapshot of parsed.value.snapshots) {

@@ -69,6 +69,8 @@ export interface LongevityCostPlan {
 
 const memoryBudgets = new WeakMap<Runtime, TelemetryBudget>();
 const stoppedStreaming = new WeakMap<Runtime, boolean>();
+const stoppedStreamingMonth = new WeakMap<Runtime, string>();
+const STOP_RETRY_DELAYS_MS = [50, 100, 200];
 
 export class TelemetryBudget {
   private month = "";
@@ -467,28 +469,71 @@ export function countPayloadSignals(payload: unknown): number {
 }
 
 export async function stopStreamingWithoutWake(runtime: Runtime): Promise<string[]> {
+  clearStopIfMonthRolled(runtime);
   if (stoppedStreaming.get(runtime)) {
     return [];
   }
   const budget = telemetryBudgetFor(runtime);
   const stopped: string[] = [];
+  let failed = false;
   for (const vin of telemetryStopVins(runtime)) {
+    const result = await stopVinWithoutWake(runtime, budget, vin);
+    if (result === "stopped") {
+      stopped.push(vin);
+    } else if (result === "failed") {
+      failed = true;
+    }
+  }
+  if (!failed) {
+    stoppedStreaming.set(runtime, true);
+    stoppedStreamingMonth.set(runtime, billingMonth(runtime));
+  }
+  return stopped;
+}
+
+function billingMonth(runtime: Runtime): string {
+  return runtime.now().toISOString().slice(0, 7);
+}
+
+function clearStopIfMonthRolled(runtime: Runtime): void {
+  const stoppedMonth = stoppedStreamingMonth.get(runtime);
+  if (stoppedMonth && stoppedMonth !== billingMonth(runtime)) {
+    stoppedStreaming.delete(runtime);
+    stoppedStreamingMonth.delete(runtime);
+  }
+}
+
+async function stopVinWithoutWake(
+  runtime: Runtime,
+  budget: TelemetryBudget,
+  vin: string,
+): Promise<"stopped" | "idle" | "failed"> {
+  for (let attempt = 0; attempt <= STOP_RETRY_DELAYS_MS.length; attempt += 1) {
     try {
       const current = await runtime.client.fleetGet(
         `/api/1/vehicles/${encodeURIComponent(vin)}/fleet_telemetry_config`,
       );
       if (!hasActiveTelemetryConfig(current)) {
-        continue;
+        return "idle";
       }
       await runtime.client.fleetDelete(`/api/1/vehicles/${encodeURIComponent(vin)}/fleet_telemetry_config`);
       budget.recordDelete(vin);
-      stopped.push(vin);
+      return "stopped";
     } catch {
-      // A sleeping car may not drop the config until it next connects. Expiry is the backstop.
+      const delay = STOP_RETRY_DELAYS_MS[attempt];
+      if (delay === undefined) {
+        return "failed";
+      }
+      await sleep(delay);
     }
   }
-  stoppedStreaming.set(runtime, true);
-  return stopped;
+  return "failed";
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
 }
 
 function telemetryStopVins(runtime: Runtime): string[] {
