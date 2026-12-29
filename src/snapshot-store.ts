@@ -1,5 +1,8 @@
-import { chmod, open, readFile, stat, unlink } from "node:fs/promises";
-import { readJsonFile, writeFileAtomic } from "./atomic-json.js";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync } from "node:fs";
+import { unlink } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { readJsonFile, writeFileAtomicSync } from "./atomic-json.js";
 import { snapshotAgeMs, snapshotDataAgeMs, snapshotDataIsFresh, teslaTimestampMs } from "./freshness.js";
 import { logError } from "./logger.js";
 import { pollerIntervalMs } from "./poller-schedule.js";
@@ -56,9 +59,11 @@ export interface LastOdometerReading {
 
 const DEFAULT_SNAPSHOT_MAX = 64;
 const SNAPSHOT_FILE_MODE = 0o600;
-const SNAPSHOT_LOCK_RETRY_MS = 25;
 const SNAPSHOT_LOCK_TIMEOUT_MS = 5_000;
-const SNAPSHOT_LOCK_EMPTY_GRACE_MS = 1_000;
+const SNAPSHOT_TEMP_MAX_AGE_MS = 60_000;
+export const SNAPSHOT_LOCK_TIMEOUT = "Timed out waiting for the snapshot file lock.";
+export const SNAPSHOT_DEFERRED_EXIT_CODE = 3;
+export type SnapshotWriteStatus = "written" | "deferred" | "pending_retry";
 
 interface SnapshotFileShape {
   snapshots?: VehicleSnapshot[];
@@ -68,13 +73,47 @@ export class SnapshotStore {
   private readonly snapshots = new Map<string, VehicleSnapshot>();
   private loaded = false;
   private writeChain: Promise<void> = Promise.resolve();
+  private lastPersistError: unknown;
   private lastOdometer: ((vin: string) => LastOdometerReading | undefined) | undefined;
   private lastResetAt: ((vin: string) => string | undefined) | undefined;
+  private lockWait: "async" | "blocking" = "async";
+  private lastSnapshotWrite: SnapshotWriteStatus | undefined;
+  private readonly pendingVins = new Set<string>();
+  private pendingRetry: Promise<void> | undefined;
+  private pendingRetryTimer: ReturnType<typeof setTimeout> | undefined;
+  private lockTracePath: string | undefined;
+  private closed = false;
 
   constructor(
     private readonly maxEntries = DEFAULT_SNAPSHOT_MAX,
     private readonly path?: string,
+    private lockDatabasePath?: string,
   ) {}
+
+  setWriteLockDatabase(path: string | undefined): void {
+    this.lockDatabasePath = path;
+  }
+
+  setLockWait(mode: "async" | "blocking"): void {
+    this.lockWait = mode;
+  }
+
+  snapshotWriteStatus(): SnapshotWriteStatus | undefined {
+    if (this.pendingRetry && this.pendingRetryTimer === undefined) {
+      return "pending_retry";
+    }
+    if (this.lastSnapshotWrite === "deferred") {
+      return "deferred";
+    }
+    if (this.pendingVins.size > 0) {
+      return "pending_retry";
+    }
+    return this.lastSnapshotWrite;
+  }
+
+  setLockTrace(path: string | undefined): void {
+    this.lockTracePath = path;
+  }
 
   setOdometerLookup(lookup: (vin: string) => LastOdometerReading | undefined): void {
     this.lastOdometer = lookup;
@@ -84,7 +123,7 @@ export class SnapshotStore {
     this.lastResetAt = lookup;
   }
 
-  async load(): Promise<void> {
+  async load(options: { persistRewrite?: boolean } = {}): Promise<void> {
     if (this.loaded) {
       return;
     }
@@ -92,21 +131,23 @@ export class SnapshotStore {
     if (!this.path) {
       return;
     }
+    await removeLeftoverSnapshotLockFiles(this.path);
+    cleanupOrphanSnapshotTemps(this.path);
     const parsed = await readJsonFile<SnapshotFileShape>(this.path);
-    if (!parsed.ok || !Array.isArray(parsed.value.snapshots)) {
-      return;
-    }
     let rewritten = false;
-    for (const snapshot of parsed.value.snapshots) {
-      if (isVehicleSnapshot(snapshot)) {
-        this.set(snapshot, false);
-        const stored = this.get(snapshot.vin);
-        if (stored && snapshotOdometerChanged(snapshot, stored)) {
-          rewritten = true;
+    if (parsed.ok && Array.isArray(parsed.value.snapshots)) {
+      for (const snapshot of parsed.value.snapshots) {
+        if (isVehicleSnapshot(snapshot)) {
+          this.set(snapshot, false);
+          const stored = this.get(snapshot.vin);
+          if (stored && snapshotOdometerChanged(snapshot, stored)) {
+            rewritten = true;
+          }
         }
       }
     }
-    if (rewritten) {
+    await this.replayPendingFile();
+    if ((rewritten || this.pendingVins.size > 0) && options.persistRewrite !== false) {
       await this.persist();
     }
   }
@@ -126,6 +167,8 @@ export class SnapshotStore {
       this.snapshots.delete(oldest);
     }
     if (persist) {
+      this.pendingVins.add(key);
+      this.lastSnapshotWrite = "pending_retry";
       void this.persist();
     }
   }
@@ -134,30 +177,170 @@ export class SnapshotStore {
     await this.writeChain;
   }
 
+  async shutdownFlush(timeoutMs = SNAPSHOT_LOCK_TIMEOUT_MS): Promise<void> {
+    this.closed = true;
+    this.clearPendingRetryTimer();
+    const deadline = Date.now() + timeoutMs;
+    while (this.pendingVins.size > 0 && Date.now() < deadline) {
+      await this.persist();
+      if (this.pendingVins.size === 0) {
+        return;
+      }
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) {
+        break;
+      }
+      await sleep(Math.min(50, remaining));
+    }
+    if (this.pendingVins.size > 0) {
+      this.writePendingFile();
+    }
+  }
+
+  consumePersistError(): unknown {
+    const error = this.lastPersistError;
+    this.lastPersistError = undefined;
+    return error;
+  }
+
   private async persist(): Promise<void> {
     if (!this.path) {
       return;
     }
     const path = this.path;
-    const run = this.writeChain.then(() =>
-      withSnapshotFileLock(path, async () => {
-        await this.mergeDiskSnapshots(path);
-        await writeFileAtomic(path, `${JSON.stringify({ snapshots: this.list() }, null, 2)}\n`, SNAPSHOT_FILE_MODE);
-        await chmod(path, SNAPSHOT_FILE_MODE);
-      }),
-    );
-    this.writeChain = run.catch((error) => {
-      logError(`Snapshot persist skipped: ${error instanceof Error ? error.message : String(error)}`);
+    const run = this.writeChain.then(async () => {
+      await withSnapshotSqliteLock(
+        this.lockDatabasePath ?? defaultLockDatabasePath(path),
+        this.lockWait,
+        this.lockTracePath,
+        () => {
+          cleanupOrphanSnapshotTemps(path);
+          this.mergeDiskSnapshotsSync(path);
+          for (const snapshot of this.list()) {
+            const reconciled = this.withLastOdometer(snapshot);
+            this.snapshots.set(reconciled.vin.toUpperCase(), reconciled);
+          }
+          writeFileAtomicSync(path, `${JSON.stringify({ snapshots: this.list() }, null, 2)}\n`, SNAPSHOT_FILE_MODE);
+          chmodSync(path, SNAPSHOT_FILE_MODE);
+          removeLeftoverSnapshotLockFilesSync(path);
+        },
+      );
     });
-    await run;
+    this.writeChain = run.then(
+      () => {
+        this.lastPersistError = undefined;
+        this.pendingVins.clear();
+        this.lastSnapshotWrite = "written";
+        this.removePendingFile();
+      },
+      (error) => {
+        this.lastPersistError = error;
+        if (isSnapshotLockTimeout(error)) {
+          this.lastSnapshotWrite = "deferred";
+          this.schedulePendingRetry();
+        }
+        logError(`Snapshot persist skipped: ${error instanceof Error ? error.message : String(error)}`);
+      },
+    );
+    await this.writeChain;
   }
 
-  private async mergeDiskSnapshots(path: string): Promise<void> {
-    const parsed = await readJsonFile<SnapshotFileShape>(path);
+  private schedulePendingRetry(): void {
+    if (this.closed || this.pendingRetry || this.pendingVins.size === 0) {
+      return;
+    }
+    const delayMs = 10 + Math.floor(Math.random() * 20);
+    this.pendingRetry = new Promise<void>((resolve) => {
+      this.pendingRetryTimer = setTimeout(() => {
+        this.pendingRetryTimer = undefined;
+        this.lastSnapshotWrite = "pending_retry";
+        void this.persist()
+          .catch(() => undefined)
+          .finally(() => {
+            this.pendingRetry = undefined;
+            if (!this.closed && this.pendingVins.size > 0) {
+              this.schedulePendingRetry();
+            }
+            resolve();
+          });
+      }, delayMs);
+    });
+  }
+
+  private clearPendingRetryTimer(): void {
+    if (this.pendingRetryTimer) {
+      clearTimeout(this.pendingRetryTimer);
+      this.pendingRetryTimer = undefined;
+    }
+  }
+
+  private pendingFilePath(): string | undefined {
+    return this.path ? `${this.path}.pending` : undefined;
+  }
+
+  private writePendingFile(): void {
+    const pendingPath = this.pendingFilePath();
+    if (!pendingPath) {
+      return;
+    }
+    const snapshots = this.list()
+      .filter((snapshot) => this.pendingVins.has(snapshot.vin.toUpperCase()))
+      .map((snapshot) => this.withLastOdometer(snapshot));
+    writeFileAtomicSync(pendingPath, `${JSON.stringify({ snapshots }, null, 2)}\n`, SNAPSHOT_FILE_MODE);
+    chmodSync(pendingPath, SNAPSHOT_FILE_MODE);
+  }
+
+  private removePendingFile(): void {
+    const pendingPath = this.pendingFilePath();
+    if (!pendingPath) {
+      return;
+    }
+    try {
+      if (existsSync(pendingPath)) {
+        unlinkSync(pendingPath);
+      }
+    } catch {
+      // A leftover pending file is retried on the next successful write.
+    }
+  }
+
+  private async replayPendingFile(): Promise<void> {
+    const pendingPath = this.pendingFilePath();
+    if (!pendingPath) {
+      return;
+    }
+    const parsed = await readJsonFile<SnapshotFileShape>(pendingPath);
     if (!parsed.ok || !Array.isArray(parsed.value.snapshots)) {
       return;
     }
-    for (const diskSnapshot of parsed.value.snapshots) {
+    for (const snapshot of parsed.value.snapshots) {
+      if (!isVehicleSnapshot(snapshot)) {
+        continue;
+      }
+      const memory = this.get(snapshot.vin);
+      const chosen = !memory || snapshotFetchedAtMs(snapshot) >= snapshotFetchedAtMs(memory) ? snapshot : memory;
+      this.set(this.withLastOdometer(chosen), false);
+      this.pendingVins.add(chosen.vin.toUpperCase());
+    }
+    if (this.pendingVins.size > 0) {
+      this.lastSnapshotWrite = "pending_retry";
+    }
+  }
+
+  private mergeDiskSnapshotsSync(path: string): void {
+    let parsed: SnapshotFileShape;
+    try {
+      parsed = JSON.parse(readFileSync(path, "utf8")) as SnapshotFileShape;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+        return;
+      }
+      return;
+    }
+    if (!Array.isArray(parsed.snapshots)) {
+      return;
+    }
+    for (const diskSnapshot of parsed.snapshots) {
       if (!isVehicleSnapshot(diskSnapshot)) {
         continue;
       }
@@ -372,54 +555,157 @@ function snapshotFetchedAtMs(snapshot: VehicleSnapshot): number {
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
-async function withSnapshotFileLock<T>(path: string, fn: () => Promise<T>): Promise<T> {
-  const lockPath = `${path}.lock`;
+function defaultLockDatabasePath(snapshotPath: string): string {
+  return join(dirname(snapshotPath), "snapshot-lock.sqlite");
+}
+
+async function withSnapshotSqliteLock(
+  lockDatabasePath: string,
+  mode: "async" | "blocking",
+  lockTracePath: string | undefined,
+  fn: () => void,
+): Promise<void> {
+  if (mode === "blocking") {
+    runSnapshotSqliteLock(lockDatabasePath, SNAPSHOT_LOCK_TIMEOUT_MS, lockTracePath, fn, true);
+    return;
+  }
   const started = Date.now();
+  let delayMs = 10;
   while (true) {
     try {
-      const handle = await open(lockPath, "wx", SNAPSHOT_FILE_MODE);
-      try {
-        await handle.writeFile(`${process.pid}\n`, "utf8");
-        await handle.sync();
-        await chmod(lockPath, SNAPSHOT_FILE_MODE);
-        return await fn();
-      } finally {
-        await handle.close();
-        await unlink(lockPath).catch(() => undefined);
-      }
+      runSnapshotSqliteLock(lockDatabasePath, 0, lockTracePath, fn, false);
+      return;
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") {
+      if (!isSqliteBusy(error) && !isSnapshotLockTimeout(error)) {
         throw error;
       }
-      if (await snapshotLockIsStale(lockPath)) {
-        await unlink(lockPath).catch(() => undefined);
-        continue;
+      const elapsed = Date.now() - started;
+      if (elapsed >= SNAPSHOT_LOCK_TIMEOUT_MS) {
+        throw new Error(SNAPSHOT_LOCK_TIMEOUT);
       }
-      if (Date.now() - started > SNAPSHOT_LOCK_TIMEOUT_MS) {
-        throw new Error("Timed out waiting for the snapshot file lock.");
-      }
-      await new Promise((resolve) => setTimeout(resolve, SNAPSHOT_LOCK_RETRY_MS));
+      const jitterMs = delayMs + Math.floor(Math.random() * delayMs);
+      const waitMs = Math.min(jitterMs, SNAPSHOT_LOCK_TIMEOUT_MS - elapsed);
+      await sleep(waitMs);
+      delayMs = Math.min(delayMs * 2, 200);
     }
   }
 }
 
-async function snapshotLockIsStale(lockPath: string): Promise<boolean> {
+function runSnapshotSqliteLock(
+  lockDatabasePath: string,
+  busyTimeoutMs: number,
+  lockTracePath: string | undefined,
+  fn: () => void,
+  mapBusyToTimeout: boolean,
+): void {
+  mkdirSync(dirname(lockDatabasePath), { recursive: true });
+  const db = new DatabaseSync(lockDatabasePath);
   try {
-    const info = await stat(lockPath);
-    const raw = await readFile(lockPath, "utf8");
-    const pid = Number.parseInt(raw.trim(), 10);
-    if (!Number.isInteger(pid) || pid <= 0) {
-      return Date.now() - info.mtimeMs > SNAPSHOT_LOCK_EMPTY_GRACE_MS;
-    }
+    db.exec(`PRAGMA busy_timeout=${busyTimeoutMs};`);
+    db.exec("PRAGMA journal_mode=DELETE;");
+    db.exec("CREATE TABLE IF NOT EXISTS snapshot_lock (id INTEGER PRIMARY KEY);");
+    chmodSync(lockDatabasePath, SNAPSHOT_FILE_MODE);
     try {
-      process.kill(pid, 0);
-      return false;
+      db.exec("BEGIN IMMEDIATE;");
     } catch (error) {
-      return (error as NodeJS.ErrnoException).code === "ESRCH";
+      if (isSqliteBusy(error) && mapBusyToTimeout) {
+        throw new Error(SNAPSHOT_LOCK_TIMEOUT);
+      }
+      throw error;
     }
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "ENOENT";
+    traceLock(lockTracePath, "enter");
+    try {
+      fn();
+      db.exec("COMMIT;");
+    } catch (error) {
+      try {
+        db.exec("ROLLBACK;");
+      } catch {
+        // The connection may already be closed after a failed commit.
+      }
+      throw error;
+    } finally {
+      traceLock(lockTracePath, "exit");
+    }
+  } finally {
+    db.close();
   }
+}
+
+function traceLock(lockTracePath: string | undefined, event: "enter" | "exit"): void {
+  if (!lockTracePath) {
+    return;
+  }
+  try {
+    appendFileSync(lockTracePath, `${process.pid} ${event} ${Date.now()}\n`, { encoding: "utf8", mode: SNAPSHOT_FILE_MODE });
+  } catch {
+    // Tracing is best-effort and must not fail the snapshot write.
+  }
+}
+
+function cleanupOrphanSnapshotTemps(snapshotPath: string): void {
+  const dir = dirname(snapshotPath);
+  const prefix = `${basename(snapshotPath)}.`;
+  let names: string[] = [];
+  try {
+    names = readdirSync(dir);
+  } catch {
+    return;
+  }
+  const now = Date.now();
+  for (const name of names) {
+    if (!name.startsWith(prefix) || !name.endsWith(".tmp")) {
+      continue;
+    }
+    const rest = name.slice(prefix.length, -".tmp".length);
+    if (!/^\d+\.\d+$/.test(rest)) {
+      continue;
+    }
+    const full = join(dir, name);
+    try {
+      if (now - statSync(full).mtimeMs > SNAPSHOT_TEMP_MAX_AGE_MS) {
+        unlinkSync(full);
+      }
+    } catch {
+      // An orphaned temp file is ignored if it cannot be removed.
+    }
+  }
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}
+
+function isSqliteBusy(error: unknown): boolean {
+  if (!error || typeof error !== "object") {
+    return false;
+  }
+  const code = "code" in error ? String((error as { code?: unknown }).code) : "";
+  const message = error instanceof Error ? error.message : String(error);
+  return code.includes("BUSY") || code.includes("LOCKED") || /database is locked/i.test(message);
+}
+
+async function removeLeftoverSnapshotLockFiles(path: string): Promise<void> {
+  removeLeftoverSnapshotLockFilesSync(path);
+  await unlink(`${path}.lock`).catch(() => undefined);
+}
+
+function removeLeftoverSnapshotLockFilesSync(path: string): void {
+  for (const leftover of [`${path}.lock`, `${path}.lock.reclaim`]) {
+    try {
+      if (existsSync(leftover)) {
+        unlinkSync(leftover);
+      }
+    } catch {
+      // A leftover lock file from an older version is ignored if it cannot be removed.
+    }
+  }
+}
+
+export function isSnapshotLockTimeout(error: unknown): boolean {
+  return error instanceof Error && error.message === SNAPSHOT_LOCK_TIMEOUT;
 }
 
 function snapshotOdometerChanged(before: VehicleSnapshot, after: VehicleSnapshot): boolean {
