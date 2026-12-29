@@ -19,7 +19,8 @@ describe("charging summary kWh minutes and refunds", () => {
     ]));
     const summary = (await getChargingSummary(runtime, { vin: VIN })) as Summary;
     expect(summary.total_kwh).toBe(12.4);
-    expect(summary.charging_minutes).toBe(25);
+    expect(summary.billed_minutes).toBe(25);
+    expect(summary.charging_minutes).toBeNull();
     expect(summary.billed_cost).toBe(6.2);
   });
 
@@ -35,7 +36,8 @@ describe("charging summary kWh minutes and refunds", () => {
     ]));
     const summary = (await getChargingSummary(runtime, { vin: VIN })) as Summary;
     expect(summary.total_kwh).toBe(12.5);
-    expect(summary.charging_minutes).toBe(0);
+    expect(summary.billed_minutes).toBe(0);
+    expect(summary.charging_minutes).toBeNull();
     expect(summary.billed_cost).toBe(4.8);
   });
 
@@ -67,7 +69,8 @@ describe("charging summary kWh minutes and refunds", () => {
 interface Summary {
   session_count: number;
   total_kwh: number;
-  charging_minutes: number;
+  billed_minutes: number;
+  charging_minutes: number | null;
   billed_cost: number | null;
   net_by_currency: Record<string, number> | null;
   refunded_cost: number | null;
