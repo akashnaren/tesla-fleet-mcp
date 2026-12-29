@@ -66,7 +66,7 @@ export async function handleTelemetryPush(
     return;
   }
   if (runtime.config.longevityEnabled) {
-    armTelemetryStopRetry(runtime);
+    await armTelemetryStopRetry(runtime);
   }
   if (runtime.config.longevityEnabled && !longevityReceiveOpen(runtime)) {
     res.writeHead(503, { "content-type": "application/json" });
@@ -123,7 +123,7 @@ export async function ingestMqttTelemetry(
     return "ignored";
   }
   if (runtime.config.longevityEnabled) {
-    armTelemetryStopRetry(runtime);
+    await armTelemetryStopRetry(runtime);
   }
   if (runtime.config.longevityEnabled && !runtime.config.allowedVins?.length) {
     return "blocked";
@@ -251,7 +251,7 @@ async function applyTelemetryPayload(
     }
   }
   if (runtime.config.longevityEnabled) {
-    armTelemetryStopRetry(runtime);
+    await armTelemetryStopRetry(runtime);
   }
   if (budget.shouldStopStreaming(await localUsageUsd(runtime)) || telemetryStopStatus(runtime).pending) {
     await stopStreamingWithoutWake(runtime);

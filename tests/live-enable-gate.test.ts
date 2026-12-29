@@ -111,10 +111,12 @@ describe("live-enable gate", () => {
     const text = resource.contents[0] && "text" in resource.contents[0] ? resource.contents[0].text : "";
     expect(text).toContain("\"pending\":true");
     expect(text).toContain("\"threshold_month\":\"2026-07\"");
+    expect(text).toContain("Tesla telemetry config stays active and keeps billing during cooldown.");
     const toolStatus = await client.callTool({ name: "tesla_status", arguments: {} });
     const statusText = (toolStatus.content as Array<{ text: string }>)[0]?.text ?? "";
     expect(statusText).toContain("telemetry_stop");
     expect(statusText).toContain("2026-07");
+    expect(statusText).toContain("Tesla telemetry config stays active and keeps billing during cooldown.");
     await closeRuntime(runtime);
   });
 
@@ -336,5 +338,172 @@ describe("live-enable gate", () => {
     expect(names).not.toContain("snapshots.json.pending");
     expect(names.some((name) => name.startsWith("snapshots.json.pending.corrupt."))).toBe(true);
     expect(store.list()).toEqual([]);
+  });
+
+  it("joins concurrent stop triggers after cooldown expiry into one round with exact delete and cooldown counts", async () => {
+    let now = DAYTIME;
+    const dir = await mkdtemp(join(tmpdir(), "tfm-gate-single-flight-"));
+    const { runtime, calls } = createTestRuntime((call) => {
+      if (call.method === "GET" && call.url.includes("/fleet_telemetry_config")) {
+        return activeConfig();
+      }
+      if (call.method === "DELETE" && call.url.includes("/fleet_telemetry_config")) {
+        return jsonResponse({ error: "unavailable" }, 503);
+      }
+      return defaultFleetHandler(call);
+    }, {
+      TESLA_TELEMETRY_RECEIVER: "1",
+      TESLA_TELEMETRY_TOKEN: "telemetry-secret-token",
+      TESLA_LONGEVITY: "1",
+      TESLA_LONGEVITY_FILE: join(dir, "longevity.sqlite"),
+      TESLA_TOKENS_FILE: join(dir, "tokens.json"),
+      TESLA_TELEMETRY_BUDGET_FILE: join(dir, "telemetry-budget.json"),
+      TESLA_ALLOWED_VINS: VIN,
+      TESLA_TELEMETRY_SIGNAL_BUDGET: "1",
+      TESLA_TELEMETRY_BILLING_MARGIN_USD: "0",
+    });
+    runtime.config.telemetryBillingMarginUsd = 0;
+    runtime.config.telemetrySignalBudget = 1;
+    runtime.now = () => now;
+    telemetryBudgetFor(runtime).recordObserved(1);
+    await stopStreamingWithoutWake(runtime);
+    expect(deleteCount(calls)).toBe(4);
+    expect(telemetryStopStatus(runtime).failed_rounds).toBe(1);
+    expect(telemetryStopStatus(runtime).cooldown_ms).toBe(FIFTEEN_MIN_MS);
+    now = new Date(DAYTIME.getTime() + FIFTEEN_MIN_MS);
+    const bearer = telemetryResponse();
+    await Promise.all([
+      resumePendingTelemetryStop(runtime),
+      armTelemetryStopRetry(runtime),
+      handleTelemetryPush(runtime, telemetryRequest(VIN), bearer.res),
+      ingestMqttTelemetry(runtime, VIN, "Soc", 70).then(() => flushMqttTelemetry(runtime)),
+    ]);
+    expect(deleteCount(calls)).toBe(8);
+    expect(telemetryStopStatus(runtime).failed_rounds).toBe(2);
+    expect(telemetryStopStatus(runtime).cooldown_ms).toBe(FIFTEEN_MIN_MS * 2);
+    expect(telemetryStopStatus(runtime).pending).toBe(true);
+    expect(calls.some((item) => item.url.includes("/wake_up"))).toBe(false);
+    expect(calls.some((item) => item.url.includes(BLOCKED))).toBe(false);
+    await closeRuntime(runtime);
+  });
+
+  it("joins four concurrent ingests into one stop round with exactly four deletes", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "tfm-gate-four-ingest-"));
+    const { runtime, calls } = createTestRuntime((call) => {
+      if (call.method === "GET" && call.url.includes("/fleet_telemetry_config")) {
+        return activeConfig();
+      }
+      if (call.method === "DELETE" && call.url.includes("/fleet_telemetry_config")) {
+        return jsonResponse({ error: "unavailable" }, 503);
+      }
+      return defaultFleetHandler(call);
+    }, {
+      TESLA_TELEMETRY_RECEIVER: "1",
+      TESLA_TELEMETRY_TOKEN: "telemetry-secret-token",
+      TESLA_LONGEVITY: "1",
+      TESLA_LONGEVITY_FILE: join(dir, "longevity.sqlite"),
+      TESLA_TOKENS_FILE: join(dir, "tokens.json"),
+      TESLA_TELEMETRY_BUDGET_FILE: join(dir, "telemetry-budget.json"),
+      TESLA_ALLOWED_VINS: VIN,
+      TESLA_TELEMETRY_SIGNAL_BUDGET: "1",
+      TESLA_TELEMETRY_BILLING_MARGIN_USD: "0",
+    });
+    runtime.config.telemetryBillingMarginUsd = 0;
+    runtime.config.telemetrySignalBudget = 1;
+    runtime.now = () => DAYTIME;
+    await Promise.all(
+      Array.from({ length: 4 }, async () => {
+        const { res } = telemetryResponse();
+        await handleTelemetryPush(runtime, telemetryRequest(VIN), res);
+      }),
+    );
+    expect(deleteCount(calls)).toBe(4);
+    expect(telemetryStopStatus(runtime).failed_rounds).toBe(1);
+    expect(telemetryStopStatus(runtime).cooldown_ms).toBe(FIFTEEN_MIN_MS);
+    await closeRuntime(runtime);
+  });
+
+  it("keeps a pending stop pending after restart when the allowlist is empty", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "tfm-gate-restart-no-allow-"));
+    const shared = {
+      TESLA_LONGEVITY: "1",
+      TESLA_LONGEVITY_FILE: join(dir, "longevity.sqlite"),
+      TESLA_TOKENS_FILE: join(dir, "tokens.json"),
+      TESLA_TELEMETRY_BUDGET_FILE: join(dir, "telemetry-budget.json"),
+      TESLA_TELEMETRY_SIGNAL_BUDGET: "1",
+      TESLA_TELEMETRY_BILLING_MARGIN_USD: "0",
+    };
+    const handler = (call: { method: string; url: string }) => {
+      if (call.method === "GET" && call.url.includes("/fleet_telemetry_config")) {
+        return activeConfig();
+      }
+      if (call.method === "DELETE" && call.url.includes("/fleet_telemetry_config")) {
+        return jsonResponse({ error: "unavailable" }, 503);
+      }
+      return defaultFleetHandler(call);
+    };
+    const first = createTestRuntime(handler, { ...shared, TESLA_ALLOWED_VINS: VIN });
+    first.runtime.config.telemetryBillingMarginUsd = 0;
+    first.runtime.config.telemetrySignalBudget = 1;
+    first.runtime.now = () => DAYTIME;
+    telemetryBudgetFor(first.runtime).recordObserved(1);
+    await stopStreamingWithoutWake(first.runtime);
+    expect(deleteCount(first.calls)).toBe(4);
+    await closeRuntime(first.runtime);
+
+    const second = createTestRuntime(handler, shared);
+    second.runtime.config.telemetryBillingMarginUsd = 0;
+    second.runtime.config.telemetrySignalBudget = 1;
+    second.runtime.now = () => new Date(DAYTIME.getTime() + FIFTEEN_MIN_MS);
+    await armTelemetryStopRetry(second.runtime);
+    await resumePendingTelemetryStop(second.runtime);
+    await stopStreamingWithoutWake(second.runtime);
+    expect(deleteCount(second.calls)).toBe(0);
+    expect(telemetryStopStatus(second.runtime).pending).toBe(true);
+    expect(telemetryStopStatus(second.runtime).stopped).toBe(false);
+    expect(telemetryStopStatus(second.runtime).blocked_reason).toContain("No telemetry config delete was sent.");
+    await closeRuntime(second.runtime);
+  });
+
+  it("resets failed rounds after a successful stop so the next failure starts at 15 minutes", async () => {
+    let now = DAYTIME;
+    let deletesFail = true;
+    const dir = await mkdtemp(join(tmpdir(), "tfm-gate-reset-rounds-"));
+    const { runtime, calls } = createTestRuntime((call) => {
+      if (call.method === "GET" && call.url.includes("/fleet_telemetry_config")) {
+        return activeConfig();
+      }
+      if (call.method === "DELETE" && call.url.includes("/fleet_telemetry_config") && deletesFail) {
+        return jsonResponse({ error: "unavailable" }, 503);
+      }
+      return defaultFleetHandler(call);
+    }, {
+      TESLA_LONGEVITY: "1",
+      TESLA_LONGEVITY_FILE: join(dir, "longevity.sqlite"),
+      TESLA_TOKENS_FILE: join(dir, "tokens.json"),
+      TESLA_TELEMETRY_BUDGET_FILE: join(dir, "telemetry-budget.json"),
+      TESLA_ALLOWED_VINS: VIN,
+      TESLA_TELEMETRY_SIGNAL_BUDGET: "1",
+      TESLA_TELEMETRY_BILLING_MARGIN_USD: "0",
+    });
+    runtime.config.telemetryBillingMarginUsd = 0;
+    runtime.config.telemetrySignalBudget = 1;
+    runtime.now = () => now;
+    telemetryBudgetFor(runtime).recordObserved(1);
+    await stopStreamingWithoutWake(runtime);
+    expect(deleteCount(calls)).toBe(4);
+    expect(telemetryStopStatus(runtime).cooldown_ms).toBe(FIFTEEN_MIN_MS);
+    now = new Date(DAYTIME.getTime() + FIFTEEN_MIN_MS);
+    deletesFail = false;
+    await resumePendingTelemetryStop(runtime);
+    expect(telemetryStopStatus(runtime).stopped).toBe(true);
+    expect(telemetryStopStatus(runtime).failed_rounds).toBe(0);
+    now = NEXT_MONTH_LATER;
+    deletesFail = true;
+    telemetryBudgetFor(runtime).recordObserved(1);
+    await stopStreamingWithoutWake(runtime);
+    expect(telemetryStopStatus(runtime).failed_rounds).toBe(1);
+    expect(telemetryStopStatus(runtime).cooldown_ms).toBe(FIFTEEN_MIN_MS);
+    await closeRuntime(runtime);
   });
 });

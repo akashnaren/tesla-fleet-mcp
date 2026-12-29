@@ -61,7 +61,7 @@ export function longevityAllowlistReady(runtime: Runtime): boolean {
 export async function startTelemetryMqtt(runtime: Runtime): Promise<TelemetryMqttHandle | undefined> {
   const url = runtime.config.telemetryMqttUrl;
   if (runtime.config.longevityEnabled && longevityAllowlistReady(runtime)) {
-    armTelemetryStopRetry(runtime);
+    await armTelemetryStopRetry(runtime);
   }
   if (!url) {
     setTelemetryMqttStatus(runtime, "disabled");

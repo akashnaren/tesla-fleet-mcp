@@ -92,7 +92,7 @@ async function main(): Promise<void> {
   }
 
   if (runtime.config.longevityEnabled) {
-    armTelemetryStopRetry(runtime);
+    await armTelemetryStopRetry(runtime);
   }
   const mtls = await startTelemetryMtls(runtime);
   const mqttClient = await startTelemetryMqtt(runtime);

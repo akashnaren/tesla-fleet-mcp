@@ -55,6 +55,9 @@ interface StopFileState {
   failed_rounds?: number;
 }
 
+export const COOLDOWN_BILLING_NOTE =
+  "Tesla telemetry config stays active and keeps billing during cooldown.";
+
 export interface TelemetryStopStatus {
   pending: boolean;
   stopped: boolean;
@@ -62,6 +65,8 @@ export interface TelemetryStopStatus {
   cooldown_until: string | null;
   cooldown_ms: number | null;
   failed_rounds: number;
+  cooldown_billing: string | null;
+  blocked_reason: string | null;
 }
 
 export interface BudgetSnapshot {
@@ -89,6 +94,7 @@ export interface LongevityCostPlan {
 
 const memoryBudgets = new WeakMap<Runtime, TelemetryBudget>();
 const stopRetryTimers = new WeakMap<Runtime, NodeJS.Timeout>();
+const stopRounds = new WeakMap<Runtime, Promise<string[]>>();
 const STOP_RETRY_DELAYS_MS = [50, 100, 200];
 const STOP_COOLDOWN_BASE_MS = 15 * 60 * 1000;
 const STOP_COOLDOWN_CAP_MS = 6 * 60 * 60 * 1000;
@@ -283,6 +289,8 @@ export class TelemetryBudget {
       cooldown_until: this.stopCooldownUntil,
       cooldown_ms: this.stopCooldownMs,
       failed_rounds: this.stopFailedRounds,
+      cooldown_billing: null,
+      blocked_reason: null,
     };
   }
 
@@ -300,6 +308,7 @@ export class TelemetryBudget {
     this.stopCompleted = true;
     this.stopCooldownUntil = null;
     this.stopCooldownMs = null;
+    this.stopFailedRounds = 0;
     this.persist();
   }
 
@@ -593,6 +602,32 @@ export function countPayloadSignals(payload: unknown): number {
 }
 
 export async function stopStreamingWithoutWake(runtime: Runtime): Promise<string[]> {
+  const existing = stopRounds.get(runtime);
+  if (existing) {
+    return existing;
+  }
+  let settle!: (value: string[]) => void;
+  let fail!: (error: unknown) => void;
+  const round = new Promise<string[]>((resolve, reject) => {
+    settle = resolve;
+    fail = reject;
+  });
+  stopRounds.set(runtime, round);
+  void (async () => {
+    try {
+      settle(await runStopRound(runtime));
+    } catch (error) {
+      fail(error);
+    } finally {
+      if (stopRounds.get(runtime) === round) {
+        stopRounds.delete(runtime);
+      }
+    }
+  })();
+  return round;
+}
+
+async function runStopRound(runtime: Runtime): Promise<string[]> {
   const budget = telemetryBudgetFor(runtime);
   const month = billingMonth(runtime);
   budget.clearCompletedStopIfMonthRolled(month);
@@ -601,13 +636,20 @@ export async function stopStreamingWithoutWake(runtime: Runtime): Promise<string
     return [];
   }
   if (status.pending && budget.stopCooldownActive(runtime.now())) {
-    armTelemetryStopRetry(runtime);
+    void armTelemetryStopRetry(runtime);
+    return [];
+  }
+  const vins = telemetryStopVins(runtime);
+  if (vins.length === 0) {
+    logError(
+      `Telemetry stop is still pending because TESLA_ALLOWED_VINS is empty. No telemetry config delete was sent. ${COOLDOWN_BILLING_NOTE}`,
+    );
     return [];
   }
   budget.beginStopRound(month);
   const stopped: string[] = [];
   let failed = false;
-  for (const vin of telemetryStopVins(runtime)) {
+  for (const vin of vins) {
     const result = await stopVinWithoutWake(runtime, budget, vin);
     if (result === "stopped") {
       stopped.push(vin);
@@ -623,21 +665,30 @@ export async function stopStreamingWithoutWake(runtime: Runtime): Promise<string
   budget.markStopFailed(runtime.now());
   const next = budget.stopStatus();
   logError(
-    `Telemetry config delete failed after 4 attempts; cooling down ${Math.round((next.cooldown_ms ?? 0) / 60000)} minutes before the next stop round.`,
+    `Telemetry config delete failed after 4 attempts; cooling down ${Math.round((next.cooldown_ms ?? 0) / 60000)} minutes before the next stop round. ${COOLDOWN_BILLING_NOTE}`,
   );
-  armTelemetryStopRetry(runtime);
+  void armTelemetryStopRetry(runtime);
   return stopped;
 }
 
 export function telemetryStopStatus(runtime: Runtime): TelemetryStopStatus {
-  return telemetryBudgetFor(runtime).stopStatus();
+  const status = telemetryBudgetFor(runtime).stopStatus();
+  const pending = status.pending;
+  return {
+    ...status,
+    cooldown_billing: pending ? COOLDOWN_BILLING_NOTE : null,
+    blocked_reason:
+      pending && !runtime.config.allowedVins?.length
+        ? "Stop is still pending because TESLA_ALLOWED_VINS is empty. No telemetry config delete was sent."
+        : null,
+  };
 }
 
 export function telemetryStopRetryArmed(runtime: Runtime): boolean {
   return stopRetryTimers.has(runtime);
 }
 
-export function armTelemetryStopRetry(runtime: Runtime): void {
+export async function armTelemetryStopRetry(runtime: Runtime): Promise<void> {
   if (!runtime.config.longevityEnabled) {
     return;
   }
@@ -654,7 +705,7 @@ export function armTelemetryStopRetry(runtime: Runtime): void {
     stopRetryTimers.delete(runtime);
   }
   if (remaining <= 0) {
-    void resumePendingTelemetryStop(runtime);
+    await resumePendingTelemetryStop(runtime);
     return;
   }
   const timer = setTimeout(() => {
