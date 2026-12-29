@@ -1,0 +1,16 @@
+[Unit]
+Description=Tesla Fleet Telemetry MQTT receiver
+# Replace <daytime-rest-target> with the target the existing rest timers start at 7 AM PT
+# and stop at 8 PM PT. Do not add a separate hour setting.
+# WantedBy= makes that target start this unit. PartOf= stops this unit when the target stops.
+Requires=<daytime-rest-target>
+PartOf=<daytime-rest-target>
+After=<daytime-rest-target>
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/npx tesla-fleet-mcp
+Restart=on-failure
+
+[Install]
+WantedBy=<daytime-rest-target>

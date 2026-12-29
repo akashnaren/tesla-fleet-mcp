@@ -1,0 +1,11 @@
+[Unit]
+Description=Start Tesla Fleet Telemetry receiver with the morning rest timer
+# Copy OnCalendar from the existing morning rest timer. Do not invent a second schedule.
+
+[Timer]
+OnCalendar=<morning-rest-oncalendar>
+Persistent=true
+Unit=fleet-telemetry-receiver-start.service
+
+[Install]
+WantedBy=timers.target

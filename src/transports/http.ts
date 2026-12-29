@@ -7,6 +7,7 @@ import { runWithClient } from "../client-context.js";
 import { logError, logInfo } from "../logger.js";
 import { createMcpServer } from "../mcp/server.js";
 import type { Runtime } from "../runtime.js";
+import { telemetryMqttStatus } from "../telemetry-mqtt.js";
 import { handleTelemetryPush } from "../telemetry-receiver.js";
 import { AppError, type McpClientProfile } from "../types.js";
 
@@ -128,6 +129,7 @@ async function handle(
         ok,
         service: "tesla-fleet-mcp",
         proxy: proxy ? { configured: true, reachable: proxy.ok, status: proxy.status ?? null } : { configured: false },
+        telemetry_mqtt: telemetryMqttStatus(runtime),
       }),
     );
     return;

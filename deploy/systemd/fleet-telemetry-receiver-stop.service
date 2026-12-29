@@ -1,0 +1,7 @@
+[Unit]
+Description=Stop Tesla Fleet Telemetry receiver
+PartOf=<daytime-rest-target>
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/systemctl stop fleet-telemetry-receiver.service fleet-telemetry-stack.service
