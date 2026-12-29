@@ -1,6 +1,7 @@
 import { createInterface } from "node:readline/promises";
 import { stdin, stdout } from "node:process";
 import { join } from "node:path";
+import { authorizationCodeFromPaste } from "./auth/callback-paste.js";
 import { DEFAULT_REDIRECT_URI } from "./auth/cli.js";
 import { readFlag } from "./cli-flags.js";
 import { defaultConfigPath, writeXdgConfig, type XdgConfigFile } from "./xdg-config.js";
@@ -22,7 +23,10 @@ export async function runInitCli(
 
   if (answers.code) {
     runtime.config.tokensFile = answers.tokensFile;
-    await runtime.oauth.exchangeAuthorizationCode(answers.code, answers.redirectUri);
+    await runtime.oauth.exchangeAuthorizationCode(
+      authorizationCodeFromPaste(answers.code, answers.expectedState),
+      answers.redirectUri,
+    );
   }
 
   const vehicles = answers.skipDiscover ? [] : await discoverVehicles(runtime);
@@ -62,6 +66,7 @@ interface InitAnswers {
   tokensFile: string;
   proxyUrl?: string;
   code?: string;
+  expectedState?: string;
   redirectUri: string;
   allowedVins: string[];
   nicknames: Record<string, string>;
@@ -87,7 +92,7 @@ async function interactiveAnswers(runtime: Runtime, tokensFile: string): Promise
     const region = ((await rl.question(`Region na|eu|cn [${runtime.config.region}]: `)).trim() || runtime.config.region) as string;
     const redirectUri = (await rl.question(`Redirect URI [${DEFAULT_REDIRECT_URI}]: `)).trim() || DEFAULT_REDIRECT_URI;
     stdout.write(`${runtime.oauth.authorizeUrl(redirectUri, "init")}\n`);
-    const code = (await rl.question("Paste the authorization code (blank to skip): ")).trim() || undefined;
+    const code = (await rl.question("Paste the authorization code or callback URL (blank to skip): ")).trim() || undefined;
     const proxyUrl = (await rl.question(`tesla-http-proxy URL [${runtime.config.proxyUrl ?? ""}]: `)).trim() || runtime.config.proxyUrl;
     const readOnly = parseYes(await rl.question("Read-only mode? [Y/n]: "), true);
     const allowSensitive = readOnly ? false : parseYes(await rl.question("Allow sensitive commands? [y/N]: "), false);
@@ -99,7 +104,7 @@ async function interactiveAnswers(runtime: Runtime, tokensFile: string): Promise
       region,
       tokensFile,
       ...(proxyUrl ? { proxyUrl } : {}),
-      ...(code ? { code } : {}),
+      ...(code ? { code, expectedState: "init" } : {}),
       redirectUri,
       allowedVins: [],
       nicknames: {},
@@ -140,7 +145,9 @@ function nonInteractiveAnswers(
     ...(readFlag(argv, "--proxy-url") || runtime.config.proxyUrl
       ? { proxyUrl: readFlag(argv, "--proxy-url") ?? runtime.config.proxyUrl }
       : {}),
-    ...(readFlag(argv, "--code") ? { code: readFlag(argv, "--code") } : {}),
+    ...(readFlag(argv, "--code")
+      ? { code: readFlag(argv, "--code"), expectedState: readFlag(argv, "--state") ?? "init" }
+      : {}),
     redirectUri: readFlag(argv, "--redirect-uri") ?? DEFAULT_REDIRECT_URI,
     allowedVins: allowed,
     nicknames,

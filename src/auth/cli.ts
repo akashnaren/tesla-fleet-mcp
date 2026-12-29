@@ -4,6 +4,7 @@ import { createInterface } from "node:readline/promises";
 import { stdin, stdout } from "node:process";
 import type { Runtime } from "../runtime.js";
 import { AppError } from "../types.js";
+import { authorizationCodeFromPaste } from "./callback-paste.js";
 import { DEFAULT_SCOPES } from "./oauth.js";
 
 export const DEFAULT_REDIRECT_URI = "http://localhost:8765/callback";
@@ -48,13 +49,15 @@ async function printLogin(runtime: Runtime, args: string[]): Promise<void> {
 
 async function exchange(runtime: Runtime, args: string[]): Promise<void> {
   await assertTokensFileReplaceAllowed(runtime.config.tokensFile, args.includes("--replace"));
-  let code = flag(args, "--code");
+  let pasted = flag(args, "--code");
   const redirectUri = flag(args, "--redirect-uri") ?? DEFAULT_REDIRECT_URI;
-  if (!code) {
+  const expectedState = flag(args, "--state");
+  if (!pasted) {
     const rl = createInterface({ input: stdin, output: stdout });
-    code = await rl.question("Authorization code: ");
+    pasted = await rl.question("Authorization code or callback URL: ");
     rl.close();
   }
+  const code = authorizationCodeFromPaste(pasted, expectedState);
   await runtime.oauth.exchangeAuthorizationCode(code, redirectUri);
   stdout.write("Tokens saved to TESLA_TOKENS_FILE when configured. The refresh token is not printed.\n");
 }
@@ -96,12 +99,15 @@ function printHelp(): void {
 
 Usage:
   tesla-fleet-mcp auth url [--redirect-uri URI]
-  tesla-fleet-mcp auth exchange --code CODE [--redirect-uri URI] [--replace]
+  tesla-fleet-mcp auth exchange --code CODE [--state STATE] [--redirect-uri URI] [--replace]
   tesla-fleet-mcp auth refresh
   tesla-fleet-mcp auth pair --domain example.com
 
 --redirect-uri must exactly match a redirect URI registered on the Tesla developer application.
 The default loopback example is ${DEFAULT_REDIRECT_URI}. Register that URI, or pass the URI you registered.
+
+--code may be a bare authorization code, a callback URL with or without a scheme, or a callback query.
+If the paste includes state, pass the matching --state from auth url. State is checked exactly.
 
 Never paste tokens into chat logs. Prefer TESLA_TOKENS_FILE for refresh-token rotation.
 auth exchange writes TESLA_TOKENS_FILE and does not print the refresh token.

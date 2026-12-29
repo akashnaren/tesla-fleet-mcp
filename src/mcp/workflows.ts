@@ -480,6 +480,8 @@ export async function prepareDrive(runtime: Runtime, args: Record<string, unknow
 }
 
 const CHARGING_HISTORY_PAGE_SIZE = 50;
+/** One session longer than 31 days is treated as a bad timestamp span, not a real charge. */
+export const CHARGING_SESSION_MAX_MINUTES = 31 * 24 * 60;
 const CHARGING_HISTORY_MAX_PAGES = 20;
 
 export function withChargingPageFlags(
@@ -562,6 +564,8 @@ export async function getChargingSummary(
   let totalKwh = 0;
   let billedMinutes = 0;
   let chargingMinutes: number | null = null;
+  let chargingMinutesMissing = 0;
+  let chargingMinutesCapped = 0;
   const billedByCurrency = new Map<string, number>();
   const netByCurrency = new Map<string, number>();
   const refundedByCurrency = new Map<string, number>();
@@ -572,9 +576,14 @@ export async function getChargingSummary(
       totalKwh += kwh;
     }
     billedMinutes += chargingRowBilledMinutes(record);
-    const durationMinutes = chargingRowDurationMinutes(record);
-    if (durationMinutes !== null) {
-      chargingMinutes = (chargingMinutes ?? 0) + durationMinutes;
+    const duration = chargingRowDuration(record);
+    if (duration.minutes !== null) {
+      chargingMinutes = (chargingMinutes ?? 0) + duration.minutes;
+      if (duration.capped) {
+        chargingMinutesCapped += 1;
+      }
+    } else {
+      chargingMinutesMissing += 1;
     }
     const sessionRefunded = chargingStatusRefunded(record);
     for (const fee of chargingRowFees(record)) {
@@ -615,6 +624,10 @@ export async function getChargingSummary(
     total_kwh: round1(totalKwh),
     billed_minutes: billedMinutes,
     charging_minutes: chargingMinutes,
+    charging_minutes_partial: chargingMinutes !== null && chargingMinutesMissing > 0,
+    charging_minutes_missing: chargingMinutesMissing,
+    charging_minutes_capped: chargingMinutesCapped,
+    charging_minutes_cap: CHARGING_SESSION_MAX_MINUTES,
     billed_cost: billed,
     estimated_cost: billed,
     refunded_cost: refunded,
@@ -1187,24 +1200,34 @@ function chargingRowBilledMinutes(record: Record<string, unknown>): number {
   return minutes;
 }
 
-function chargingRowDurationMinutes(record: Record<string, unknown>): number | null {
+function chargingRowDuration(record: Record<string, unknown>): { minutes: number | null; capped: boolean } {
   const start = chargingTimestampMs(record.chargeStartDateTime ?? record.charge_start_date_time);
   const stop = chargingTimestampMs(record.chargeStopDateTime ?? record.charge_stop_date_time);
   if (start === null || stop === null) {
-    return null;
+    return { minutes: null, capped: false };
   }
   const minutes = (stop - start) / 60_000;
   if (!Number.isFinite(minutes) || minutes < 0) {
-    return null;
+    return { minutes: null, capped: false };
   }
-  return minutes;
+  if (minutes > CHARGING_SESSION_MAX_MINUTES) {
+    return { minutes: CHARGING_SESSION_MAX_MINUTES, capped: true };
+  }
+  return { minutes, capped: false };
 }
 
 function chargingTimestampMs(value: unknown): number | null {
   if (typeof value !== "string" || !value.trim()) {
     return null;
   }
-  const parsed = Date.parse(value);
+  const trimmed = value.trim();
+  const zoned = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(trimmed);
+  const normalized = zoned
+    ? trimmed
+    : /^\d{4}-\d{2}-\d{2}$/.test(trimmed)
+      ? `${trimmed}T00:00:00Z`
+      : `${trimmed.replace(" ", "T")}Z`;
+  const parsed = Date.parse(normalized);
   return Number.isFinite(parsed) ? parsed : null;
 }
 

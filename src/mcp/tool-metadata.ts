@@ -106,7 +106,8 @@ const READ_DESCRIPTIONS: Record<string, string> = {
   check_overnight_readiness: "Zero-wake overnight audit.",
   estimate_charge_time: "Zero-wake charge-time estimate.",
   get_api_budget_report: "Zero-wake billed-call budget.",
-  get_charging_summary: "Charging rollup. Needs vehicle_charging_cmds.",
+  get_charging_summary:
+    "Charging rollup. charging_minutes is start-to-stop duration or null. billed_minutes is billed fee minutes. Needs vehicle_charging_cmds.",
   get_command_audit_log: "Redacted write audit log.",
   get_call_friction_log: "Redacted tool-call friction log.",
   prepare_for_departure: "Departure workflow. No wake unless wake_if_asleep.",
