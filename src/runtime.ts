@@ -5,9 +5,10 @@ import { LatencyTracker } from "./latency.js";
 import { OAuthClient } from "./auth/oauth.js";
 import { FileTokenStore, MemoryTokenStore, type TokenStore } from "./auth/token-store.js";
 import { loadConfig } from "./config.js";
+import { releaseHeldServerInstanceLock } from "./instance-lock.js";
 import { VehiclePoller } from "./poller.js";
 import { SnapshotStore } from "./snapshot-store.js";
-import { clearTelemetryStopRetry } from "./telemetry-budget.js";
+import { clearTelemetryStopRetry, waitForTelemetryStopRound } from "./telemetry-budget.js";
 import { TeslaClient } from "./tesla/client.js";
 import { TeslaHttp } from "./tesla/http.js";
 import { AppError, type AppConfig } from "./types.js";
@@ -96,12 +97,14 @@ export async function closeRuntime(runtime: Runtime): Promise<void> {
   runtime.oauth.stopBackgroundRefresh();
   runtime.http.close();
   clearTelemetryStopRetry(runtime);
+  await waitForTelemetryStopRound(runtime);
   const results = await Promise.allSettled([
     runtime.usage.flush(),
     runtime.snapshots.shutdownFlush(),
     runtime.audit.flush(),
   ]);
   runtime.callLog.close();
+  releaseHeldServerInstanceLock(runtime);
   const failed = results.find((result) => result.status === "rejected");
   if (failed) {
     throw failed.reason;

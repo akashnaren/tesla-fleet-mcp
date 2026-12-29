@@ -12,6 +12,7 @@
 - A failed telemetry-config delete at the 90% stop is retried with bounded backoff. The stop flag clears at 00:00 UTC on the first of the month.
 - After four failed delete attempts, the next stop round waits through a persisted cooldown from 15 minutes up to 6 hours. A timer retries the pending stop without waiting for new telemetry, including after a restart or a UTC month rollover. The stop is recorded against the month the 90% threshold was hit.
 - Concurrent telemetry-stop triggers join one in-flight round. A pending stop with an empty allowlist stays pending and is not reported as stopped. A successful stop resets the failed-round count. During cooldown the Tesla telemetry config stays active and keeps billing.
+- The long-running server holds `BEGIN IMMEDIATE` on `instance-lock.sqlite` in the data directory so a second server on the same directory fails fast. SQLite releases that lock if the holder dies. An empty-allowlist stop warning logs at most once per 10 minutes and reports how many later warnings were suppressed. An expired pending stop runs in the background so startup and ingest are not blocked by a slow Tesla API.
 - A pending snapshot file that is valid JSON but not a snapshot list is quarantined.
 - A pending snapshot file whose top level is JSON null or any non-object is quarantined instead of crashing startup.
 - Cached and snapshot `age_ms`/`stale` use the oldest Tesla block timestamp. `cache_age_ms` keeps the local record age.

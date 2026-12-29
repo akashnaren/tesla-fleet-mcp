@@ -14,6 +14,7 @@ import {
   DEFAULT_SIGNAL_BUDGET,
   planLongevityCost,
   telemetryBudgetFor,
+  waitForTelemetryStopRound,
   worstCaseSignals,
 } from "../src/telemetry-budget.js";
 import { fetchCachedVehicleData, fetchOnDemandVehicleData } from "../src/live-reads.js";
@@ -567,6 +568,7 @@ describe("longevity telemetry", () => {
     } as unknown as ServerResponse;
     telemetryBudgetFor(runtime).recordCreate([VIN], { fields: { Soc: { interval_seconds: 60 } } }, 1);
     await handleTelemetryPush(runtime, req, res);
+    await waitForTelemetryStopRound(runtime);
     expect(calls.some((item) => item.url.includes("/wake_up"))).toBe(false);
     expect(calls.some((item) => item.method === "GET" && item.url.includes("fleet_telemetry_config"))).toBe(true);
     expect(calls.some((item) => item.method === "DELETE" && item.url.includes("fleet_telemetry_config"))).toBe(true);
@@ -603,6 +605,7 @@ describe("longevity telemetry", () => {
       },
     } as unknown as ServerResponse;
     await handleTelemetryPush(runtime, req, res);
+    await waitForTelemetryStopRound(runtime);
     expect(calls.some((item) => item.method === "DELETE" && item.url.includes(`${VIN}/fleet_telemetry_config`))).toBe(true);
     expect(calls.some((item) => item.url.includes("/wake_up"))).toBe(false);
   });

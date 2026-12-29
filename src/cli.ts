@@ -13,6 +13,7 @@ import { warnIfLooseSecretFile } from "./file-permissions.js";
 import { logError, logInfo } from "./logger.js";
 import { redactError } from "./redact.js";
 import { defaultConfigPath } from "./xdg-config.js";
+import { holdServerInstanceLock } from "./instance-lock.js";
 import { closeLongevityStore } from "./longevity-store.js";
 import { closeRuntime, createRuntime, type Runtime } from "./runtime.js";
 import { SNAPSHOT_DEFERRED_EXIT_CODE } from "./snapshot-store.js";
@@ -82,6 +83,7 @@ async function main(): Promise<void> {
     return;
   }
 
+  holdServerInstanceLock(runtime);
   await runtime.usage.load();
   await runtime.snapshots.load();
   await runtime.audit.load();

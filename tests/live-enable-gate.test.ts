@@ -14,6 +14,7 @@ import {
   telemetryBudgetFor,
   telemetryStopRetryArmed,
   telemetryStopStatus,
+  waitForTelemetryStopRound,
 } from "../src/telemetry-budget.js";
 import { flushMqttTelemetry, handleTelemetryPush, ingestMqttTelemetry } from "../src/telemetry-receiver.js";
 import { closeRuntime } from "../src/runtime.js";
@@ -378,6 +379,7 @@ describe("live-enable gate", () => {
       handleTelemetryPush(runtime, telemetryRequest(VIN), bearer.res),
       ingestMqttTelemetry(runtime, VIN, "Soc", 70).then(() => flushMqttTelemetry(runtime)),
     ]);
+    await waitForTelemetryStopRound(runtime);
     expect(deleteCount(calls)).toBe(8);
     expect(telemetryStopStatus(runtime).failed_rounds).toBe(2);
     expect(telemetryStopStatus(runtime).cooldown_ms).toBe(FIFTEEN_MIN_MS * 2);
@@ -417,6 +419,7 @@ describe("live-enable gate", () => {
         await handleTelemetryPush(runtime, telemetryRequest(VIN), res);
       }),
     );
+    await waitForTelemetryStopRound(runtime);
     expect(deleteCount(calls)).toBe(4);
     expect(telemetryStopStatus(runtime).failed_rounds).toBe(1);
     expect(telemetryStopStatus(runtime).cooldown_ms).toBe(FIFTEEN_MIN_MS);
@@ -456,6 +459,7 @@ describe("live-enable gate", () => {
     second.runtime.config.telemetrySignalBudget = 1;
     second.runtime.now = () => new Date(DAYTIME.getTime() + FIFTEEN_MIN_MS);
     await armTelemetryStopRetry(second.runtime);
+    await waitForTelemetryStopRound(second.runtime);
     await resumePendingTelemetryStop(second.runtime);
     await stopStreamingWithoutWake(second.runtime);
     expect(deleteCount(second.calls)).toBe(0);
