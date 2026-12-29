@@ -1,5 +1,5 @@
-import { chmod, open, mkdir, readFile, rename, unlink } from "node:fs/promises";
-import { dirname } from "node:path";
+import { chmod, open, mkdir, readdir, readFile, rename, unlink } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
 import { logError } from "../logger.js";
 import type { TokenSet } from "../types.js";
 
@@ -76,23 +76,45 @@ export class FileTokenStore implements TokenStore {
       null,
       2,
     )}\n`;
+    await removeStaleTokenTemps(this.path);
     const tempPath = `${this.path}.${process.pid}.${Date.now()}.tmp`;
     const handle = await open(tempPath, "w", 0o600);
     try {
+      await handle.chmod(0o600);
       await handle.writeFile(payload, "utf8");
       await handle.sync();
-    } finally {
-      await handle.close();
+    } catch (error) {
+      await handle.close().catch(() => undefined);
+      await unlink(tempPath).catch(() => undefined);
+      throw error;
     }
+    await handle.close();
     try {
       await rename(tempPath, this.path);
       await chmod(this.path, 0o600);
       await syncDirectory(dirname(this.path));
+      await removeStaleTokenTemps(this.path);
     } catch (error) {
       await unlink(tempPath).catch(() => undefined);
       throw error;
     }
   }
+}
+
+async function removeStaleTokenTemps(tokenPath: string): Promise<void> {
+  const dir = dirname(tokenPath);
+  const prefix = `${basename(tokenPath)}.`;
+  let names: string[];
+  try {
+    names = await readdir(dir);
+  } catch {
+    return;
+  }
+  await Promise.all(
+    names
+      .filter((name) => name.startsWith(prefix) && name.endsWith(".tmp"))
+      .map((name) => unlink(join(dir, name)).catch(() => undefined)),
+  );
 }
 
 async function syncDirectory(path: string): Promise<void> {

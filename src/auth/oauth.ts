@@ -100,8 +100,8 @@ export class OAuthClient {
       audience: this.config.fleetApiBase,
       redirect_uri: redirectUri,
     });
-    const tokens = await this.requestToken(body);
-    await this.persist(tokens);
+    const tokens = await this.withFileRefreshLock(() => this.requestToken(body));
+    await this.withFileRefreshLock(() => this.persist(tokens));
     return tokens;
   }
 
@@ -395,6 +395,9 @@ export class OAuthClient {
         { status: response.status },
       );
     }
+    if (requireRefresh && payload.refresh_token) {
+      await this.persistReceivedRefreshToken(payload.access_token, payload.refresh_token);
+    }
     if (requireRefresh && !payload.refresh_token && body.get("grant_type") === "authorization_code") {
       throw new AppError(
         "oauth_missing_refresh",
@@ -407,6 +410,16 @@ export class OAuthClient {
       expires_at: Date.now() + (payload.expires_in ?? 3600) * 1000,
       token_type: payload.token_type ?? "Bearer",
     };
+  }
+
+  private async persistReceivedRefreshToken(accessToken: string, refreshToken: string): Promise<void> {
+    const tokens: TokenSet = {
+      access_token: accessToken,
+      refresh_token: refreshToken,
+      expires_at: Date.now() + 3600_000,
+      token_type: "Bearer",
+    };
+    await this.withFileRefreshLock(() => this.persist(tokens));
   }
 }
 
