@@ -5,6 +5,7 @@ const VIN_IN_TEXT = /[A-HJ-NPR-Z0-9]{17}/gi;
 const VEHICLE_ID_KEYS = new Set(["vehicleid"]);
 const VEHICLE_RECORD_KEYS = new Set(["vin", "vehiclevin", "vehicleid", "displayname", "accesstype"]);
 const VEHICLE_ARRAY_KEYS = new Set(["vehicles", "vehiclelist"]);
+const CHARGING_RECORD_ARRAY_KEYS = new Set(["data", "response", "results", "sessions", "history"]);
 const TOTAL_KEYS = new Set(["count", "total", "totalresults", "totalcount", "sessions"]);
 const DROP = Symbol("drop");
 
@@ -70,7 +71,7 @@ function filterValue(
   if (Array.isArray(value)) {
     const itemMode = parentKey && VEHICLE_ARRAY_KEYS.has(normalizeKey(parentKey)) ? "account" : mode;
     return value
-      .map((item) => filterArrayItem(item, allowlist, itemMode))
+      .map((item) => filterArrayItem(item, allowlist, itemMode, parentKey))
       .filter((item) => item !== DROP);
   }
   if (!value || typeof value !== "object") {
@@ -96,7 +97,12 @@ function filterValue(
   return next;
 }
 
-function filterArrayItem(item: unknown, allowlist: VehicleAllowlist, mode: AllowlistFilterMode): unknown {
+function filterArrayItem(
+  item: unknown,
+  allowlist: VehicleAllowlist,
+  mode: AllowlistFilterMode,
+  parentKey: string | undefined,
+): unknown {
   if (!item || typeof item !== "object" || Array.isArray(item)) {
     return filterValue(item, allowlist, mode, false, undefined);
   }
@@ -112,20 +118,39 @@ function filterArrayItem(item: unknown, allowlist: VehicleAllowlist, mode: Allow
     }
     return filterValue(record, allowlist, "profile", false, undefined);
   }
-  if ((mode === "charging" || mode === "account") && !positivelyMatched(record, allowlist)) {
-    if (
-      mode === "account" ||
-      hasVehicleIdentity(record) ||
-      isVehicleScopedRecord(record) ||
-      objectLooksLikeUnidentifiedVehicleRecord(record)
-    ) {
+  if (mode === "charging") {
+    if (isChargingRecordArray(parentKey) && !chargingRecordAllowed(record, allowlist)) {
       return DROP;
     }
+    if (!isChargingRecordArray(parentKey) && referencesDisallowedVin(record, allowlist)) {
+      return DROP;
+    }
+    if (!isChargingRecordArray(parentKey) && hasVehicleIdentity(record) && !positivelyMatched(record, allowlist)) {
+      return DROP;
+    }
+    return filterValue(record, allowlist, mode, false, undefined);
+  }
+  if (mode === "account" && !positivelyMatched(record, allowlist)) {
+    return DROP;
   }
   if (shouldDropRecord(record, allowlist, mode)) {
     return DROP;
   }
   return filterValue(record, allowlist, mode === "products" ? "default" : mode, false, undefined);
+}
+
+function isChargingRecordArray(parentKey: string | undefined): boolean {
+  return parentKey === undefined || CHARGING_RECORD_ARRAY_KEYS.has(normalizeKey(parentKey));
+}
+
+function chargingRecordAllowed(record: Record<string, unknown>, allowlist: VehicleAllowlist): boolean {
+  const vins = recordVins(record);
+  if (vins.length > 0) {
+    return vins.every((vin) => allowlist.vins.has(vin)) && !referencesDisallowedVin(record, allowlist);
+  }
+  // charging_sessions and charging_history fixtures on main keep a row that has no vin
+  // but a vehicle_id belonging to an allowed car. A row with neither is dropped.
+  return recordVehicleIds(record).some((id) => allowlist.ids.has(id));
 }
 
 function shouldDropRecord(record: Record<string, unknown>, allowlist: VehicleAllowlist, mode: AllowlistFilterMode): boolean {
@@ -140,6 +165,9 @@ function shouldDropRecord(record: Record<string, unknown>, allowlist: VehicleAll
   }
   if (referencesDisallowedVin(record, allowlist)) {
     return true;
+  }
+  if (mode === "charging") {
+    return hasVehicleIdentity(record) && !positivelyMatched(record, allowlist);
   }
   if (mode === "products" && isEnergySiteRecord(record) && !hasVehicleIdentity(record)) {
     return false;

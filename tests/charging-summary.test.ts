@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { getChargingSummary } from "../src/mcp/workflows.js";
+import { allowlistFromVehicles, filterAllowlistedData } from "../src/vehicle-allowlist.js";
 import {
   SAMPLE_VEHICLES,
   createTestRuntime,
@@ -247,6 +248,106 @@ describe("get_charging_summary field mapping", () => {
     expect(summary.session_count).toBe(1);
     expect(summary.total_kwh).toBe(5);
     expect(summary.billed_cost).toBe(2);
+  });
+
+  it("keeps fees on an allowlisted charging record and drops other or missing VINs", async () => {
+    const allowlist = allowlistFromVehicles([
+      { vin: VIN, display_name: "Car", id: "101", vehicle_id: "201", state: "online", access_type: "OWNER", api_version: 71 },
+    ]);
+    const allowed = {
+      ...fleetHistoryRecord({ sessionId: 61, usageBase: 5, totalDue: 2 }),
+      invoices: [{ invoiceId: "inv-allowed", contentId: "content-allowed" }],
+    };
+    const missingVin = fleetHistoryRecord({ sessionId: 63, usageBase: 3, totalDue: 1 });
+    delete missingVin.vin;
+    const filtered = filterAllowlistedData(
+      {
+        response: {
+          data: [
+            allowed,
+            fleetHistoryRecord({ sessionId: 62, usageBase: 9, totalDue: 4, vin: OTHER_VIN }),
+            missingVin,
+          ],
+          totalResults: 3,
+        },
+      },
+      allowlist,
+      "charging",
+    ) as { response: { data: Array<{ sessionId: number; fees: unknown[]; invoices: unknown[] }>; totalResults: number } };
+    expect(filtered.response.data).toHaveLength(1);
+    expect(filtered.response.data[0]?.sessionId).toBe(61);
+    expect(filtered.response.data[0]?.fees).toHaveLength(1);
+    expect(filtered.response.data[0]?.invoices).toEqual([{ invoiceId: "inv-allowed", contentId: "content-allowed" }]);
+    expect(filtered.response.totalResults).toBe(1);
+
+    const { runtime } = createTestRuntime(
+      (call) => {
+        if (call.url.includes("/dx/charging/history")) {
+          return jsonResponse({
+            response: {
+              data: [allowed, fleetHistoryRecord({ sessionId: 62, usageBase: 9, totalDue: 4, vin: OTHER_VIN }), missingVin],
+              totalResults: 3,
+            },
+          });
+        }
+        return cachedFleetHandler(call);
+      },
+      { TESLA_ALLOWED_VINS: VIN },
+    );
+    const summary = (await getChargingSummary(runtime, { vin: VIN })) as Summary;
+    expect(summary.session_count).toBe(1);
+    expect(summary.total_kwh).toBe(5);
+    expect(summary.billed_cost).toBe(2);
+  });
+
+  it("keeps a charging record with no VIN when no allowlist is configured", async () => {
+    const missingVin = fleetHistoryRecord({ sessionId: 71, usageBase: 4, totalDue: 1.5 });
+    delete missingVin.vin;
+    const { runtime } = createTestRuntime((call) => {
+      if (call.url.includes("/dx/charging/history")) {
+        return jsonResponse({ response: { data: [missingVin], totalResults: 1 } });
+      }
+      return cachedFleetHandler(call);
+    });
+    const summary = (await getChargingSummary(runtime, { vin: VIN })) as Summary;
+    expect(summary.session_count).toBe(1);
+    expect(summary.total_kwh).toBe(4);
+  });
+
+  it("keeps paging when allowlist filtering shortens a page", async () => {
+    const { runtime, calls } = createTestRuntime(
+      (call) => {
+        if (call.url.includes("/dx/charging/history")) {
+          const pageNo = Number(new URL(call.url).searchParams.get("pageNo") ?? "0");
+          const start = (pageNo - 1) * 50;
+          const count = Math.max(0, Math.min(50, 60 - start));
+          return jsonResponse({
+            response: {
+              data: Array.from({ length: count }, (_, index) => {
+                const sessionId = start + index + 1;
+                const foreign = sessionId % 2 === 0;
+                return fleetHistoryRecord({
+                  sessionId,
+                  usageBase: 1,
+                  totalDue: 0.1,
+                  vin: foreign ? OTHER_VIN : VIN,
+                });
+              }),
+              totalResults: 60,
+            },
+          });
+        }
+        return cachedFleetHandler(call);
+      },
+      { TESLA_ALLOWED_VINS: VIN },
+    );
+    const summary = (await getChargingSummary(runtime, { vin: VIN })) as Summary;
+    expect(summary.session_count).toBe(30);
+    expect(summary.total_kwh).toBe(30);
+    expect(summary.pages_fetched).toBe(2);
+    expect(summary.total_results).toBe(60);
+    expect(summary.truncated).toBe(false);
+    expect(calls.filter((call) => call.url.includes("/dx/charging/history"))).toHaveLength(2);
   });
 });
 
