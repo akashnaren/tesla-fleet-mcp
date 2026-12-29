@@ -90,6 +90,24 @@ services:
       TESLA_TOOLSETS: ${TESLA_TOOLSETS:-}
       TESLA_TELEMETRY_RECEIVER: ${TESLA_TELEMETRY_RECEIVER:-0}
       TESLA_TELEMETRY_TOKEN: ${TESLA_TELEMETRY_TOKEN:-}
+      TESLA_LONGEVITY: ${TESLA_LONGEVITY:-0}
+      TESLA_LONGEVITY_FILE: ${TESLA_LONGEVITY_FILE:-/data/longevity.sqlite}
+      TESLA_TELEMETRY_SIGNAL_BUDGET: ${TESLA_TELEMETRY_SIGNAL_BUDGET:-}
+      TESLA_TELEMETRY_BILLING_MARGIN_USD: ${TESLA_TELEMETRY_BILLING_MARGIN_USD:-}
+      TESLA_TELEMETRY_BUDGET_FILE: ${TESLA_TELEMETRY_BUDGET_FILE:-/data/telemetry-budget.json}
+      TESLA_TELEMETRY_RECEIVE_START_HOUR: ${TESLA_TELEMETRY_RECEIVE_START_HOUR:-7}
+      TESLA_TELEMETRY_RECEIVE_END_HOUR: ${TESLA_TELEMETRY_RECEIVE_END_HOUR:-20}
+      TESLA_TELEMETRY_RECEIVE_TZ: ${TESLA_TELEMETRY_RECEIVE_TZ:-America/Los_Angeles}
+      TESLA_TELEMETRY_MTLS: ${TESLA_TELEMETRY_MTLS:-0}
+      TESLA_TELEMETRY_MTLS_PORT: ${TESLA_TELEMETRY_MTLS_PORT:-8443}
+      TESLA_TELEMETRY_MTLS_BIND: ${TESLA_TELEMETRY_MTLS_BIND:-127.0.0.1}
+      TESLA_TELEMETRY_TLS_CERT: ${TESLA_TELEMETRY_TLS_CERT:-}
+      TESLA_TELEMETRY_TLS_KEY: ${TESLA_TELEMETRY_TLS_KEY:-}
+      TESLA_TELEMETRY_CLIENT_CA: ${TESLA_TELEMETRY_CLIENT_CA:-}
+      TESLA_TELEMETRY_MQTT_URL: ${TESLA_TELEMETRY_MQTT_URL:-}
+      TESLA_TELEMETRY_MQTT_USERNAME: ${TESLA_TELEMETRY_MQTT_USERNAME:-}
+      TESLA_TELEMETRY_MQTT_PASSWORD: ${TESLA_TELEMETRY_MQTT_PASSWORD:-}
+      TESLA_TELEMETRY_MQTT_TOPIC_BASE: ${TESLA_TELEMETRY_MQTT_TOPIC_BASE:-telemetry}
       TESLA_READ_ONLY: ${TESLA_READ_ONLY:-0}
       TESLA_ALLOW_SENSITIVE_COMMANDS: ${TESLA_ALLOW_SENSITIVE_COMMANDS:-0}
       TESLA_BLOCKED_COMMANDS: ${TESLA_BLOCKED_COMMANDS:-}
@@ -128,7 +146,52 @@ services:
       retries: 3
       start_period: 20s
     restart: unless-stopped
+    networks:
+      - default
+      - telemetry
+
+  mosquitto:
+    profiles: ["longevity"]
+    image: eclipse-mosquitto:2.0.23@sha256:6a332cc7a8dbe011cbc076180cbb76b37c6f0f55809682ea08e7980ef0112ad9
+    restart: unless-stopped
+    networks:
+      - telemetry
+    environment:
+      MQTT_PUBLISHER_PASSWORD: ${MQTT_PUBLISHER_PASSWORD:-}
+      MQTT_SUBSCRIBER_PASSWORD: ${MQTT_SUBSCRIBER_PASSWORD:-}
+    volumes:
+      - ./deploy/mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+      - ./deploy/mosquitto/acl:/mosquitto/config/acl:ro
+      - ./deploy/mosquitto/entrypoint.sh:/mosquitto/entrypoint.sh:ro
+      - mosquitto-data:/mosquitto/data
+    entrypoint: ["/bin/sh", "/mosquitto/entrypoint.sh"]
+    security_opt:
+      - no-new-privileges:true
+
+  fleet-telemetry:
+    profiles: ["longevity"]
+    image: tesla/fleet-telemetry:v0.10.2@sha256:d9897fb8bc2842caba8606cc4b46da0365667eb96954b48879fab1a6c705a2ef
+    restart: unless-stopped
+    depends_on:
+      - mosquitto
+    command: ["/fleet-telemetry", "-config=/etc/fleet-telemetry/config.json"]
+    ports:
+      - "443:443"
+    volumes:
+      - ./deploy/fleet-telemetry/config.json:/etc/fleet-telemetry/config.json:ro
+      - ./config/telemetry-tls:/etc/fleet-telemetry/tls:ro
+    networks:
+      - default
+      - telemetry
+    security_opt:
+      - no-new-privileges:true
+
+networks:
+  default:
+  telemetry:
+    internal: true
 
 volumes:
   tesla-data:
   proxy-config:
+  mosquitto-data:

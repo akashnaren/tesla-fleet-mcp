@@ -1,0 +1,5 @@
+user fleet-telemetry
+topic write telemetry/#
+
+user mcp-receiver
+topic read telemetry/#

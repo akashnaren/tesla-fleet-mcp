@@ -2,6 +2,10 @@
 
 ## 1.5.2 (upcoming)
 
+### Added
+
+- Optional longevity telemetry, off unless `TESLA_LONGEVITY=1`. Configured fields and intervals stay under a 374,999-signal monthly cap sized for 24 hours a day and 31 days. Cars terminate mTLS on the pinned `tesla/fleet-telemetry` server. This process subscribes to the local MQTT hop from 7 AM to 8 PM Pacific.
+
 ### Fixed
 
 - Cached and snapshot `age_ms`/`stale` use the oldest Tesla block timestamp. `cache_age_ms` keeps the local record age.
