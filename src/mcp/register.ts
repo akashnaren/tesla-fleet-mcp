@@ -286,7 +286,12 @@ export function registerTools(server: McpServer, runtime: Runtime): void {
       read(async () => {
         const selected = await client.resolveVehicle(vehicle);
         await client.assertVinAllowed(selected.vin);
-        const data = await client.fleetGet(`/api/1/vehicles/${encodeURIComponent(selected.vin)}/service_data`);
+        let data: unknown;
+        try {
+          data = await client.fleetGet(`/api/1/vehicles/${encodeURIComponent(selected.vin)}/service_data`);
+        } catch (error) {
+          throw mapServiceDataError(error);
+        }
         if (isEmptyServiceData(data)) {
           throw new AppError(
             "service_data_empty",
@@ -718,6 +723,20 @@ function isEmptyServiceData(data: unknown): boolean {
     return isEmptyServiceData(record.response);
   }
   return false;
+}
+
+function mapServiceDataError(error: unknown): unknown {
+  if (!(error instanceof AppError)) {
+    return error;
+  }
+  if (error.details?.status === 404) {
+    return new AppError(
+      "service_data_not_found",
+      "Tesla returned 404 for service_data. The endpoint is GET /api/1/vehicles/{vin}/service_data.",
+      error.details,
+    );
+  }
+  return error;
 }
 
 function mapServiceHistoryError(error: unknown): unknown {

@@ -249,7 +249,10 @@ export function overlayLastLiveOdometer(
   snapshot: VehicleSnapshot,
   lastLive: LastOdometerReading | undefined,
 ): VehicleSnapshot {
-  if (snapshot.odometer_miles != null || !lastLive) {
+  if (!lastLive) {
+    return snapshot;
+  }
+  if (snapshot.odometer_miles != null && snapshot.odometer_miles >= lastLive.miles) {
     return snapshot;
   }
   const vehicleState = asRecord(snapshot.vehicle_state) ?? {};

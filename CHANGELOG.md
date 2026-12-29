@@ -9,6 +9,8 @@
 - Empty `service_data` and unknown service-visit IDs return documented errors.
 - `vehicle_specs` and charging tools return `missing_scope` when the token lacks the required scope.
 - `scripts/print-authorize-url.mjs` and `auth url` print a re-consent authorize URL that requests `vehicle_charging_cmds`. They never print tokens or the client secret.
+- Stored last-live odometer is kept unless a newer reading is greater than or equal to it. A smaller cached odometer does not replace it.
+- A 404 from `service_data` returns `service_data_not_found`.
 
 ## 1.5.1 (upcoming)
 

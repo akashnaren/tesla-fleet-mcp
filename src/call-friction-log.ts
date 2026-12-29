@@ -156,6 +156,22 @@ export class CallFrictionLog {
       if (!this.reserveWrite()) {
         return;
       }
+      const vinHash = hashVin(vin, this.requireHashKey());
+      const recordedAt = this.now().toISOString();
+      const existing = this.db
+        .prepare(`SELECT miles, recorded_at FROM last_odometer WHERE vin_hash = ?`)
+        .get(vinHash) as { miles?: number; recorded_at?: string } | undefined;
+      if (
+        existing &&
+        typeof existing.miles === "number" &&
+        Number.isFinite(existing.miles) &&
+        typeof existing.recorded_at === "string"
+      ) {
+        const newer = Date.parse(recordedAt) > Date.parse(existing.recorded_at);
+        if (!newer || miles < existing.miles) {
+          return;
+        }
+      }
       this.db
         .prepare(
           `INSERT INTO last_odometer (vin_hash, miles, recorded_at, source)
@@ -165,7 +181,7 @@ export class CallFrictionLog {
              recorded_at = excluded.recorded_at,
              source = excluded.source`,
         )
-        .run(hashVin(vin, this.requireHashKey()), miles, this.now().toISOString(), source);
+        .run(vinHash, miles, recordedAt, source);
       this.restrictDbFiles();
     } catch (error) {
       logError(`Odometer persist skipped: ${error instanceof Error ? error.message : String(error)}`);
