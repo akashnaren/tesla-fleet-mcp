@@ -3,6 +3,7 @@ import { AUTHORIZE_URL } from "../regions.js";
 import { redactText } from "../redact.js";
 import { AppError, type AppConfig, type TokenSet } from "../types.js";
 import { isAccessTokenFresh, type TokenStore } from "./token-store.js";
+import { withTokenRefreshLock } from "./token-refresh-lock.js";
 
 export const DEFAULT_SCOPE_LIST = [
   "openid",
@@ -168,14 +169,16 @@ export class OAuthClient {
       return this.inflightRefresh;
     }
     const run = this.withRefreshLock(async () => {
-      const current = await this.currentTokens();
-      if (!options.force && current && isAccessTokenFresh(current)) {
-        return current;
-      }
-      if (options.force && current && isAccessTokenFresh(current, PROACTIVE_REFRESH_HEADROOM_MS)) {
-        return current;
-      }
-      return this.refreshOnce();
+      return this.withFileRefreshLock(async () => {
+        const current = await this.reloadTokensFromStore();
+        if (!options.force && current && isAccessTokenFresh(current)) {
+          return current;
+        }
+        if (options.force && current && isAccessTokenFresh(current, PROACTIVE_REFRESH_HEADROOM_MS)) {
+          return current;
+        }
+        return this.refreshOnce();
+      });
     }).finally(() => {
       this.inflightRefresh = undefined;
     });
@@ -185,11 +188,13 @@ export class OAuthClient {
 
   async refreshAfterUnauthorized(failedAccessToken: string): Promise<string> {
     const tokens = await this.withRefreshLock(async () => {
-      const current = await this.currentTokens();
-      if (current?.access_token && current.access_token !== failedAccessToken) {
-        return current;
-      }
-      return this.refreshOnce();
+      return this.withFileRefreshLock(async () => {
+        const current = await this.reloadTokensFromStore();
+        if (current?.access_token && current.access_token !== failedAccessToken) {
+          return current;
+        }
+        return this.refreshOnce();
+      });
     });
     return tokens.access_token;
   }
@@ -257,6 +262,18 @@ export class OAuthClient {
     return tokens.access_token;
   }
 
+  private async withFileRefreshLock<T>(fn: () => Promise<T>): Promise<T> {
+    if (!this.config.tokensFile) {
+      return fn();
+    }
+    return withTokenRefreshLock(this.config.tokensFile, fn);
+  }
+
+  private async reloadTokensFromStore(): Promise<TokenSet | undefined> {
+    this.cached = undefined;
+    return this.currentTokens();
+  }
+
   private async withRefreshLock<T>(fn: () => Promise<T>): Promise<T> {
     let release: () => void = () => undefined;
     const next = new Promise<void>((resolve) => {
@@ -299,9 +316,48 @@ export class OAuthClient {
       this.lastRefreshError = null;
       return tokens;
     } catch (error) {
+      try {
+        const recovered = await this.recoverRotatedTokens(refreshToken, error);
+        if (recovered) {
+          return recovered;
+        }
+      } catch (recoverError) {
+        this.lastRefreshError = redactText(
+          recoverError instanceof Error ? recoverError.message : "token refresh failed",
+        );
+        throw recoverError;
+      }
       this.lastRefreshError = redactText(error instanceof Error ? error.message : "token refresh failed");
       throw error;
     }
+  }
+
+  private async recoverRotatedTokens(usedRefreshToken: string, error: unknown): Promise<TokenSet | undefined> {
+    if (!isInvalidGrant(error)) {
+      return undefined;
+    }
+    const reloaded = await this.reloadTokensFromStore();
+    if (!reloaded?.refresh_token || reloaded.refresh_token === usedRefreshToken) {
+      return undefined;
+    }
+    if (reloaded.access_token && isAccessTokenFresh(reloaded)) {
+      this.lastRefreshAt = new Date().toISOString();
+      this.lastRefreshError = null;
+      return reloaded;
+    }
+    const body = new URLSearchParams({
+      grant_type: "refresh_token",
+      client_id: this.config.clientId ?? "",
+      refresh_token: reloaded.refresh_token,
+    });
+    const tokens = await this.requestToken(body);
+    if (!tokens.refresh_token) {
+      tokens.refresh_token = reloaded.refresh_token;
+    }
+    await this.persist(tokens);
+    this.lastRefreshAt = new Date().toISOString();
+    this.lastRefreshError = null;
+    return tokens;
   }
 
   private async persist(tokens: TokenSet): Promise<void> {
@@ -333,7 +389,8 @@ export class OAuthClient {
       throw new AppError(
         "oauth_token_failed",
         redactText(
-          payload.error_description || payload.error || `Token request failed with HTTP ${response.status}`,
+          [payload.error, payload.error_description].filter(Boolean).join(": ") ||
+            `Token request failed with HTTP ${response.status}`,
         ),
         { status: response.status },
       );
@@ -351,4 +408,9 @@ export class OAuthClient {
       token_type: payload.token_type ?? "Bearer",
     };
   }
+}
+
+function isInvalidGrant(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return /invalid_grant|login_required/i.test(message);
 }

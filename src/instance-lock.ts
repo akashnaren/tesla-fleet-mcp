@@ -67,8 +67,35 @@ export function releaseServerInstanceLock(lock: InstanceLock): void {
   }
 }
 
+export function canRunTelemetryStopRound(config: AppConfig): boolean {
+  return config.transport === "http" || config.longevityEnabled || Boolean(config.telemetryMqttUrl);
+}
+
 export function shouldHoldServerInstanceLock(config: AppConfig): boolean {
-  return config.transport === "http" || config.longevityEnabled;
+  return canRunTelemetryStopRound(config);
+}
+
+export function runtimeHoldsServerInstanceLock(runtime: Runtime): boolean {
+  return heldLocks.has(runtime);
+}
+
+export function ensureTelemetryStopRoundLock(runtime: Runtime): boolean {
+  if (!canRunTelemetryStopRound(runtime.config)) {
+    return true;
+  }
+  if (runtimeHoldsServerInstanceLock(runtime)) {
+    return true;
+  }
+  const dataDir = serverDataDir(runtime.config);
+  if (!dataDir) {
+    return true;
+  }
+  try {
+    holdServerInstanceLock(runtime);
+    return runtimeHoldsServerInstanceLock(runtime);
+  } catch {
+    return false;
+  }
 }
 
 export function holdServerInstanceLock(runtime: Runtime): void {

@@ -11,6 +11,7 @@ import {
   estimateUsageUsd,
 } from "./api-pricing.js";
 import { isLongevityConfigField, LONGEVITY_CONFIG_FIELDS } from "./longevity-signals.js";
+import { ensureTelemetryStopRoundLock } from "./instance-lock.js";
 import { logError } from "./logger.js";
 import { redactError } from "./redact.js";
 import type { Runtime } from "./runtime.js";
@@ -628,6 +629,10 @@ export function persistPendingTelemetryStop(runtime: Runtime): void {
 }
 
 export async function stopStreamingWithoutWake(runtime: Runtime): Promise<string[]> {
+  if (!ensureTelemetryStopRoundLock(runtime)) {
+    logError("Telemetry stop refused: this process does not hold the instance lock.");
+    return [];
+  }
   persistPendingTelemetryStop(runtime);
   const existing = stopRounds.get(runtime);
   if (existing) {
