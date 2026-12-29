@@ -64,6 +64,7 @@ export function createRuntime(
     config.tokensFile ? join(dirname(config.tokensFile), "call-friction.key") : undefined,
   );
   snapshots.setOdometerLookup((vin) => callLog.lastOdometer(vin));
+  snapshots.setResetLookup((vin) => callLog.lastOdometerResetAt(vin));
   const client = new TeslaClient(config, oauth, http, usage);
   const runtime = {
     config,

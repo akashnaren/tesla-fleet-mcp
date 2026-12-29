@@ -44,11 +44,10 @@ async function resetOdometer(runtime: Runtime, args: string[]): Promise<void> {
 }
 
 function parsePlainDecimalMiles(raw: string | undefined): number {
-  const text = raw?.trim() ?? "";
-  if (!/^\d+(?:\.\d+)?$/.test(text)) {
+  if (typeof raw !== "string" || raw !== raw.trim() || !/^\d+(?:\.\d+)?$/.test(raw)) {
     throw new AppError("invalid_odometer", "Pass --miles with a plain decimal greater than or equal to 0.");
   }
-  const miles = Number(text);
+  const miles = Number(raw);
   if (!Number.isFinite(miles) || miles < 0) {
     throw new AppError("invalid_odometer", "Pass --miles with a plain decimal greater than or equal to 0.");
   }

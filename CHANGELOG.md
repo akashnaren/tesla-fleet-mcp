@@ -19,6 +19,9 @@
 - A cached odometer reading with no Tesla timestamp never replaces a stored value.
 - `odometer reset` requires `--vehicle`, accepts only a plain decimal `--miles`, writes a hashed audit row, refuses `TESLA_READ_ONLY=1`, and invalidates the cached snapshot odometer.
 - After a reset, cached readings cannot replace the stored odometer until the first live reading clears the per-VIN reset marker.
+- Snapshots always show the stored odometer, including after a reset and the first live read. Cached odometer values the store rejected are replaced before a snapshot is persisted.
+- The first live reading after a reset replaces the stored value even when it is lower, but only when its Tesla timestamp is valid and not earlier than the reset. A decrease writes an audit row. A missing, future, or earlier timestamp keeps the marker and logs `odometer_reset_live_rejected` with no values.
+- `odometer reset --miles` rejects leading or trailing whitespace. Overridden snapshot values are labeled `overridden`. Reset audit rows are kept for 90 days.
 
 ## 1.5.1 (upcoming)
 

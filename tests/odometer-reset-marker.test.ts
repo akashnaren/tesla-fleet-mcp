@@ -58,7 +58,7 @@ describe("odometer reset marker", () => {
     expect(markerCount(path)).toBe(1);
     now = new Date(LIVE_AFTER_RESET_MS);
     log.rememberOdometer(VIN, 1100, "live", LIVE_AFTER_RESET_MS);
-    expect(log.lastOdometer(VIN)?.miles).toBe(1200);
+    expect(log.lastOdometer(VIN)?.miles).toBe(1100);
     expect(markerCount(path)).toBe(0);
     log.close();
   });
