@@ -1,9 +1,17 @@
 import { readJsonFile, writeFileAtomic } from "./atomic-json.js";
-import { pollerIntervalMs, snapshotIsStale } from "./poller-schedule.js";
+import { snapshotAgeMs, snapshotDataAgeMs, snapshotDataIsFresh, teslaTimestampMs } from "./freshness.js";
+import { pollerIntervalMs } from "./poller-schedule.js";
 import type { AppConfig, VehicleSummary } from "./types.js";
 import { labeledUnitsFromSnapshot, type LabeledUnits } from "./units.js";
 
-type CachedBlockName = "charge_state" | "climate_state" | "gui_settings" | "vehicle_state";
+type CachedBlockName = "charge_state" | "climate_state" | "gui_settings" | "vehicle_state" | "tpms";
+
+const TPMS_TIME_FIELDS = [
+  "tpms_last_seen_pressure_time_fl",
+  "tpms_last_seen_pressure_time_fr",
+  "tpms_last_seen_pressure_time_rl",
+  "tpms_last_seen_pressure_time_rr",
+] as const;
 
 export interface VehicleSnapshot {
   vin: string;
@@ -12,17 +20,21 @@ export interface VehicleSnapshot {
   fetched_at: string;
   source: "vehicle_data_cached";
   block_timestamps: Record<CachedBlockName, number | null>;
+  tpms_timestamp: number | null;
   charge_state: unknown;
   climate_state: unknown;
   gui_settings: unknown;
   vehicle_state: unknown;
   locked: unknown;
   charging_state: unknown;
+  odometer_miles: number | null;
+  odometer_source: "cached" | "last_live" | null;
   error: { code: string; message: string } | null;
 }
 
 export interface ServedSnapshot extends VehicleSnapshot {
   age_ms: number;
+  cache_age_ms: number;
   stale: boolean;
   cadence_ms: number;
   units: LabeledUnits;
@@ -38,11 +50,16 @@ export class SnapshotStore {
   private readonly snapshots = new Map<string, VehicleSnapshot>();
   private loaded = false;
   private writeChain: Promise<void> = Promise.resolve();
+  private lastOdometer: ((vin: string) => { miles: number; recorded_at: string } | undefined) | undefined;
 
   constructor(
     private readonly maxEntries = DEFAULT_SNAPSHOT_MAX,
     private readonly path?: string,
   ) {}
+
+  setOdometerLookup(lookup: (vin: string) => { miles: number; recorded_at: string } | undefined): void {
+    this.lastOdometer = lookup;
+  }
 
   async load(): Promise<void> {
     if (this.loaded) {
@@ -113,11 +130,15 @@ export class SnapshotStore {
     if (!snapshot) {
       return undefined;
     }
-    return serveSnapshot(snapshot, config, now);
+    return serveSnapshot(this.withLastOdometer(snapshot), config, now);
   }
 
   serveAll(config: AppConfig, now = new Date()): ServedSnapshot[] {
-    return this.list().map((snapshot) => serveSnapshot(snapshot, config, now));
+    return this.list().map((snapshot) => serveSnapshot(this.withLastOdometer(snapshot), config, now));
+  }
+
+  private withLastOdometer(snapshot: VehicleSnapshot): VehicleSnapshot {
+    return overlayLastLiveOdometer(snapshot, this.lastOdometer?.(snapshot.vin));
   }
 }
 
@@ -130,6 +151,8 @@ export function snapshotFromCachedResponse(
   const record = response && typeof response === "object" ? (response as Record<string, unknown>) : {};
   const charge = asRecord(record.charge_state);
   const vehicleState = asRecord(record.vehicle_state);
+  const tpmsTimestamp = tpmsTimestampFromVehicleState(vehicleState);
+  const odometer = numberOrNull(vehicleState?.odometer);
   return {
     vin: vehicle.vin,
     display_name: vehicle.display_name,
@@ -141,13 +164,17 @@ export function snapshotFromCachedResponse(
       climate_state: blockTimestamp(record.climate_state),
       gui_settings: blockTimestamp(record.gui_settings),
       vehicle_state: blockTimestamp(record.vehicle_state),
+      tpms: tpmsTimestamp,
     },
+    tpms_timestamp: tpmsTimestamp,
     charge_state: record.charge_state ?? null,
     climate_state: record.climate_state ?? null,
     gui_settings: record.gui_settings ?? null,
     vehicle_state: record.vehicle_state ?? null,
     locked: vehicleState?.locked ?? null,
     charging_state: charge?.charging_state ?? null,
+    odometer_miles: odometer,
+    odometer_source: odometer === null ? null : "cached",
     error: null,
   };
 }
@@ -169,27 +196,47 @@ export function snapshotFromError(
       climate_state: null,
       gui_settings: null,
       vehicle_state: null,
+      tpms: null,
     },
+    tpms_timestamp: null,
     charge_state: null,
     climate_state: null,
     gui_settings: null,
     vehicle_state: null,
     locked: null,
     charging_state: null,
+    odometer_miles: null,
+    odometer_source: null,
     error: { code, message },
   };
 }
 
 export function serveSnapshot(snapshot: VehicleSnapshot, config: AppConfig, now: Date): ServedSnapshot {
   const cadenceMs = pollerIntervalMs(now, config.pollerDayIntervalMs, config.pollerNightIntervalMs);
-  const fetchedAtMs = Date.parse(snapshot.fetched_at);
-  const ageMs = Number.isFinite(fetchedAtMs) ? Math.max(0, now.getTime() - fetchedAtMs) : Number.POSITIVE_INFINITY;
+  const normalized = normalizeSnapshot(snapshot);
+  return {
+    ...normalized,
+    age_ms: snapshotDataAgeMs(normalized, now),
+    cache_age_ms: snapshotAgeMs(normalized.fetched_at, now),
+    stale: !snapshotDataIsFresh(normalized, config, now),
+    cadence_ms: cadenceMs,
+    units: labeledUnitsFromSnapshot(normalized),
+  };
+}
+
+export function overlayLastLiveOdometer(
+  snapshot: VehicleSnapshot,
+  lastLive: { miles: number; recorded_at: string } | undefined,
+): VehicleSnapshot {
+  if (snapshot.odometer_miles != null || !lastLive) {
+    return snapshot;
+  }
+  const vehicleState = asRecord(snapshot.vehicle_state) ?? {};
   return {
     ...snapshot,
-    age_ms: ageMs,
-    stale: !Number.isFinite(fetchedAtMs) || snapshotIsStale(fetchedAtMs, now.getTime(), cadenceMs),
-    cadence_ms: cadenceMs,
-    units: labeledUnitsFromSnapshot(snapshot),
+    vehicle_state: { ...vehicleState, odometer: lastLive.miles },
+    odometer_miles: lastLive.miles,
+    odometer_source: "last_live",
   };
 }
 
@@ -203,8 +250,53 @@ export function snapshotFingerprint(snapshot: VehicleSnapshot): string {
     locked: snapshot.locked,
     charging_state: snapshot.charging_state,
     block_timestamps: snapshot.block_timestamps,
+    tpms_timestamp: snapshot.tpms_timestamp,
+    odometer_miles: snapshot.odometer_miles,
     error: snapshot.error,
   });
+}
+
+function normalizeSnapshot(snapshot: VehicleSnapshot): VehicleSnapshot {
+  const vehicleState = asRecord(snapshot.vehicle_state);
+  const tpmsTimestamp = snapshot.tpms_timestamp ?? tpmsTimestampFromVehicleState(vehicleState);
+  const odometer = snapshot.odometer_miles ?? numberOrNull(vehicleState?.odometer);
+  return {
+    ...snapshot,
+    block_timestamps: {
+      charge_state: snapshot.block_timestamps?.charge_state ?? null,
+      climate_state: snapshot.block_timestamps?.climate_state ?? null,
+      gui_settings: snapshot.block_timestamps?.gui_settings ?? null,
+      vehicle_state: snapshot.block_timestamps?.vehicle_state ?? null,
+      tpms: snapshot.block_timestamps?.tpms ?? tpmsTimestamp,
+    },
+    tpms_timestamp: tpmsTimestamp,
+    odometer_miles: odometer,
+    odometer_source: snapshot.odometer_source ?? (odometer === null ? null : "cached"),
+  };
+}
+
+export function tpmsTimestampFromVehicleState(vehicleState: Record<string, unknown> | undefined): number | null {
+  if (!vehicleState) {
+    return null;
+  }
+  const times: number[] = [];
+  for (const field of TPMS_TIME_FIELDS) {
+    const value = vehicleState[field];
+    if (typeof value === "number") {
+      const ms = teslaTimestampMs(value);
+      if (ms !== null) {
+        times.push(ms);
+      }
+    }
+  }
+  if (times.length === 0) {
+    return null;
+  }
+  return Math.min(...times);
+}
+
+function numberOrNull(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
 function extractResponse(data: unknown): unknown {

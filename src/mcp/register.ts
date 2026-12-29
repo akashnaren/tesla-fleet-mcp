@@ -277,15 +277,52 @@ export function registerTools(server: McpServer, runtime: Runtime): void {
     language: z.string().optional(),
     staged: z.boolean().optional(),
   });
-  vehicleGet(server, runtime, "service_data", "service_data");
+  server.registerTool(
+    "service_data",
+    toolConfig("service_data", {
+      inputSchema: { vehicle: vehicleField },
+    }),
+    async ({ vehicle }) =>
+      read(async () => {
+        const selected = await client.resolveVehicle(vehicle);
+        await client.assertVinAllowed(selected.vin);
+        const data = await client.fleetGet(`/api/1/vehicles/${encodeURIComponent(selected.vin)}/service_data`);
+        if (isEmptyServiceData(data)) {
+          throw new AppError(
+            "service_data_empty",
+            "Tesla service_data returned an empty body. The endpoint is GET /api/1/vehicles/{vin}/service_data.",
+          );
+        }
+        return data;
+      }),
+  );
   vehicleGet(server, runtime, "share_invites", "invitations", {
     page: z.number().int().positive().optional(),
     per_page: z.number().int().min(1).max(25).optional(),
   });
-  vehicleGet(server, runtime, "service_history", "service_history", {
-    page: z.number().int().positive().optional(),
-    per_page: z.number().int().min(1).max(50).optional(),
-  });
+  server.registerTool(
+    "service_history",
+    toolConfig("service_history", {
+      inputSchema: {
+        vehicle: vehicleField,
+        page: z.number().int().positive().optional(),
+        per_page: z.number().int().min(1).max(50).optional(),
+      },
+    }),
+    async ({ vehicle, page, per_page }) =>
+      read(async () => {
+        const selected = await client.resolveVehicle(vehicle);
+        await client.assertVinAllowed(selected.vin);
+        try {
+          return await client.fleetGet(`/api/1/vehicles/${encodeURIComponent(selected.vin)}/service_history`, {
+            page,
+            per_page,
+          });
+        } catch (error) {
+          throw mapServiceHistoryError(error);
+        }
+      }),
+  );
   server.registerTool(
     "service_history_visit",
     toolConfig("service_history_visit", {
@@ -295,9 +332,13 @@ export function registerTools(server: McpServer, runtime: Runtime): void {
       read(async () => {
         const selected = await client.resolveVehicle(vehicle);
         await client.assertVinAllowed(selected.vin);
-        return client.fleetGet(
-          `/api/1/vehicles/${encodeURIComponent(selected.vin)}/service_history/${encodeURIComponent(service_visit_id)}`,
-        );
+        try {
+          return await client.fleetGet(
+            `/api/1/vehicles/${encodeURIComponent(selected.vin)}/service_history/${encodeURIComponent(service_visit_id)}`,
+          );
+        } catch (error) {
+          throw mapServiceHistoryError(error);
+        }
       }),
   );
   vehicleGet(server, runtime, "drivers", "drivers");
@@ -656,6 +697,48 @@ function stringArg(value: unknown): string | undefined {
 
 function numberArg(value: unknown): number | undefined {
   return typeof value === "number" ? value : undefined;
+}
+
+function isEmptyServiceData(data: unknown): boolean {
+  if (data === null || data === undefined || data === "") {
+    return true;
+  }
+  if (typeof data !== "object") {
+    return false;
+  }
+  if (Array.isArray(data)) {
+    return data.length === 0;
+  }
+  const record = data as Record<string, unknown>;
+  const keys = Object.keys(record);
+  if (keys.length === 0) {
+    return true;
+  }
+  if (keys.length === 1 && keys[0] === "response") {
+    return isEmptyServiceData(record.response);
+  }
+  return false;
+}
+
+function mapServiceHistoryError(error: unknown): unknown {
+  if (!(error instanceof AppError)) {
+    return error;
+  }
+  if (error.details?.status === 404) {
+    return new AppError(
+      "service_visit_not_found",
+      "Tesla returned 404 for this service visit. Use a service_visit_id from service_history for this VIN.",
+      error.details,
+    );
+  }
+  if (error.details?.status === 403) {
+    return new AppError(
+      "service_history_forbidden",
+      "Tesla returned 403 for service history. This happens when Tesla has no ownership start date for the vehicle.",
+      error.details,
+    );
+  }
+  return error;
 }
 
 function vehicleGet(
