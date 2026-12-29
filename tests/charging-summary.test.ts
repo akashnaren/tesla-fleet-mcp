@@ -27,7 +27,8 @@ describe("get_charging_summary field mapping", () => {
     });
     const summary = (await getChargingSummary(runtime, { vin: VIN })) as Summary;
     expect(summary.session_count).toBe(1);
-    expect(summary.total_kwh).toBe(39);
+    expect(summary.total_kwh).toBe(37.7);
+    expect(summary.charging_minutes).toBe(1.2625);
     expect(summary.billed_cost).toBe(18.49);
     expect(summary.estimated_cost).toBe(18.49);
     expect(summary.currency).toBe("USD");
@@ -355,6 +356,7 @@ describe("get_charging_summary field mapping", () => {
 interface Summary {
   session_count: number;
   total_kwh: number;
+  charging_minutes: number;
   billed_cost: number | null;
   estimated_cost: number | null;
   currency: string | null;

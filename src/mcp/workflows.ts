@@ -482,6 +482,18 @@ export async function prepareDrive(runtime: Runtime, args: Record<string, unknow
 const CHARGING_HISTORY_PAGE_SIZE = 50;
 const CHARGING_HISTORY_MAX_PAGES = 20;
 
+export function withChargingPageFlags(
+  filtered: unknown,
+  raw: unknown,
+  request: { pageNo?: number; pageSize?: number; limit?: number; offset?: number } = {},
+): unknown {
+  const flags = chargingPageFlags(raw, request);
+  if (filtered && typeof filtered === "object" && !Array.isArray(filtered)) {
+    return { ...(filtered as Record<string, unknown>), ...flags };
+  }
+  return { response: filtered, ...flags };
+}
+
 export async function getChargingSummary(
   runtime: Runtime,
   args: { vin?: string; vehicle?: string; start_time?: string; end_time?: string },
@@ -548,15 +560,23 @@ export async function getChargingSummary(
     truncated = true;
   }
   let totalKwh = 0;
+  let chargingMinutes = 0;
   const billedByCurrency = new Map<string, number>();
   const netByCurrency = new Map<string, number>();
+  const refundedByCurrency = new Map<string, number>();
   for (const row of rows) {
     const record = row && typeof row === "object" ? (row as Record<string, unknown>) : {};
     const kwh = chargingRowEnergyKwh(record);
     if (kwh !== null) {
       totalKwh += kwh;
     }
+    chargingMinutes += chargingRowMinutes(record);
+    const sessionRefunded = chargingStatusRefunded(record);
     for (const fee of chargingRowFees(record)) {
+      if (sessionRefunded || fee.refunded) {
+        refundedByCurrency.set(fee.currency, (refundedByCurrency.get(fee.currency) ?? 0) + fee.amount);
+        continue;
+      }
       billedByCurrency.set(fee.currency, (billedByCurrency.get(fee.currency) ?? 0) + fee.amount);
       if (fee.net !== null) {
         netByCurrency.set(fee.currency, (netByCurrency.get(fee.currency) ?? 0) + fee.net);
@@ -567,6 +587,15 @@ export async function getChargingSummary(
   const singleCurrency = !mixed && billedByCurrency.size === 1 ? [...billedByCurrency.keys()][0] : undefined;
   const billed =
     singleCurrency !== undefined ? roundCurrency(billedByCurrency.get(singleCurrency) ?? 0, singleCurrency) : null;
+  const refundedMixed = refundedByCurrency.size > 1;
+  const refundedCurrency =
+    !refundedMixed && refundedByCurrency.size === 1 ? [...refundedByCurrency.keys()][0] : undefined;
+  const refunded =
+    refundedCurrency !== undefined
+      ? roundCurrency(refundedByCurrency.get(refundedCurrency) ?? 0, refundedCurrency)
+      : refundedByCurrency.size === 0
+        ? 0
+        : null;
   const fields = view.fields;
   const allowlisted = hasVehicleAllowlist() || Boolean(runtime.config.allowedVins?.length);
   return withSnapshotWriteStatus(runtime, {
@@ -574,11 +603,14 @@ export async function getChargingSummary(
     display_name: view.vehicle.display_name,
     session_count: rows.length,
     total_kwh: round1(totalKwh),
+    charging_minutes: chargingMinutes,
     billed_cost: billed,
     estimated_cost: billed,
+    refunded_cost: refunded,
     currency: singleCurrency && singleCurrency.length > 0 ? singleCurrency : null,
     billed_by_currency: billedByCurrency.size > 0 ? currencyTotals(billedByCurrency) : null,
     net_by_currency: netByCurrency.size > 0 ? currencyTotals(netByCurrency) : null,
+    refunded_by_currency: refundedByCurrency.size > 0 ? currencyTotals(refundedByCurrency) : null,
     pages_fetched: pagesFetched,
     total_results: allowlisted ? rows.length : (totalResults ?? null),
     truncated,
@@ -959,6 +991,75 @@ function filterChargingRowsForVin(
   });
 }
 
+function chargingPageFlags(
+  raw: unknown,
+  request: { pageNo?: number; pageSize?: number; limit?: number; offset?: number },
+): { has_more: boolean; truncated: boolean } {
+  const rows = chargingPageRows(raw);
+  const meta = chargingPageMeta(raw);
+  const historyPaged = request.offset === undefined && request.limit === undefined;
+  const pageSize = historyPaged
+    ? (request.pageSize ?? CHARGING_HISTORY_PAGE_SIZE)
+    : (request.pageSize ?? request.limit);
+  const pageNo = request.pageNo ?? 1;
+  const offset = historyPaged ? (pageNo - 1) * (pageSize ?? CHARGING_HISTORY_PAGE_SIZE) : (request.offset ?? 0);
+  let more = false;
+  if (meta.hasMore === true) {
+    more = true;
+  } else if (meta.hasMore === false) {
+    more = false;
+  } else if (meta.total !== undefined) {
+    more = offset + rows.length < meta.total;
+  } else if (pageSize !== undefined) {
+    more = rows.length >= pageSize;
+  } else {
+    more = rows.length >= CHARGING_HISTORY_PAGE_SIZE;
+  }
+  return { has_more: more, truncated: more };
+}
+
+function chargingPageRows(page: unknown): unknown[] {
+  const rows = chargingHistoryRows(page);
+  if (rows.length > 0 || !page || typeof page !== "object") {
+    return rows;
+  }
+  const record = page as Record<string, unknown>;
+  for (const key of ["sessions", "history", "results"]) {
+    if (Array.isArray(record[key])) {
+      return record[key] as unknown[];
+    }
+  }
+  if (record.response && typeof record.response === "object" && !Array.isArray(record.response)) {
+    const nested = record.response as Record<string, unknown>;
+    for (const key of ["sessions", "history", "results"]) {
+      if (Array.isArray(nested[key])) {
+        return nested[key] as unknown[];
+      }
+    }
+  }
+  return rows;
+}
+
+function chargingPageMeta(page: unknown): { total?: number; hasMore?: boolean } {
+  if (!page || typeof page !== "object") {
+    return {};
+  }
+  const record = page as Record<string, unknown>;
+  const nested =
+    record.response && typeof record.response === "object" && !Array.isArray(record.response)
+      ? (record.response as Record<string, unknown>)
+      : record;
+  const total = chargingTotalField(
+    nested.totalResults ?? nested.total_results ?? nested.total ?? record.totalResults ?? record.total_results,
+  );
+  const hasMoreRaw =
+    nested.hasMoreData ?? nested.has_more_data ?? nested.hasMore ?? nested.has_more ?? record.hasMoreData ?? record.hasMore;
+  return {
+    ...(total !== null ? { total } : {}),
+    ...(typeof hasMoreRaw === "boolean" ? { hasMore: hasMoreRaw } : {}),
+  };
+}
+
 function chargingHistoryMeta(page: unknown): { total?: number; hasMore?: boolean } {
   if (!page || typeof page !== "object") {
     return {};
@@ -1029,24 +1130,78 @@ function chargingFeeUsageKwh(fee: Record<string, unknown>): number | null {
     total += base;
     seen = true;
   }
-  for (const tier of [1, 2, 3, 4] as const) {
-    const value = numberField(fee[`usageTier${tier}`] ?? fee[`usage_tier${tier}`]);
-    if (value !== null) {
-      total += value;
-      seen = true;
+  if (chargingFeeEnergyTiered(fee)) {
+    for (const tier of [1, 2, 3, 4] as const) {
+      const value = numberField(fee[`usageTier${tier}`] ?? fee[`usage_tier${tier}`]);
+      if (value !== null) {
+        total += value;
+        seen = true;
+      }
     }
   }
   return seen ? total : null;
+}
+
+function chargingFeeEnergyTiered(fee: Record<string, unknown>): boolean {
+  for (const tier of [1, 2, 3, 4] as const) {
+    const rate = numberField(fee[`rateTier${tier}`] ?? fee[`rate_tier${tier}`]);
+    if (rate !== null && rate > 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function chargingRowMinutes(record: Record<string, unknown>): number {
+  const fees = record.fees;
+  if (!Array.isArray(fees)) {
+    return 0;
+  }
+  let minutes = 0;
+  for (const fee of fees) {
+    if (!fee || typeof fee !== "object") {
+      continue;
+    }
+    const item = fee as Record<string, unknown>;
+    if (!isChargingEnergyFee(item) || chargingFeeEnergyTiered(item)) {
+      continue;
+    }
+    for (const tier of [1, 2, 3, 4] as const) {
+      const value = numberField(item[`usageTier${tier}`] ?? item[`usage_tier${tier}`]);
+      if (value !== null) {
+        minutes += value;
+      }
+    }
+  }
+  return minutes;
+}
+
+function chargingStatusRefunded(value: Record<string, unknown>): boolean {
+  const status = stringField(value.status ?? value.sessionStatus ?? value.session_status ?? value.billingStatus);
+  return status.toUpperCase() === "REFUNDED";
+}
+
+function chargingTotalField(value: unknown): number | null {
+  if (typeof value === "number" && Number.isFinite(value)) {
+    return value;
+  }
+  if (typeof value === "string" && value.trim()) {
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
 }
 
 function isChargingEnergyFee(fee: Record<string, unknown>): boolean {
   return stringField(fee.uom ?? fee.unit ?? fee.unitOfMeasure).toLowerCase() === "kwh";
 }
 
-function chargingRowFees(record: Record<string, unknown>): Array<{ amount: number; currency: string; net: number | null }> {
+function chargingRowFees(
+  record: Record<string, unknown>,
+): Array<{ amount: number; currency: string; net: number | null; refunded: boolean }> {
   const fees = record.fees;
   if (Array.isArray(fees)) {
-    const collected: Array<{ amount: number; currency: string; net: number | null }> = [];
+    const collected: Array<{ amount: number; currency: string; net: number | null; refunded: boolean }> = [];
     for (const fee of fees) {
       if (!fee || typeof fee !== "object") {
         continue;
@@ -1060,6 +1215,7 @@ function chargingRowFees(record: Record<string, unknown>): Array<{ amount: numbe
           amount: due,
           currency: stringField(item.currencyCode ?? item.currency_code ?? item.currency),
           net: numberField(item.netDue ?? item.net_due),
+          refunded: chargingStatusRefunded(item),
         });
       }
     }
@@ -1073,6 +1229,7 @@ function chargingRowFees(record: Record<string, unknown>): Array<{ amount: numbe
     amount: fallback,
     currency: stringField(record.currencyCode ?? record.currency_code ?? record.currency),
     net: null,
+    refunded: chargingStatusRefunded(record),
   }];
 }
 
