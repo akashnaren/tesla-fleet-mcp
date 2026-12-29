@@ -81,7 +81,8 @@ export async function fetchCachedVehicleData(
   const snapshot = snapshotFromCachedResponse(vehicle, data, new Date());
   persistSnapshotOdometer(runtime, snapshot, "cached");
   runtime.snapshots.set(snapshot);
-  await runtime.snapshots.flush();
+  await runtime.snapshots.persistWithoutLockWait();
+  runtime.snapshots.refreshCommittedFile();
   return withSnapshotWriteStatus(runtime, serveRuntimeSnapshot(runtime, runtime.snapshots.get(snapshot.vin) ?? snapshot));
 }
 
@@ -115,7 +116,8 @@ export async function ensureFreshSnapshot(
       const snapshot = snapshotFromCachedResponse(vehicle, stripVehicleLocation(data), new Date());
       persistSnapshotOdometer(runtime, snapshot, "live");
       runtime.snapshots.set(snapshot);
-      await runtime.snapshots.flush();
+      await runtime.snapshots.persistWithoutLockWait();
+      runtime.snapshots.refreshCommittedFile();
       return withSnapshotWriteStatus(
         runtime,
         serveRuntimeSnapshot(runtime, runtime.snapshots.get(snapshot.vin) ?? snapshot),
