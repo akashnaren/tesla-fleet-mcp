@@ -22,6 +22,8 @@
 - Snapshots always show the stored odometer, including after a reset and the first live read. Cached odometer values the store rejected are replaced before a snapshot is persisted.
 - The first live reading after a reset replaces the stored value even when it is lower, but only when its Tesla timestamp is valid and not earlier than the reset. A decrease writes an audit row. A missing, future, or earlier timestamp keeps the marker and logs `odometer_reset_live_rejected` with no values.
 - `odometer reset --miles` rejects leading or trailing whitespace. Overridden snapshot values are labeled `overridden`. Reset audit rows are kept for 90 days.
+- Startup rewrites the snapshot file when reconciliation changes a stored odometer. Snapshot writes take a cross-process lock, keep mode `0600`, and steal a lock whose holder pid is gone.
+- The first live reading after a reset is rejected when it is `0` after a positive reset, or when it drops by more than 10% of the reset value. The marker stays, an audit row is written, and the server logs `odometer_reset_live_implausible` with no values. An accepted first live read writes the audit row, stored value, and marker clear in one SQLite transaction.
 
 ## 1.5.1 (upcoming)
 
