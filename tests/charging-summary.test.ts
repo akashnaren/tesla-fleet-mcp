@@ -9,131 +9,129 @@ import {
 } from "./helpers.js";
 
 const VIN = "5YJ3E1EA1KF000001";
+const OTHER_VIN = "5YJ3E1EA1KF000002";
 
 describe("get_charging_summary field mapping", () => {
-  it("sums Supercharger chargingPackage energy and fee totals with currency", async () => {
+  it("sums kWh fee usage and totalDue from the live charging-history shape", async () => {
     const { runtime, calls } = createTestRuntime((call) => {
       if (call.url.includes("/dx/charging/history")) {
         return jsonResponse({
           response: {
-            data: [
-              {
-                vin: VIN,
-                siteLocationName: "Example Supercharger",
-                chargingPackage: { energyApplied: 48.6, distance: 180, distanceUnit: "km" },
-                fees: [
-                  {
-                    feeType: "CHARGING",
-                    currencyCode: "EUR",
-                    usageBase: 48.6,
-                    uom: "kWh",
-                    totalDue: 11.17,
-                  },
-                  {
-                    feeType: "PARKING",
-                    currencyCode: "EUR",
-                    usageBase: 12,
-                    uom: "min",
-                    totalDue: 0,
-                  },
-                ],
-              },
-            ],
+            data: [fleetHistoryRecord({ sessionId: 11, usageBase: 37.7375, usageTier1: 1.2625, totalDue: 18.49, netDue: 18.49 })],
             totalResults: 1,
-            hasMoreData: false,
           },
         });
       }
       return cachedFleetHandler(call);
     });
-    const summary = (await getChargingSummary(runtime, { vin: VIN })) as {
-      session_count: number;
-      total_kwh: number;
-      billed_cost: number | null;
-      estimated_cost: number | null;
-      currency: string | null;
-      billed_by_currency: Record<string, number> | null;
-      pages_fetched: number;
-      truncated: boolean;
-      woke_vehicle: boolean;
-    };
+    const summary = (await getChargingSummary(runtime, { vin: VIN })) as Summary;
     expect(summary.session_count).toBe(1);
-    expect(summary.total_kwh).toBe(48.6);
-    expect(summary.billed_cost).toBe(11.2);
-    expect(summary.estimated_cost).toBe(11.2);
-    expect(summary.currency).toBe("EUR");
-    expect(summary.billed_by_currency).toEqual({ EUR: 11.2 });
+    expect(summary.total_kwh).toBe(39);
+    expect(summary.billed_cost).toBe(18.5);
+    expect(summary.estimated_cost).toBe(18.5);
+    expect(summary.currency).toBe("USD");
+    expect(summary.billed_by_currency).toEqual({ USD: 18.5 });
+    expect(summary.net_by_currency).toEqual({ USD: 18.5 });
     expect(summary.pages_fetched).toBe(1);
+    expect(summary.total_results).toBe(1);
     expect(summary.truncated).toBe(false);
     expect(summary.woke_vehicle).toBe(false);
     expect(calls.some((call) => call.url.endsWith("/wake_up"))).toBe(false);
     expect(calls.some((call) => call.url.includes("/vehicle_data") && !call.url.includes("cached"))).toBe(false);
+    expect(calls.filter((call) => call.url.includes("/dx/charging/history"))).toHaveLength(1);
   });
 
-  it("does not count parking minutes as kWh or double-count chargingPackage energy", async () => {
+  it("does not count parking minutes as kWh or add chargingPackage on top of fee kWh", async () => {
     const { runtime } = createTestRuntime((call) => {
       if (call.url.includes("/dx/charging/history")) {
         return jsonResponse({
-          response: [
-            {
-              vin: VIN,
-              chargingPackage: { energyApplied: 20 },
-              fees: [
-                { feeType: "CHARGING", usageBase: 20, uom: "kWh", totalDue: 6, currencyCode: "USD" },
-                { feeType: "PARKING", usageBase: 15, uom: "min", totalDue: 3, currencyCode: "USD" },
-              ],
-            },
-            {
-              vin: VIN,
-              fees: [
-                { feeType: "CHARGING", usageBase: 10.5, uom: "kWh", totalDue: 4, currencyCode: "USD" },
-                { feeType: "CONGESTION", usageBase: 8, uom: "min", totalDue: 1, currencyCode: "USD" },
-              ],
-            },
-          ],
+          response: {
+            data: [
+              {
+                ...fleetHistoryRecord({ sessionId: 21, usageBase: 20, totalDue: 6 }),
+                chargingPackage: { energyApplied: 99 },
+                fees: [
+                  chargingFee({ usageBase: 20, totalDue: 6 }),
+                  {
+                    feeType: "PARKING",
+                    currencyCode: "USD",
+                    pricingType: "PAYMENT",
+                    uom: "min",
+                    usageBase: 15,
+                    usageTier1: null,
+                    totalDue: 3,
+                    netDue: 3,
+                  },
+                ],
+              },
+              fleetHistoryRecord({
+                sessionId: 22,
+                usageBase: 10.5,
+                totalDue: 4,
+                extraFees: [
+                  {
+                    feeType: "CONGESTION",
+                    currencyCode: "USD",
+                    uom: "min",
+                    usageBase: 8,
+                    totalDue: 1,
+                  },
+                ],
+              }),
+            ],
+            totalResults: 2,
+          },
         });
       }
       return cachedFleetHandler(call);
     });
-    const summary = (await getChargingSummary(runtime, { vin: VIN })) as {
-      session_count: number;
-      total_kwh: number;
-      billed_cost: number | null;
-      currency: string | null;
-    };
+    const summary = (await getChargingSummary(runtime, { vin: VIN })) as Summary;
     expect(summary.session_count).toBe(2);
     expect(summary.total_kwh).toBe(30.5);
     expect(summary.billed_cost).toBe(14);
     expect(summary.currency).toBe("USD");
   });
 
-  it("keeps mixed currencies separate instead of adding them", async () => {
+  it("uses chargingPackage.energyApplied only when fees have no kWh", async () => {
     const { runtime } = createTestRuntime((call) => {
       if (call.url.includes("/dx/charging/history")) {
         return jsonResponse({
-          response: [
-            {
-              vin: VIN,
-              chargingPackage: { energyApplied: 10 },
-              fees: [{ feeType: "CHARGING", totalDue: 4, currencyCode: "USD", uom: "kWh", usageBase: 10 }],
-            },
-            {
-              vin: VIN,
-              chargingPackage: { energyApplied: 12 },
-              fees: [{ feeType: "CHARGING", totalDue: 5, currencyCode: "EUR", uom: "kWh", usageBase: 12 }],
-            },
-          ],
+          response: {
+            data: [
+              {
+                vin: VIN,
+                sessionId: 31,
+                chargingPackage: { energyApplied: 12.5 },
+                fees: [{ feeType: "PARKING", currencyCode: "USD", uom: "min", usageBase: 4, totalDue: 1 }],
+              },
+            ],
+            totalResults: 1,
+          },
         });
       }
       return cachedFleetHandler(call);
     });
-    const summary = (await getChargingSummary(runtime, { vin: VIN })) as {
-      total_kwh: number;
-      billed_cost: number | null;
-      estimated_cost: number | null;
-      currency: string | null;
-      billed_by_currency: Record<string, number> | null;
-    };
+    const summary = (await getChargingSummary(runtime, { vin: VIN })) as Summary;
+    expect(summary.total_kwh).toBe(12.5);
+    expect(summary.billed_cost).toBe(1);
+  });
+
+  it("keeps mixed currencies separate instead of adding them", async () => {
+    const { runtime } = createTestRuntime((call) => {
+      if (call.url.includes("/dx/charging/history")) {
+        return jsonResponse({
+          response: {
+            data: [
+              fleetHistoryRecord({ sessionId: 41, usageBase: 10, totalDue: 4, currencyCode: "USD" }),
+              fleetHistoryRecord({ sessionId: 42, usageBase: 12, totalDue: 5, currencyCode: "EUR" }),
+            ],
+            totalResults: 2,
+          },
+        });
+      }
+      return cachedFleetHandler(call);
+    });
+    const summary = (await getChargingSummary(runtime, { vin: VIN })) as Summary;
     expect(summary.total_kwh).toBe(22);
     expect(summary.billed_cost).toBeNull();
     expect(summary.estimated_cost).toBeNull();
@@ -141,62 +139,204 @@ describe("get_charging_summary field mapping", () => {
     expect(summary.billed_by_currency).toEqual({ USD: 4, EUR: 5 });
   });
 
-  it("pages past the first 50 charging-history rows", async () => {
+  it("pages all 161 charging-history rows without duplicate pages", async () => {
     const { runtime, calls } = createTestRuntime((call) => {
       if (call.url.includes("/dx/charging/history")) {
-        const pageNo = Number(new URL(call.url).searchParams.get("pageNo") ?? "1");
-        if (pageNo === 1) {
-          return jsonResponse({
-            response: {
-              data: Array.from({ length: 50 }, (_, index) => ({
-                vin: VIN,
-                sessionId: index + 1,
-                chargingPackage: { energyApplied: 1 },
-                fees: [{ feeType: "CHARGING", totalDue: 0.5, currencyCode: "USD", uom: "kWh", usageBase: 1 }],
-              })),
-              totalResults: 52,
-              hasMoreData: true,
-            },
-          });
-        }
+        const url = new URL(call.url);
+        const pageNo = Number(url.searchParams.get("pageNo") ?? "0");
+        const pageSize = Number(url.searchParams.get("pageSize") ?? "0");
+        expect(pageNo).toBeGreaterThanOrEqual(1);
+        expect(pageSize).toBe(50);
+        expect(url.searchParams.get("vin")).toBe(VIN);
+        const start = (pageNo - 1) * 50;
+        const count = Math.max(0, Math.min(50, 161 - start));
         return jsonResponse({
           response: {
-            data: [
-              {
-                vin: VIN,
-                sessionId: 51,
-                chargingPackage: { energyApplied: 2 },
-                fees: [{ feeType: "CHARGING", totalDue: 1, currencyCode: "USD", uom: "kWh", usageBase: 2 }],
-              },
-              {
-                vin: VIN,
-                sessionId: 52,
-                chargingPackage: { energyApplied: 3 },
-                fees: [{ feeType: "CHARGING", totalDue: 1.5, currencyCode: "USD", uom: "kWh", usageBase: 3 }],
-              },
-            ],
-            totalResults: 52,
-            hasMoreData: false,
+            data: Array.from({ length: count }, (_, index) =>
+              fleetHistoryRecord({
+                sessionId: start + index + 1,
+                usageBase: 1,
+                totalDue: 0.1,
+              }),
+            ),
+            totalResults: 161,
           },
         });
       }
       return cachedFleetHandler(call);
     });
-    const summary = (await getChargingSummary(runtime, { vin: VIN })) as {
-      session_count: number;
-      total_kwh: number;
-      billed_cost: number | null;
-      pages_fetched: number;
-      truncated: boolean;
-    };
-    expect(summary.session_count).toBe(52);
-    expect(summary.total_kwh).toBe(55);
-    expect(summary.billed_cost).toBe(27.5);
-    expect(summary.pages_fetched).toBe(2);
+    const summary = (await getChargingSummary(runtime, { vin: VIN })) as Summary;
+    const historyCalls = calls.filter((call) => call.url.includes("/dx/charging/history"));
+    const pageNos = historyCalls.map((call) => Number(new URL(call.url).searchParams.get("pageNo")));
+    expect(summary.session_count).toBe(161);
+    expect(summary.total_kwh).toBe(161);
+    expect(summary.billed_cost).toBe(16.1);
+    expect(summary.pages_fetched).toBe(4);
+    expect(summary.total_results).toBe(161);
     expect(summary.truncated).toBe(false);
-    expect(calls.filter((call) => call.url.includes("/dx/charging/history")).length).toBe(2);
+    expect(pageNos).toEqual([1, 2, 3, 4]);
+    expect(new Set(pageNos).size).toBe(4);
+    expect(historyCalls).toHaveLength(4);
+    expect(calls.some((call) => billedPath(call.url))).toBe(false);
+    expect(Buffer.byteLength(JSON.stringify(summary))).toBeLessThan(2_000);
+  });
+
+  it("keeps paging when the API returns fewer rows than the requested page size", async () => {
+    const { runtime, calls } = createTestRuntime((call) => {
+      if (call.url.includes("/dx/charging/history")) {
+        const pageNo = Number(new URL(call.url).searchParams.get("pageNo") ?? "0");
+        const start = (pageNo - 1) * 25;
+        const count = Math.max(0, Math.min(25, 60 - start));
+        return jsonResponse({
+          response: {
+            data: Array.from({ length: count }, (_, index) =>
+              fleetHistoryRecord({ sessionId: start + index + 1, usageBase: 1, totalDue: 0.2 }),
+            ),
+            totalResults: 60,
+          },
+        });
+      }
+      return cachedFleetHandler(call);
+    });
+    const summary = (await getChargingSummary(runtime, { vin: VIN })) as Summary;
+    expect(summary.session_count).toBe(60);
+    expect(summary.pages_fetched).toBe(3);
+    expect(calls.filter((call) => call.url.includes("/dx/charging/history"))).toHaveLength(3);
+  });
+
+  it("stops when a later page repeats earlier sessions", async () => {
+    const { runtime, calls } = createTestRuntime((call) => {
+      if (call.url.includes("/dx/charging/history")) {
+        return jsonResponse({
+          response: {
+            data: Array.from({ length: 50 }, (_, index) =>
+              fleetHistoryRecord({ sessionId: index + 1, usageBase: 1, totalDue: 0.1 }),
+            ),
+            totalResults: 161,
+          },
+        });
+      }
+      return cachedFleetHandler(call);
+    });
+    const summary = (await getChargingSummary(runtime, { vin: VIN })) as Summary;
+    expect(summary.session_count).toBe(50);
+    expect(summary.pages_fetched).toBe(2);
+    expect(summary.truncated).toBe(true);
+    expect(calls.filter((call) => call.url.includes("/dx/charging/history"))).toHaveLength(2);
+  });
+
+  it("drops charging-history rows for a different or disallowed VIN", async () => {
+    const { runtime } = createTestRuntime(
+      (call) => {
+        if (call.url.includes("/dx/charging/history")) {
+          return jsonResponse({
+            response: {
+              data: [
+                fleetHistoryRecord({ sessionId: 51, usageBase: 5, totalDue: 2 }),
+                fleetHistoryRecord({ sessionId: 52, usageBase: 9, totalDue: 4, vin: OTHER_VIN }),
+              ],
+              totalResults: 2,
+            },
+          });
+        }
+        return cachedFleetHandler(call);
+      },
+      { TESLA_ALLOWED_VINS: VIN },
+    );
+    const summary = (await getChargingSummary(runtime, { vin: VIN })) as Summary;
+    expect(summary.session_count).toBe(1);
+    expect(summary.total_kwh).toBe(5);
+    expect(summary.billed_cost).toBe(2);
   });
 });
+
+interface Summary {
+  session_count: number;
+  total_kwh: number;
+  billed_cost: number | null;
+  estimated_cost: number | null;
+  currency: string | null;
+  billed_by_currency: Record<string, number> | null;
+  net_by_currency: Record<string, number> | null;
+  pages_fetched: number;
+  total_results: number | null;
+  truncated: boolean;
+  woke_vehicle: boolean;
+}
+
+function fleetHistoryRecord(input: {
+  sessionId: number;
+  usageBase: number;
+  totalDue: number;
+  usageTier1?: number | null;
+  currencyCode?: string;
+  vin?: string;
+  netDue?: number | null;
+  extraFees?: Array<Record<string, unknown>>;
+}): Record<string, unknown> {
+  return {
+    sessionId: input.sessionId,
+    vin: input.vin ?? VIN,
+    siteLocationName: "Example Supercharger",
+    chargeStartDateTime: "2026-01-01T00:00:00Z",
+    chargeStopDateTime: "2026-01-01T00:30:00Z",
+    unlatchDateTime: "2026-01-01T00:31:00Z",
+    countryCode: "US",
+    billingType: "IMMEDIATE",
+    vehicleMakeType: "TESLA",
+    invoices: [],
+    fees: [
+      chargingFee({
+        usageBase: input.usageBase,
+        usageTier1: input.usageTier1,
+        totalDue: input.totalDue,
+        currencyCode: input.currencyCode,
+        netDue: input.netDue,
+        uom: "KWH",
+      }),
+      ...(input.extraFees ?? []),
+    ],
+  };
+}
+
+function chargingFee(input: {
+  usageBase: number;
+  totalDue: number;
+  usageTier1?: number | null;
+  currencyCode?: string;
+  netDue?: number | null;
+  uom?: string;
+}): Record<string, unknown> {
+  return {
+    feeType: "CHARGING",
+    currencyCode: input.currencyCode ?? "USD",
+    pricingType: "PAYMENT",
+    uom: input.uom ?? "kwh",
+    rateBase: 0.49,
+    rateTier1: null,
+    rateTier2: null,
+    rateTier3: null,
+    rateTier4: null,
+    usageBase: input.usageBase,
+    usageTier1: input.usageTier1 ?? null,
+    usageTier2: null,
+    usageTier3: null,
+    usageTier4: null,
+    totalBase: input.totalDue,
+    totalTier1: null,
+    totalTier2: null,
+    totalTier3: null,
+    totalTier4: null,
+    totalDue: input.totalDue,
+    netDue: input.netDue ?? null,
+    isPaid: true,
+    status: "PAID",
+  };
+}
+
+function billedPath(url: string): boolean {
+  return url.endsWith("/wake_up") || url.includes("/command/") || (url.includes("/vehicle_data") && !url.includes("cached"));
+}
 
 function cachedFleetHandler(call: MockCall): Response {
   if (call.url.includes("/vehicle_data_cached")) {

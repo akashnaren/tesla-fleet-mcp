@@ -113,7 +113,14 @@ function filterArrayItem(item: unknown, allowlist: VehicleAllowlist, mode: Allow
     return filterValue(record, allowlist, "profile", false, undefined);
   }
   if ((mode === "charging" || mode === "account") && !positivelyMatched(record, allowlist)) {
-    return DROP;
+    if (
+      mode === "account" ||
+      hasVehicleIdentity(record) ||
+      isVehicleScopedRecord(record) ||
+      objectLooksLikeUnidentifiedVehicleRecord(record)
+    ) {
+      return DROP;
+    }
   }
   if (shouldDropRecord(record, allowlist, mode)) {
     return DROP;
