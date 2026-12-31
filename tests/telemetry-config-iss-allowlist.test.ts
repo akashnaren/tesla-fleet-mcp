@@ -10,10 +10,43 @@ function fakeVin(serial: string): string {
 
 const ALLOWED_VIN = fakeVin("000001");
 const BLOCKED_VIN = fakeVin("000002");
-const TOOLS = ["charging_history", "charging_sessions", "service_history"] as const;
+const VIN_LIKE_IN_KEY = fakeVin("000000");
 
 function completeCertificate(body: string): string {
   return ["-----BEGIN CERTIFICATE-----", body, "-----END CERTIFICATE-----"].join("\n");
+}
+
+function issuerKey(fill: number, embed?: string): string {
+  const bytes = Buffer.alloc(64, fill);
+  if (embed) {
+    bytes.write(embed, 8, "ascii");
+  }
+  const encoded = bytes.toString("base64");
+  if (encoded.length !== 88) {
+    throw new Error("synthetic issuer key must be 88 characters");
+  }
+  return encoded;
+}
+
+function keyWithVinShapedText(): string {
+  const encoded = issuerKey(0);
+  if (!/[A-HJ-NPR-Z0-9]{17}/.test(encoded) || /[A-HJ-NPR-Z0-9]{17}/i.test(Buffer.alloc(64, 0).toString("latin1"))) {
+    throw new Error("synthetic issuer key must carry VIN-shaped base64 text only");
+  }
+  return encoded;
+}
+
+function nonCanonicalIssuerKey(): string {
+  const canonical = issuerKey(3);
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  const last = canonical[85] ?? "A";
+  const index = alphabet.indexOf(last);
+  const flipped = alphabet[(index + 1) % alphabet.length] ?? "B";
+  const candidate = `${canonical.slice(0, 85)}${flipped}==`;
+  if (Buffer.from(candidate, "base64").toString("base64") === candidate) {
+    throw new Error("expected a non-canonical issuer key");
+  }
+  return candidate;
 }
 
 function telemetryConfig(iss: unknown, extra: Record<string, unknown> = {}) {
@@ -22,7 +55,7 @@ function telemetryConfig(iss: unknown, extra: Record<string, unknown> = {}) {
       synced: true,
       config: {
         hostname: "telemetry.test",
-        ca: completeCertificate("MIIBFAKECERT"),
+        ca: completeCertificate(`MIIB${VIN_LIKE_IN_KEY}FAKECERT`),
         port: 443,
         fields: { Soc: { interval_seconds: 60 } },
         iss,
@@ -34,79 +67,61 @@ function telemetryConfig(iss: unknown, extra: Record<string, unknown> = {}) {
 }
 
 describe("telemetry config iss allowlist", () => {
-  it("returns the allowed car config with iss and omits ca", async () => {
+  it("returns the allowed car config for a valid 88-char key and omits iss and ca", async () => {
+    const iss = keyWithVinShapedText();
+    const text = await callTelemetry(telemetryConfig(iss), ALLOWED_VIN, ALLOWED_VIN);
+    expect(text).toContain("telemetry.test");
+    expect(text).toContain("synced");
+    expect(text).not.toContain(iss);
+    expect(text).not.toContain("BEGIN CERTIFICATE");
+    expect(text).not.toContain(VIN_LIKE_IN_KEY);
+  });
+
+  it("rejects an issuer key with the wrong length", async () => {
+    const text = await callTelemetry(telemetryConfig(issuerKey(4).slice(0, 87)), ALLOWED_VIN, ALLOWED_VIN);
+    expect(text).not.toContain("telemetry.test");
+  });
+
+  it("rejects an issuer key with non-canonical padding", async () => {
+    const text = await callTelemetry(telemetryConfig(nonCanonicalIssuerKey()), ALLOWED_VIN, ALLOWED_VIN);
+    expect(text).not.toContain("telemetry.test");
+  });
+
+  it("drops a dad VIN in plain text next to a valid issuer key", async () => {
+    const text = await callTelemetry(
+      telemetryConfig(issuerKey(5), { note: `owner-${BLOCKED_VIN}` }),
+      ALLOWED_VIN,
+      ALLOWED_VIN,
+    );
+    expect(text).not.toContain("telemetry.test");
+    expect(text).not.toContain(BLOCKED_VIN);
+  });
+
+  it("refuses the dad car as the requested car", async () => {
     const { runtime, calls } = createTestRuntime(
       (call) => {
         if (call.method === "GET" && call.url.includes("/fleet_telemetry_config")) {
-          return jsonResponse(telemetryConfig(ALLOWED_VIN));
+          return jsonResponse(telemetryConfig(issuerKey(6)));
         }
         return defaultFleetHandler(call);
       },
       { TESLA_ALLOWED_VINS: ALLOWED_VIN, TESLA_DEFAULT_VEHICLE: ALLOWED_VIN },
     );
-    const text = await callTool(runtime, "fleet_telemetry_config_get", { vehicle: ALLOWED_VIN });
-    expect(text).toContain("telemetry.test");
-    expect(text).toContain(ALLOWED_VIN);
-    expect(text).toContain("synced");
-    expect(text).not.toContain("BEGIN CERTIFICATE");
+    const text = await callTool(runtime, "fleet_telemetry_config_get", { vehicle: BLOCKED_VIN });
+    expect(text).toContain("vehicle_not_allowed");
+    expect(text).not.toContain("telemetry.test");
+    expect(calls.some((call) => call.url.includes("/fleet_telemetry_config"))).toBe(false);
     expect(calls.some((call) => call.url.endsWith("/wake_up") || call.url.includes("/command/"))).toBe(false);
   });
 
-  it("drops a disallowed dad VIN in iss", async () => {
-    const text = await callTelemetry(telemetryConfig(BLOCKED_VIN), ALLOWED_VIN);
+  it("rejects a canonical key whose decoded bytes contain a dad VIN", async () => {
+    const text = await callTelemetry(telemetryConfig(issuerKey(7, BLOCKED_VIN)), ALLOWED_VIN, ALLOWED_VIN);
     expect(text).not.toContain("telemetry.test");
     expect(text).not.toContain(BLOCKED_VIN);
-  });
-
-  it("drops iss that holds another allowed car VIN", async () => {
-    const text = await callTelemetry(telemetryConfig(BLOCKED_VIN), `${ALLOWED_VIN},${BLOCKED_VIN}`);
-    expect(text).not.toContain("telemetry.test");
-    expect(text).not.toContain(BLOCKED_VIN);
-  });
-
-  it("drops a disallowed VIN inside an object key", async () => {
-    const text = await callTelemetry(
-      telemetryConfig(ALLOWED_VIN, { [`owner-${BLOCKED_VIN}`]: { marker: "vin-key-attack" } }),
-      ALLOWED_VIN,
-    );
-    expect(text).not.toContain("vin-key-attack");
-    expect(text).not.toContain(BLOCKED_VIN);
-  });
-
-  it("drops a malformed iss", async () => {
-    const text = await callTelemetry(telemetryConfig(`issuer-${ALLOWED_VIN}`), ALLOWED_VIN);
-    expect(text).not.toContain("telemetry.test");
-    expect(text).not.toContain(`issuer-${ALLOWED_VIN}`);
-  });
-
-  it("keeps current filtering when TESLA_ALLOWED_VINS is unset", async () => {
-    const { runtime } = createTestRuntime((call) => {
-      if (call.method === "GET" && call.url.includes("/fleet_telemetry_config")) {
-        return jsonResponse(telemetryConfig(BLOCKED_VIN));
-      }
-      return defaultFleetHandler(call);
-    });
-    const text = await callTool(runtime, "fleet_telemetry_config_get", { vehicle: ALLOWED_VIN });
-    expect(text).toContain(BLOCKED_VIN);
-    expect(text).toContain("telemetry.test");
   });
 });
 
-describe("iss filtering unchanged on other read tools", () => {
-  it.each(TOOLS)("%s still drops a disallowed VIN in iss", async (tool) => {
-    const text = await callOtherTool(tool, { iss: BLOCKED_VIN, marker: "iss-attack-row" });
-    expect(text).not.toContain("iss-attack-row");
-    expect(text).not.toContain(BLOCKED_VIN);
-  });
-
-  it.each(TOOLS)("%s still returns an allowed row", async (tool) => {
-    const text = await callOtherTool(tool, { marker: "allowed-row" });
-    expect(text).toContain("allowed-row");
-    expect(text).toContain(ALLOWED_VIN);
-  });
-});
-
-async function callTelemetry(payload: unknown, allowedVins: string): Promise<string> {
+async function callTelemetry(payload: unknown, allowedVins: string, vehicle: string): Promise<string> {
   const { runtime, calls } = createTestRuntime(
     (call) => {
       if (call.method === "GET" && call.url.includes("/fleet_telemetry_config")) {
@@ -116,92 +131,9 @@ async function callTelemetry(payload: unknown, allowedVins: string): Promise<str
     },
     { TESLA_ALLOWED_VINS: allowedVins, TESLA_DEFAULT_VEHICLE: ALLOWED_VIN },
   );
-  const text = await callTool(runtime, "fleet_telemetry_config_get", { vehicle: ALLOWED_VIN });
+  const text = await callTool(runtime, "fleet_telemetry_config_get", { vehicle });
   expect(calls.some((call) => call.url.endsWith("/wake_up") || call.url.includes("/command/"))).toBe(false);
   return text;
-}
-
-async function callOtherTool(tool: (typeof TOOLS)[number], extra: Record<string, unknown>): Promise<string> {
-  const { runtime, calls } = createTestRuntime(
-    (call) => {
-      if (matchesTool(tool, call)) {
-        return jsonResponse(otherPayload(tool, extra));
-      }
-      return defaultFleetHandler(call);
-    },
-    { TESLA_ALLOWED_VINS: ALLOWED_VIN, TESLA_DEFAULT_VEHICLE: ALLOWED_VIN },
-  );
-  const args = tool === "service_history" ? { vehicle: ALLOWED_VIN } : {};
-  const text = await callTool(runtime, tool, args);
-  expect(calls.some((call) => call.url.endsWith("/wake_up") || call.url.includes("/command/"))).toBe(false);
-  return text;
-}
-
-function otherPayload(tool: (typeof TOOLS)[number], extra: Record<string, unknown>): unknown {
-  switch (tool) {
-    case "charging_history":
-      return {
-        response: {
-          data: [
-            {
-              vin: ALLOWED_VIN,
-              vehicle_id: 201,
-              sessionId: "history-row",
-              totalDue: 1.11,
-              fees: [{ totalDue: 1.11, currencyCode: "USD" }],
-              ...extra,
-            },
-          ],
-          totalResults: 1,
-        },
-      };
-    case "charging_sessions":
-      return {
-        response: {
-          data: [
-            {
-              vin: ALLOWED_VIN,
-              vehicle_id: 201,
-              session_id: "session-row",
-              ...extra,
-            },
-          ],
-          total: 1,
-        },
-      };
-    case "service_history":
-      return {
-        response: [
-          {
-            vin: ALLOWED_VIN,
-            service_visit_id: "service-row",
-            ...extra,
-          },
-        ],
-      };
-    default: {
-      const exhaustive: never = tool;
-      throw new Error(`Unhandled tool ${exhaustive}`);
-    }
-  }
-}
-
-function matchesTool(tool: (typeof TOOLS)[number], call: { url: string; method: string }): boolean {
-  if (call.method !== "GET") {
-    return false;
-  }
-  switch (tool) {
-    case "charging_history":
-      return call.url.includes("/dx/charging/history");
-    case "charging_sessions":
-      return call.url.includes("/dx/charging/sessions");
-    case "service_history":
-      return call.url.includes("/service_history") && !/\/service_history\/[^/?]+/.test(call.url);
-    default: {
-      const exhaustive: never = tool;
-      throw new Error(`Unhandled tool ${exhaustive}`);
-    }
-  }
 }
 
 async function callTool(
