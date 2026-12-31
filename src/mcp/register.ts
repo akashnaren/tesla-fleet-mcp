@@ -13,7 +13,8 @@ import { assertSafeToExecute, safetyLevelFor } from "../safety.js";
 import { telemetryStopStatus } from "../telemetry-budget.js";
 import { telemetryMqttStatus } from "../telemetry-mqtt.js";
 import { AppError } from "../types.js";
-import { applyTelemetryConfigIssPolicy } from "../vehicle-allowlist.js";
+import { appendTelemetryFilterReasons } from "../telemetry-filter-log.js";
+import { applyTelemetryConfigIssPolicy, runWithTelemetryFilterReasons } from "../vehicle-allowlist.js";
 import { assertVin } from "../vehicle-selector.js";
 import { registerAccountWriteTools } from "./account-tools.js";
 import { executeVehicleCommand } from "./command-exec.js";
@@ -814,16 +815,20 @@ function vehicleGet(
           `/api/1/vehicles/${encodeURIComponent(selected.vin)}/${suffix}`,
           params as Record<string, string | number | boolean | undefined>,
         );
-        const prepared =
-          name === "fleet_telemetry_config_get"
-            ? applyTelemetryConfigIssPolicy(raw, selected.vin, runtime.config.allowedVins)
-            : raw;
-        return jsonResult(
-          await runtime.client.restrictToAllowedVehicles(
-            prepared,
-            name === "fleet_telemetry_config_get" ? "telemetry_config" : "default",
-          ),
-        );
+        if (name !== "fleet_telemetry_config_get") {
+          return jsonResult(await runtime.client.restrictToAllowedVehicles(raw, "default"));
+        }
+        const reasons: string[] = [];
+        const filtered = await runWithTelemetryFilterReasons(reasons, async () => {
+          const prepared = applyTelemetryConfigIssPolicy(raw, selected.vin, runtime.config.allowedVins);
+          return runtime.client.restrictToAllowedVehicles(prepared, "telemetry_config");
+        });
+        try {
+          await appendTelemetryFilterReasons(runtime.config.telemetryFilterLogFile, reasons);
+        } catch {
+          // The filtered read still returns if the reason log cannot be written.
+        }
+        return jsonResult(filtered);
       } catch (error) {
         return errorResult(error);
       }
