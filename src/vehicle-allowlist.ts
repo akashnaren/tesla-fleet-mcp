@@ -1,5 +1,17 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { logError } from "./logger.js";
+import { TELEMETRY_FIELD_NAMES } from "./telemetry-field-names.js";
 import type { VehicleSummary } from "./types.js";
+
+const telemetryFilterReasons = new AsyncLocalStorage<string[]>();
+
+export function runWithTelemetryFilterReasons<T>(reasons: string[], fn: () => T): T {
+  return telemetryFilterReasons.run(reasons, fn);
+}
+
+function noteTelemetryFilterReason(reason: string): void {
+  telemetryFilterReasons.getStore()?.push(reason);
+}
 
 const VIN_PATTERN = /^[A-HJ-NPR-Z0-9]{17}$/i;
 const VIN_IN_TEXT = /[A-HJ-NPR-Z0-9]{17}/gi;
@@ -55,12 +67,34 @@ export function filterAllowlistedData(
 ): unknown {
   const input = mode === "telemetry_config" ? omitTelemetryConfigCertificate(data) : data;
   const filterMode = mode === "telemetry_config" ? "default" : mode;
-  const filtered = filterValue(input, allowlist, filterMode, true, undefined, false);
+  const filtered = filterValue(input, allowlist, filterMode, true, undefined, false, mode === "telemetry_config");
   const result = filtered === DROP ? null : filtered;
+  if (mode === "telemetry_config" && telemetryConfigBlank(result)) {
+    noteTelemetryFilterReason("config_blank");
+  }
   if (filterMode === "charging" && result && typeof result === "object") {
     rewriteChargingTotals(result);
   }
   return result;
+}
+
+function telemetryConfigBlank(result: unknown): boolean {
+  if (result == null) {
+    return true;
+  }
+  if (!result || typeof result !== "object" || Array.isArray(result)) {
+    return false;
+  }
+  const root = result as Record<string, unknown>;
+  if (Object.keys(root).length === 0) {
+    return true;
+  }
+  const response = root.response;
+  if (!response || typeof response !== "object" || Array.isArray(response)) {
+    return false;
+  }
+  const config = (response as Record<string, unknown>).config;
+  return Boolean(config && typeof config === "object" && !Array.isArray(config) && Object.keys(config).length === 0);
 }
 
 const TELEMETRY_ISS_BASE64 = /^[A-Za-z0-9+/]{87}=$/;
@@ -107,6 +141,9 @@ export function applyTelemetryConfigIssPolicy(
   const reason = telemetryIssuerKeyRejectReason(configRecord.iss, allowedVins);
   if (reason) {
     logError(`Telemetry config iss omitted: ${reason}`);
+    noteTelemetryFilterReason(reason);
+  } else {
+    noteTelemetryFilterReason("iss_omitted");
   }
   const { iss: _omittedIss, ...configWithoutIss } = configRecord;
   return {
@@ -168,6 +205,7 @@ function omitTelemetryConfigCertificate(data: unknown): unknown {
   if (typeof configRecord.ca !== "string" || !isCompleteCertificatePem(configRecord.ca)) {
     return data;
   }
+  noteTelemetryFilterReason("ca_omitted");
   const { ca: _omittedCa, ...configWithoutCa } = configRecord;
   return {
     ...root,
@@ -189,14 +227,21 @@ function filterValue(
   topLevel: boolean,
   parentKey: string | undefined,
   insideMatchedChargingRecord: boolean,
+  telemetryConfig: boolean,
 ): unknown {
   if (typeof value === "string") {
-    return stringHasDisallowedVin(value, allowlist) ? DROP : value;
+    if (stringHasDisallowedVin(value, allowlist)) {
+      if (telemetryConfig) {
+        noteTelemetryFilterReason("string_dropped_disallowed_vin");
+      }
+      return DROP;
+    }
+    return value;
   }
   if (Array.isArray(value)) {
     const itemMode = parentKey && VEHICLE_ARRAY_KEYS.has(normalizeKey(parentKey)) ? "account" : mode;
     return value
-      .map((item) => filterArrayItem(item, allowlist, itemMode, parentKey, insideMatchedChargingRecord))
+      .map((item) => filterArrayItem(item, allowlist, itemMode, parentKey, insideMatchedChargingRecord, telemetryConfig))
       .filter((item) => item !== DROP);
   }
   if (!value || typeof value !== "object") {
@@ -220,7 +265,10 @@ function filterValue(
   ) {
     return DROP;
   }
-  if (!topLevel && shouldDropRecord(record, allowlist, mode, insideMatchedChargingRecord)) {
+  if (!topLevel && shouldDropRecord(record, allowlist, mode, insideMatchedChargingRecord, telemetryConfig)) {
+    if (telemetryConfig && referencesDisallowedVin(record, allowlist, true)) {
+      noteTelemetryFilterReason("record_dropped_disallowed_vin");
+    }
     return DROP;
   }
 
@@ -228,10 +276,13 @@ function filterValue(
     mode === "charging" && (insideMatchedChargingRecord || chargingRecordAllowed(record, allowlist));
   const next: Record<string, unknown> = {};
   for (const [key, child] of Object.entries(record)) {
-    if (keyHasDisallowedVin(key, allowlist)) {
+    if (keyHasDisallowedVin(key, allowlist, telemetryConfig)) {
+      if (telemetryConfig) {
+        noteTelemetryFilterReason("key_skipped_disallowed_vin");
+      }
       continue;
     }
-    const filtered = filterValue(child, allowlist, mode, false, key, nextInsideMatched);
+    const filtered = filterValue(child, allowlist, mode, false, key, nextInsideMatched, telemetryConfig);
     if (filtered !== DROP) {
       next[key] = filtered;
     }
@@ -248,6 +299,7 @@ function filterArrayItem(
   mode: AllowlistFilterMode,
   parentKey: string | undefined,
   insideMatchedChargingRecord: boolean,
+  telemetryConfig: boolean,
 ): unknown {
   if (!item || typeof item !== "object" || Array.isArray(item)) {
     if (
@@ -259,19 +311,19 @@ function filterArrayItem(
     ) {
       return DROP;
     }
-    return filterValue(item, allowlist, mode, false, undefined, insideMatchedChargingRecord);
+    return filterValue(item, allowlist, mode, false, undefined, insideMatchedChargingRecord, telemetryConfig);
   }
   const record = item as Record<string, unknown>;
   if (mode === "products" && isEnergySiteRecord(record) && !hasVehicleIdentity(record)) {
     return referencesDisallowedVin(record, allowlist)
       ? DROP
-      : filterValue(record, allowlist, "default", false, undefined, false);
+      : filterValue(record, allowlist, "default", false, undefined, false, telemetryConfig);
   }
   if (mode === "profile") {
     if (isVehicleRecord(record) && !positivelyMatched(record, allowlist)) {
       return DROP;
     }
-    return filterValue(record, allowlist, "profile", false, undefined, false);
+    return filterValue(record, allowlist, "profile", false, undefined, false, telemetryConfig);
   }
   if (mode === "charging") {
     if (chargingSubtreeDisallowed(record, allowlist)) {
@@ -287,15 +339,16 @@ function filterArrayItem(
       false,
       undefined,
       insideMatchedChargingRecord || chargingRecordAllowed(record, allowlist),
+      telemetryConfig,
     );
   }
   if (mode === "account" && !positivelyMatched(record, allowlist)) {
     return DROP;
   }
-  if (shouldDropRecord(record, allowlist, mode, false)) {
+  if (shouldDropRecord(record, allowlist, mode, false, telemetryConfig)) {
     return DROP;
   }
-  return filterValue(record, allowlist, mode === "products" ? "default" : mode, false, undefined, false);
+  return filterValue(record, allowlist, mode === "products" ? "default" : mode, false, undefined, false, telemetryConfig);
 }
 
 function shouldDropBareChargingTopLevel(record: Record<string, unknown>, allowlist: VehicleAllowlist): boolean {
@@ -387,6 +440,7 @@ function shouldDropRecord(
   allowlist: VehicleAllowlist,
   mode: AllowlistFilterMode,
   insideMatchedChargingRecord: boolean,
+  telemetryConfig: boolean,
 ): boolean {
   if (mode === "profile") {
     if (isVehicleRecord(record) && !positivelyMatched(record, allowlist)) {
@@ -397,7 +451,7 @@ function shouldDropRecord(
     }
     return false;
   }
-  if (mode !== "charging" && referencesDisallowedVin(record, allowlist)) {
+  if (mode !== "charging" && referencesDisallowedVin(record, allowlist, telemetryConfig)) {
     return true;
   }
   if (mode === "charging") {
@@ -568,11 +622,11 @@ function objectLooksLikeUnidentifiedVehicleRecord(record: Record<string, unknown
   );
 }
 
-function referencesDisallowedVin(value: unknown, allowlist: VehicleAllowlist): boolean {
-  return collectRecordVins(value).some((vin) => !allowlist.vins.has(vin));
+function referencesDisallowedVin(value: unknown, allowlist: VehicleAllowlist, telemetryConfig = false): boolean {
+  return collectRecordVins(value, undefined, telemetryConfig).some((vin) => !allowlist.vins.has(vin));
 }
 
-function collectRecordVins(value: unknown, keyHint?: string): string[] {
+function collectRecordVins(value: unknown, keyHint?: string, telemetryConfig = false): string[] {
   if (typeof value === "string") {
     const found = vinsInText(value);
     if (keyHint && isVinKey(keyHint) && value.trim()) {
@@ -585,8 +639,10 @@ function collectRecordVins(value: unknown, keyHint?: string): string[] {
   }
   const found: string[] = [];
   for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
-    found.push(...vinsInText(key));
-    found.push(...collectRecordVins(child, key));
+    if (!(telemetryConfig && TELEMETRY_FIELD_NAMES.has(key))) {
+      found.push(...vinsInText(key));
+    }
+    found.push(...collectRecordVins(child, key, telemetryConfig));
   }
   return found;
 }
@@ -595,7 +651,10 @@ function stringHasDisallowedVin(value: string, allowlist: VehicleAllowlist): boo
   return vinsInText(value).some((vin) => !allowlist.vins.has(vin));
 }
 
-function keyHasDisallowedVin(key: string, allowlist: VehicleAllowlist): boolean {
+function keyHasDisallowedVin(key: string, allowlist: VehicleAllowlist, telemetryConfig = false): boolean {
+  if (telemetryConfig && TELEMETRY_FIELD_NAMES.has(key)) {
+    return false;
+  }
   return vinsInText(key).some((vin) => !allowlist.vins.has(vin));
 }
 

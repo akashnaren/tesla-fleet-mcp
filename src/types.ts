@@ -71,6 +71,7 @@ export interface AppConfig {
   snapshotWebhookVehicles: string[] | undefined;
   snapshotFile: string | undefined;
   auditFile: string | undefined;
+  telemetryFilterLogFile: string | undefined;
   callLogFile: string | undefined;
   allowedVins: string[] | undefined;
   vehicleNicknames: Record<string, string> | undefined;

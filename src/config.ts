@@ -101,6 +101,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     snapshotWebhookVehicles: parseWebhookVehicles(env.TESLA_SNAPSHOT_WEBHOOK_VEHICLES),
     snapshotFile: sidecarFileFromEnv(env, "TESLA_SNAPSHOT_FILE", "snapshots.json"),
     auditFile: sidecarFileFromEnv(env, "TESLA_AUDIT_FILE", "command-audit.jsonl"),
+    telemetryFilterLogFile: telemetryFilterLogFromEnv(env),
     callLogFile: sidecarFileFromEnv(env, "TESLA_CALL_LOG_FILE", "call-friction.sqlite"),
     allowedVins: parseAllowedVins(env.TESLA_ALLOWED_VINS),
     vehicleNicknames: parseNicknames(env.TESLA_VEHICLE_NICKNAMES),
@@ -190,6 +191,14 @@ export function parseWebhookVehicles(value: string | undefined): string[] | unde
 
 function usageFileFromEnv(env: NodeJS.ProcessEnv): string | undefined {
   return sidecarFileFromEnv(env, "TESLA_USAGE_FILE", "usage.json");
+}
+
+function telemetryFilterLogFromEnv(env: NodeJS.ProcessEnv): string | undefined {
+  const auditFile = sidecarFileFromEnv(env, "TESLA_AUDIT_FILE", "command-audit.jsonl");
+  if (!auditFile) {
+    return undefined;
+  }
+  return join(dirname(auditFile), "telemetry-filter.jsonl");
 }
 
 function sidecarFileFromEnv(env: NodeJS.ProcessEnv, key: string, fallbackName: string): string | undefined {
