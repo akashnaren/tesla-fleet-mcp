@@ -22,12 +22,27 @@ export interface UsageSnapshot {
 }
 
 interface UsageFileShape {
-  days?: Record<string, Partial<UsageCounts>>;
-  months?: Record<string, Partial<UsageCounts>>;
+  schema?: number;
+  days?: Record<string, UsageCounts>;
+  months?: Record<string, UsageCounts>;
   live_reads?: Record<string, number>;
   client_live_reads?: Record<string, Record<string, number>>;
   live_read_fail_closed_day?: string;
 }
+
+interface PendingRelease {
+  day: string;
+  clientId?: string;
+}
+
+type ReloadKind = "missing" | "valid" | "migrated" | "recovered" | "corrupt";
+
+const USAGE_SCHEMA = 1;
+const DAY_KEY = /^\d{4}-\d{2}-\d{2}$/;
+const MONTH_KEY = /^\d{4}-\d{2}$/;
+const COUNT_KEYS = ["live_vehicle_data", "command", "wake", "total"] as const;
+const LEGACY_KEYS = ["days", "months", "live_reads", "client_live_reads"] as const;
+const MARKED_KEYS = ["schema", "days", "months", "live_reads", "client_live_reads", "live_read_fail_closed_day"] as const;
 
 const EMPTY_COUNTS: UsageCounts = {
   live_vehicle_data: 0,
@@ -49,7 +64,8 @@ export class UsageStore {
   private persistedLiveReads = new Map<string, number>();
   private persistedClientLiveReads = new Map<string, Map<string, number>>();
   private failClosedDay: string | undefined;
-  private pendingReleases: Array<string | undefined> = [];
+  private pendingReleases: PendingRelease[] = [];
+  private lastReload: ReloadKind = "missing";
 
   constructor(
     private readonly path: string | undefined,
@@ -108,16 +124,16 @@ export class UsageStore {
   }
 
   async releaseLiveRead(clientId?: string): Promise<void> {
+    const day = this.periodKeys().day;
     try {
-      await this.enqueue(() => this.withExclusive(() => this.releaseLiveReadOnce(clientId)));
+      await this.enqueue(() => this.withExclusive(() => this.releaseLiveReadOnce(day, clientId)));
     } catch {
-      this.pendingReleases.push(clientId);
+      this.pendingReleases.push({ day, clientId });
       this.writer.schedule();
     }
   }
 
-  private async releaseLiveReadOnce(clientId?: string): Promise<void> {
-    const day = this.periodKeys().day;
+  private async releaseLiveReadOnce(day: string, clientId?: string): Promise<void> {
     const current = this.liveReads.get(day) ?? 0;
     if (current <= 0) {
       return;
@@ -293,6 +309,14 @@ export class UsageStore {
     const previousLiveReads = new Map(this.persistedLiveReads);
     const previousClientLiveReads = cloneNestedNumberMap(this.persistedClientLiveReads);
     await this.reloadFromDisk();
+    if (this.lastReload === "migrated" || this.lastReload === "recovered" || this.lastReload === "corrupt") {
+      this.days = maxCountsMap(this.days, memoryDays);
+      this.months = maxCountsMap(this.months, memoryMonths);
+      this.liveReads = maxNumberMap(this.liveReads, memoryLiveReads);
+      this.clientLiveReads = maxNestedNumberMap(this.clientLiveReads, memoryClientLiveReads);
+      this.markPersisted();
+      return;
+    }
     this.persistedDays = cloneCountsMap(this.days);
     this.persistedMonths = cloneCountsMap(this.months);
     this.persistedLiveReads = new Map(this.liveReads);
@@ -306,13 +330,14 @@ export class UsageStore {
   private async applyPendingReleases(): Promise<void> {
     const pending = this.pendingReleases;
     this.pendingReleases = [];
-    for (const clientId of pending) {
-      await this.releaseLiveReadOnce(clientId);
+    for (const release of pending) {
+      await this.releaseLiveReadOnce(release.day, release.clientId);
     }
   }
 
   private async reloadFromDisk(): Promise<void> {
     if (!this.path) {
+      this.lastReload = "missing";
       return;
     }
     const day = this.periodKeys().day;
@@ -325,9 +350,11 @@ export class UsageStore {
           this.resetCounts();
         }
         this.clearFailClosedIfRolled(day);
+        this.lastReload = "missing";
         return;
       }
       this.failClosedDay = day;
+      this.lastReload = "corrupt";
       return;
     }
     const parsed = parseUsageFile(raw);
@@ -337,20 +364,26 @@ export class UsageStore {
       if (parsed.value.live_read_fail_closed_day === day) {
         this.failClosedDay = day;
       }
+      this.lastReload = parsed.migrated ? "migrated" : "valid";
       return;
     }
-    const salvaged = salvageLiveReads(raw);
+    const salvaged = salvageUsageFile(raw);
     if (salvaged) {
-      this.resetCounts();
-      this.liveReads = salvaged.liveReads;
-      this.clientLiveReads = salvaged.clientLiveReads;
-      this.failClosedDay = undefined;
+      this.applyParsed(salvaged.value);
+      this.clearFailClosedIfRolled(day);
+      if (salvaged.value.live_read_fail_closed_day === day) {
+        this.failClosedDay = day;
+      } else if (salvaged.blocked) {
+        this.failClosedDay = day;
+      }
+      this.lastReload = "recovered";
       return;
     }
     if (!this.loaded) {
       this.resetCounts();
     }
     this.failClosedDay = day;
+    this.lastReload = "corrupt";
   }
 
   private applyParsed(value: UsageFileShape): void {
@@ -391,6 +424,7 @@ export class UsageStore {
       return;
     }
     const payload: UsageFileShape = {
+      schema: USAGE_SCHEMA,
       days: Object.fromEntries(this.days),
       months: Object.fromEntries(this.months),
       live_reads: Object.fromEntries(this.liveReads),
@@ -419,104 +453,255 @@ export function tighteningCap(globalCap: number, clientCap: number | undefined):
   return Math.min(globalCap, clientCap);
 }
 
-function parseUsageFile(raw: string): { ok: true; value: UsageFileShape } | { ok: false } {
+function parseUsageFile(raw: string): { ok: true; value: UsageFileShape; migrated: boolean } | { ok: false } {
   try {
     const value = JSON.parse(raw) as unknown;
-    if (!isUsageFileShape(value)) {
-      return { ok: false };
+    if (isMarkedUsageFile(value)) {
+      return { ok: true, value, migrated: false };
     }
-    return { ok: true, value };
+    if (isLegacy44UsageFile(value)) {
+      return { ok: true, value, migrated: true };
+    }
+    return { ok: false };
   } catch {
     return { ok: false };
   }
 }
 
-function isUsageFileShape(value: unknown): value is UsageFileShape {
-  if (!value || typeof value !== "object" || Array.isArray(value)) {
+function isMarkedUsageFile(value: unknown): value is UsageFileShape {
+  if (!isPlainObject(value) || value.schema !== USAGE_SCHEMA) {
     return false;
   }
-  const record = value as Record<string, unknown>;
-  if (record.live_reads !== undefined && !isNumberRecord(record.live_reads)) {
+  if (!hasOnlyKeys(value, MARKED_KEYS)) {
     return false;
   }
-  if (record.client_live_reads !== undefined && !isNestedNumberRecord(record.client_live_reads)) {
+  return isCompleteUsageMaps(value, true);
+}
+
+function isLegacy44UsageFile(value: unknown): value is UsageFileShape {
+  if (!isPlainObject(value) || "schema" in value) {
     return false;
   }
-  if (record.days !== undefined && !isCountsRecord(record.days)) {
+  if (!hasExactKeys(value, LEGACY_KEYS)) {
     return false;
   }
-  if (record.months !== undefined && !isCountsRecord(record.months)) {
+  return isCompleteUsageMaps(value, false);
+}
+
+function isCompleteUsageMaps(value: Record<string, unknown>, marked: boolean): boolean {
+  if (!isCountsRecord(value.days, DAY_KEY) || !isCountsRecord(value.months, MONTH_KEY)) {
     return false;
   }
-  if (
-    record.live_read_fail_closed_day !== undefined &&
-    typeof record.live_read_fail_closed_day !== "string"
-  ) {
+  if (!isDayCountRecord(value.live_reads) || !isClientLiveReads(value.client_live_reads)) {
     return false;
+  }
+  if (value.live_read_fail_closed_day !== undefined) {
+    if (!marked || typeof value.live_read_fail_closed_day !== "string" || !DAY_KEY.test(value.live_read_fail_closed_day)) {
+      return false;
+    }
   }
   return true;
 }
 
-function isNumberRecord(value: unknown): value is Record<string, number> {
-  if (!value || typeof value !== "object" || Array.isArray(value)) {
-    return false;
-  }
-  return Object.values(value).every((item) => typeof item === "number" && Number.isFinite(item));
-}
-
-function isNestedNumberRecord(value: unknown): value is Record<string, Record<string, number>> {
-  if (!value || typeof value !== "object" || Array.isArray(value)) {
-    return false;
-  }
-  return Object.values(value).every((item) => isNumberRecord(item));
-}
-
-function isCountsRecord(value: unknown): boolean {
-  if (!value || typeof value !== "object" || Array.isArray(value)) {
-    return false;
-  }
-  return Object.values(value).every((item) => item !== null && typeof item === "object" && !Array.isArray(item));
-}
-
-function salvageLiveReads(raw: string):
-  | { liveReads: Map<string, number>; clientLiveReads: Map<string, Map<string, number>> }
-  | undefined {
-  const liveReads = salvageNumberMap(raw, "live_reads");
-  if (!liveReads) {
+function salvageUsageFile(raw: string): { value: UsageFileShape; blocked: boolean } | undefined {
+  const liveReads = extractJsonValue(raw, "live_reads");
+  if (!liveReads.found || !isDayCountRecord(liveReads.value)) {
     return undefined;
   }
+  const clientLiveReads = extractJsonValue(raw, "client_live_reads");
+  if (!clientLiveReads.found || !isClientLiveReads(clientLiveReads.value)) {
+    return { value: { live_reads: liveReads.value }, blocked: true };
+  }
+  const days = extractJsonValue(raw, "days");
+  const months = extractJsonValue(raw, "months");
+  const failClosed = extractJsonValue(raw, "live_read_fail_closed_day");
+  if (failClosed.found && (typeof failClosed.value !== "string" || !DAY_KEY.test(failClosed.value))) {
+    return { value: { live_reads: liveReads.value, client_live_reads: clientLiveReads.value }, blocked: true };
+  }
+  if (days.found && !isCountsRecord(days.value, DAY_KEY)) {
+    return {
+      value: {
+        live_reads: liveReads.value,
+        client_live_reads: clientLiveReads.value,
+        live_read_fail_closed_day: typeof failClosed.value === "string" ? failClosed.value : undefined,
+      },
+      blocked: true,
+    };
+  }
+  if (months.found && !isCountsRecord(months.value, MONTH_KEY)) {
+    return {
+      value: {
+        days: days.found ? (days.value as Record<string, UsageCounts>) : undefined,
+        live_reads: liveReads.value,
+        client_live_reads: clientLiveReads.value,
+        live_read_fail_closed_day: typeof failClosed.value === "string" ? failClosed.value : undefined,
+      },
+      blocked: true,
+    };
+  }
   return {
-    liveReads,
-    clientLiveReads: salvageNestedNumberMap(raw, "client_live_reads") ?? new Map(),
+    value: {
+      days: days.found ? (days.value as Record<string, UsageCounts>) : undefined,
+      months: months.found ? (months.value as Record<string, UsageCounts>) : undefined,
+      live_reads: liveReads.value,
+      client_live_reads: clientLiveReads.value,
+      live_read_fail_closed_day: typeof failClosed.value === "string" ? failClosed.value : undefined,
+    },
+    blocked: false,
   };
 }
 
-function salvageNumberMap(raw: string, field: string): Map<string, number> | undefined {
-  const match = raw.match(new RegExp(`"${field}"\\s*:\\s*\\{([^}]*)\\}`));
-  if (!match?.[1]) {
-    return undefined;
+function extractJsonValue(raw: string, field: string): { found: boolean; value?: unknown } {
+  const key = `"${field}"`;
+  const keyIndex = raw.indexOf(key);
+  if (keyIndex < 0) {
+    return { found: false };
   }
-  const output = new Map<string, number>();
-  const entry = /"(\d{4}-\d{2}-\d{2})"\s*:\s*(-?\d+(?:\.\d+)?)/g;
-  let found = false;
-  for (const item of match[1].matchAll(entry)) {
-    const day = item[1];
-    const count = Number(item[2]);
-    if (!day || !Number.isFinite(count)) {
-      continue;
+  const colon = raw.indexOf(":", keyIndex + key.length);
+  if (colon < 0) {
+    return { found: true };
+  }
+  let index = colon + 1;
+  while (index < raw.length && /\s/.test(raw[index] ?? "")) {
+    index += 1;
+  }
+  const start = raw[index];
+  if (start === "{" || start === "[") {
+    const end = matchingBracket(raw, index);
+    if (end < 0) {
+      return { found: true };
     }
-    output.set(day, Math.max(0, Math.floor(count)));
-    found = true;
+    try {
+      return { found: true, value: JSON.parse(raw.slice(index, end + 1)) as unknown };
+    } catch {
+      return { found: true };
+    }
   }
-  return found ? output : undefined;
+  if (start === '"') {
+    const end = closingQuote(raw, index);
+    if (end < 0) {
+      return { found: true };
+    }
+    try {
+      return { found: true, value: JSON.parse(raw.slice(index, end + 1)) as unknown };
+    } catch {
+      return { found: true };
+    }
+  }
+  const match = raw.slice(index).match(/^-?\d+(?:\.\d+)?|true|false|null/);
+  if (!match) {
+    return { found: true };
+  }
+  try {
+    return { found: true, value: JSON.parse(match[0]) as unknown };
+  } catch {
+    return { found: true };
+  }
 }
 
-function salvageNestedNumberMap(raw: string, field: string): Map<string, Map<string, number>> | undefined {
-  const match = raw.match(new RegExp(`"${field}"\\s*:\\s*\\{([\\s\\S]*)\\}\\s*(,|\\})`));
-  if (!match?.[1]) {
-    return undefined;
+function matchingBracket(raw: string, start: number): number {
+  const open = raw[start];
+  const close = open === "{" ? "}" : "]";
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let index = start; index < raw.length; index += 1) {
+    const char = raw[index];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (char === "\\") {
+        escaped = true;
+      } else if (char === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (char === '"') {
+      inString = true;
+      continue;
+    }
+    if (char === open) {
+      depth += 1;
+    } else if (char === close) {
+      depth -= 1;
+      if (depth === 0) {
+        return index;
+      }
+    }
   }
-  return undefined;
+  return -1;
+}
+
+function closingQuote(raw: string, start: number): number {
+  let escaped = false;
+  for (let index = start + 1; index < raw.length; index += 1) {
+    const char = raw[index];
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (char === "\\") {
+      escaped = true;
+      continue;
+    }
+    if (char === '"') {
+      return index;
+    }
+  }
+  return -1;
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function hasExactKeys(value: Record<string, unknown>, keys: readonly string[]): boolean {
+  const actual = Object.keys(value);
+  return actual.length === keys.length && keys.every((key) => Object.hasOwn(value, key));
+}
+
+function hasOnlyKeys(value: Record<string, unknown>, keys: readonly string[]): boolean {
+  return Object.keys(value).every((key) => keys.includes(key));
+}
+
+function isCountsRecord(value: unknown, keyPattern: RegExp): value is Record<string, UsageCounts> {
+  if (!isPlainObject(value)) {
+    return false;
+  }
+  return Object.entries(value).every(([key, counts]) => keyPattern.test(key) && isUsageCounts(counts));
+}
+
+function isUsageCounts(value: unknown): value is UsageCounts {
+  if (!isPlainObject(value) || !hasExactKeys(value, COUNT_KEYS)) {
+    return false;
+  }
+  return COUNT_KEYS.every((key) => isNonNegativeInteger(value[key]));
+}
+
+function isDayCountRecord(value: unknown): value is Record<string, number> {
+  if (!isPlainObject(value)) {
+    return false;
+  }
+  return Object.entries(value).every(([key, count]) => DAY_KEY.test(key) && isNonNegativeInteger(count));
+}
+
+function isClientLiveReads(value: unknown): value is Record<string, Record<string, number>> {
+  if (!isPlainObject(value)) {
+    return false;
+  }
+  return Object.entries(value).every(([day, counts]) => DAY_KEY.test(day) && isClientCountRecord(counts));
+}
+
+function isClientCountRecord(value: unknown): value is Record<string, number> {
+  if (!isPlainObject(value)) {
+    return false;
+  }
+  return Object.values(value).every((count) => isNonNegativeInteger(count));
+}
+
+function isNonNegativeInteger(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0;
 }
 
 function pruneOlderThan<T>(map: Map<string, T>, current: string, keep: number): void {
@@ -541,18 +726,13 @@ function addCount(current: UsageCounts | undefined, kind: BilledCallKind): Usage
   return next;
 }
 
-function countsMap(input: Record<string, Partial<UsageCounts>> | undefined): Map<string, UsageCounts> {
+function countsMap(input: Record<string, UsageCounts> | undefined): Map<string, UsageCounts> {
   const output = new Map<string, UsageCounts>();
   if (!input) {
     return output;
   }
   for (const [key, value] of Object.entries(input)) {
-    output.set(key, {
-      live_vehicle_data: numberOrZero(value.live_vehicle_data),
-      command: numberOrZero(value.command),
-      wake: numberOrZero(value.wake),
-      total: numberOrZero(value.total),
-    });
+    output.set(key, { ...value });
   }
   return output;
 }
@@ -563,9 +743,7 @@ function numberMap(input: Record<string, number> | undefined): Map<string, numbe
     return output;
   }
   for (const [key, value] of Object.entries(input)) {
-    if (typeof value === "number" && Number.isFinite(value)) {
-      output.set(key, value);
-    }
+    output.set(key, value);
   }
   return output;
 }
@@ -579,10 +757,6 @@ function nestedNumberMap(input: Record<string, Record<string, number>> | undefin
     output.set(day, numberMap(counts));
   }
   return output;
-}
-
-function numberOrZero(value: unknown): number {
-  return typeof value === "number" && Number.isFinite(value) ? value : 0;
 }
 
 function isUsageLockTimeout(error: unknown): boolean {
@@ -605,6 +779,39 @@ function cloneCountsMap(input: Map<string, UsageCounts>): Map<string, UsageCount
 
 function cloneNestedNumberMap(input: Map<string, Map<string, number>>): Map<string, Map<string, number>> {
   return new Map([...input.entries()].map(([day, counts]) => [day, new Map(counts)]));
+}
+
+function maxCountsMap(disk: Map<string, UsageCounts>, memory: Map<string, UsageCounts>): Map<string, UsageCounts> {
+  const merged = cloneCountsMap(disk);
+  for (const [key, counts] of memory) {
+    const current = merged.get(key) ?? EMPTY_COUNTS;
+    merged.set(key, {
+      live_vehicle_data: Math.max(current.live_vehicle_data, counts.live_vehicle_data),
+      command: Math.max(current.command, counts.command),
+      wake: Math.max(current.wake, counts.wake),
+      total: Math.max(current.total, counts.total),
+    });
+  }
+  return merged;
+}
+
+function maxNumberMap(disk: Map<string, number>, memory: Map<string, number>): Map<string, number> {
+  const merged = new Map(disk);
+  for (const [key, count] of memory) {
+    merged.set(key, Math.max(merged.get(key) ?? 0, count));
+  }
+  return merged;
+}
+
+function maxNestedNumberMap(
+  disk: Map<string, Map<string, number>>,
+  memory: Map<string, Map<string, number>>,
+): Map<string, Map<string, number>> {
+  const merged = cloneNestedNumberMap(disk);
+  for (const [day, counts] of memory) {
+    merged.set(day, maxNumberMap(merged.get(day) ?? new Map(), counts));
+  }
+  return merged;
 }
 
 function applyCountsDelta(
