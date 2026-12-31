@@ -1,4 +1,5 @@
 import { getClientContext } from "./client-context.js";
+import { runWithLiveReadReserved } from "./live-read-context.js";
 import { snapshotDataIsFresh, teslaTimestampMs } from "./freshness.js";
 import { assertVehicleDataEndpointsSafe, stripVehicleLocation } from "./location-guard.js";
 import type { Runtime } from "./runtime.js";
@@ -29,9 +30,11 @@ export async function fetchOnDemandVehicleData(
     return cachedFallback(runtime, vehicle, "daily_cap");
   }
   try {
-    const data = await runtime.client.fleetGet(`/api/1/vehicles/${encodeURIComponent(vehicle.vin)}/vehicle_data`, {
-      endpoints,
-    });
+    const data = await runWithLiveReadReserved(() =>
+      runtime.client.fleetGet(`/api/1/vehicles/${encodeURIComponent(vehicle.vin)}/vehicle_data`, {
+        endpoints,
+      }),
+    );
     runtime.client.updateVehicleState(vehicle.vin, "online");
     const stripped = stripVehicleLocation(data);
     rememberLiveOdometer(runtime, vehicle.vin, stripped);
@@ -58,9 +61,11 @@ export async function fetchVehicleLocation(runtime: Runtime, vehicle: VehicleSum
     );
   }
   try {
-    const data = await runtime.client.fleetGet(`/api/1/vehicles/${encodeURIComponent(vehicle.vin)}/vehicle_data`, {
-      endpoints: "location_data",
-    });
+    const data = await runWithLiveReadReserved(() =>
+      runtime.client.fleetGet(`/api/1/vehicles/${encodeURIComponent(vehicle.vin)}/vehicle_data`, {
+        endpoints: "location_data",
+      }),
+    );
     runtime.client.updateVehicleState(vehicle.vin, "online");
     return {
       location_sharing_icon: true,
@@ -109,9 +114,11 @@ export async function ensureFreshSnapshot(
   const quota = liveReadQuota();
   if (options.allowLive && vehicle.state === "online" && (await runtime.usage.tryReserveLiveRead(quota.clientId, quota.clientCap))) {
     try {
-      const data = await runtime.client.fleetGet(`/api/1/vehicles/${encodeURIComponent(vehicle.vin)}/vehicle_data`, {
-        endpoints: "charge_state;climate_state;closures_state;gui_settings;vehicle_state",
-      });
+      const data = await runWithLiveReadReserved(() =>
+        runtime.client.fleetGet(`/api/1/vehicles/${encodeURIComponent(vehicle.vin)}/vehicle_data`, {
+          endpoints: "charge_state;climate_state;closures_state;gui_settings;vehicle_state",
+        }),
+      );
       runtime.client.updateVehicleState(vehicle.vin, "online");
       const snapshot = snapshotFromCachedResponse(vehicle, stripVehicleLocation(data), new Date());
       persistSnapshotOdometer(runtime, snapshot, "live");

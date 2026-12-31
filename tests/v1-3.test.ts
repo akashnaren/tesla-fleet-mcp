@@ -425,7 +425,7 @@ describe("v1.3 metering, rate limits, and latency", () => {
         live_reads_today: number;
       };
       expect(usage.day_counts.live_vehicle_data).toBe(counted);
-      expect(usage.live_reads_today).toBe(0);
+      expect(usage.live_reads_today).toBe(status === 200 ? 1 : 0);
     }
   });
 

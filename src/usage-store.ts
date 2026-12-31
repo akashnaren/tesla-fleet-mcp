@@ -2,6 +2,7 @@ import { readJsonFile, writeFileAtomic } from "./atomic-json.js";
 import type { BilledCallKind } from "./billed-calls.js";
 import { CoalescedWriter } from "./coalesced-writer.js";
 import { AppError } from "./types.js";
+import { withUsageLock } from "./usage-lock.js";
 
 export interface UsageCounts {
   live_vehicle_data: number;
@@ -49,56 +50,29 @@ export class UsageStore {
   ) {}
 
   async load(): Promise<void> {
-    if (this.loaded) {
+    if (this.loaded && !this.path) {
       return;
     }
+    await this.reloadFromDisk();
     this.loaded = true;
-    if (!this.path) {
-      return;
-    }
-    const parsed = await readJsonFile<UsageFileShape>(this.path);
-    if (!parsed.ok) {
-      this.days = new Map();
-      this.months = new Map();
-      this.liveReads = new Map();
-      this.clientLiveReads = new Map();
-      return;
-    }
-    this.days = countsMap(parsed.value.days);
-    this.months = countsMap(parsed.value.months);
-    this.liveReads = numberMap(parsed.value.live_reads);
-    this.clientLiveReads = nestedNumberMap(parsed.value.client_live_reads);
   }
 
   async recordBilled(kind: BilledCallKind): Promise<void> {
-    const run = this.liveReadChain.then(() => this.recordBilledOnce(kind));
-    this.liveReadChain = run.then(
-      () => undefined,
-      () => undefined,
-    );
-    return run;
+    return this.enqueue(() => this.withExclusive(() => this.recordBilledOnce(kind)));
   }
 
   private async recordBilledOnce(kind: BilledCallKind): Promise<void> {
-    await this.load();
     const { day, month } = this.periodKeys();
     this.days.set(day, addCount(this.days.get(day), kind));
     this.months.set(month, addCount(this.months.get(month), kind));
     this.pruneHistory(day, month);
-    this.schedulePersist();
   }
 
   async tryReserveLiveRead(clientId?: string, clientCap?: number): Promise<boolean> {
-    const run = this.liveReadChain.then(() => this.reserveLiveReadOnce(clientId, clientCap));
-    this.liveReadChain = run.then(
-      () => undefined,
-      () => undefined,
-    );
-    return run;
+    return this.enqueue(() => this.withExclusive(() => this.reserveLiveReadOnce(clientId, clientCap)));
   }
 
   private async reserveLiveReadOnce(clientId?: string, clientCap?: number): Promise<boolean> {
-    await this.load();
     const day = this.periodKeys().day;
     const current = this.liveReads.get(day) ?? 0;
     if (current >= this.liveReadDailyCap) {
@@ -118,21 +92,14 @@ export class UsageStore {
       this.clientLiveReads.set(day, dayMap);
     }
     this.pruneHistory(day, this.periodKeys().month);
-    this.schedulePersist();
     return true;
   }
 
   async releaseLiveRead(clientId?: string): Promise<void> {
-    const run = this.liveReadChain.then(() => this.releaseLiveReadOnce(clientId));
-    this.liveReadChain = run.then(
-      () => undefined,
-      () => undefined,
-    );
-    return run;
+    return this.enqueue(() => this.withExclusive(() => this.releaseLiveReadOnce(clientId)));
   }
 
   private async releaseLiveReadOnce(clientId?: string): Promise<void> {
-    await this.load();
     const day = this.periodKeys().day;
     const current = this.liveReads.get(day) ?? 0;
     if (current <= 0) {
@@ -146,25 +113,31 @@ export class UsageStore {
         dayMap.set(clientId, clientCount - 1);
       }
     }
-    this.schedulePersist();
   }
 
   async liveReadsToday(): Promise<number> {
-    await this.load();
-    return this.liveReads.get(this.periodKeys().day) ?? 0;
+    return this.enqueue(() =>
+      this.withExclusive(async () => this.liveReads.get(this.periodKeys().day) ?? 0, { persist: false }),
+    );
   }
 
   async canMakeLiveRead(clientId?: string, clientCap?: number): Promise<boolean> {
-    await this.load();
-    const day = this.periodKeys().day;
-    if ((this.liveReads.get(day) ?? 0) >= this.liveReadDailyCap) {
-      return false;
-    }
-    const effectiveClientCap = tighteningCap(this.liveReadDailyCap, clientCap);
-    if (clientId && effectiveClientCap !== undefined) {
-      return (this.clientLiveReads.get(day)?.get(clientId) ?? 0) < effectiveClientCap;
-    }
-    return true;
+    return this.enqueue(() =>
+      this.withExclusive(
+        async () => {
+          const day = this.periodKeys().day;
+          if ((this.liveReads.get(day) ?? 0) >= this.liveReadDailyCap) {
+            return false;
+          }
+          const effectiveClientCap = tighteningCap(this.liveReadDailyCap, clientCap);
+          if (clientId && effectiveClientCap !== undefined) {
+            return (this.clientLiveReads.get(day)?.get(clientId) ?? 0) < effectiveClientCap;
+          }
+          return true;
+        },
+        { persist: false },
+      ),
+    );
   }
 
   async assertLiveReadAllowed(clientId?: string, clientCap?: number): Promise<void> {
@@ -178,26 +151,102 @@ export class UsageStore {
   }
 
   async snapshot(): Promise<UsageSnapshot> {
-    await this.load();
-    const { day, month } = this.periodKeys();
-    return {
-      day,
-      month,
-      day_counts: this.days.get(day) ?? { ...EMPTY_COUNTS },
-      month_counts: this.months.get(month) ?? { ...EMPTY_COUNTS },
-      live_reads_today: this.liveReads.get(day) ?? 0,
-      live_read_daily_cap: this.liveReadDailyCap,
-    };
+    return this.enqueue(() =>
+      this.withExclusive(
+        async () => {
+          const { day, month } = this.periodKeys();
+          return {
+            day,
+            month,
+            day_counts: this.days.get(day) ?? { ...EMPTY_COUNTS },
+            month_counts: this.months.get(month) ?? { ...EMPTY_COUNTS },
+            live_reads_today: this.liveReads.get(day) ?? 0,
+            live_read_daily_cap: this.liveReadDailyCap,
+          };
+        },
+        { persist: false },
+      ),
+    );
   }
 
   async flush(): Promise<void> {
+    await this.liveReadChain;
     await this.writer.flush();
+    if (this.path) {
+      try {
+        await withUsageLock(this.path, async () => {
+          await this.writeAtomic();
+        });
+      } catch {
+        await this.writeAtomic();
+      }
+    }
   }
 
-  private schedulePersist(): void {
-    if (this.path) {
-      this.writer.schedule();
+  private enqueue<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.liveReadChain.then(fn);
+    this.liveReadChain = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+
+  private async withExclusive<T>(fn: () => Promise<T>, options: { persist?: boolean } = {}): Promise<T> {
+    const persist = options.persist !== false;
+    if (!this.path) {
+      await this.reloadFromDisk();
+      this.loaded = true;
+      return fn();
     }
+    let locked = false;
+    try {
+      return await withUsageLock(this.path, async () => {
+        locked = true;
+        await this.reloadFromDisk();
+        this.loaded = true;
+        const result = await fn();
+        if (persist) {
+          try {
+            await this.writeAtomic();
+          } catch {
+            this.writer.schedule();
+          }
+        }
+        return result;
+      });
+    } catch (error) {
+      if (locked) {
+        throw error;
+      }
+      await this.reloadFromDisk();
+      this.loaded = true;
+      const result = await fn();
+      if (persist) {
+        this.writer.schedule();
+      }
+      return result;
+    }
+  }
+
+  private async reloadFromDisk(): Promise<void> {
+    if (!this.path) {
+      return;
+    }
+    const parsed = await readJsonFile<UsageFileShape>(this.path);
+    if (!parsed.ok) {
+      if (!this.loaded) {
+        this.days = new Map();
+        this.months = new Map();
+        this.liveReads = new Map();
+        this.clientLiveReads = new Map();
+      }
+      return;
+    }
+    this.days = countsMap(parsed.value.days);
+    this.months = countsMap(parsed.value.months);
+    this.liveReads = numberMap(parsed.value.live_reads);
+    this.clientLiveReads = nestedNumberMap(parsed.value.client_live_reads);
   }
 
   private periodKeys(): { day: string; month: string } {

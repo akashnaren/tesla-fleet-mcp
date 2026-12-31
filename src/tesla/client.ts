@@ -1,12 +1,14 @@
 import type { OAuthClient } from "../auth/oauth.js";
 import { tokenExpiryIso } from "../auth/token-store.js";
-import { billedCallKind } from "../billed-calls.js";
+import { billedCallKind, isCountedLiveRead } from "../billed-calls.js";
 import {
   assertEnergyAccess,
   effectiveDefaultVehicle,
+  getClientContext,
   hasVehicleAllowlist,
   vehicleAllowed,
 } from "../client-context.js";
+import { liveReadAlreadyReserved } from "../live-read-context.js";
 import { configHealth } from "../config.js";
 import { requiredScopeForPath, tokenHasScope } from "../token-scopes.js";
 import { AppError, type AppConfig, type VehicleSummary } from "../types.js";
@@ -419,6 +421,7 @@ export class TeslaClient {
   }
 
   async partnerGet(path: string, query?: Record<string, string | number | boolean | undefined>): Promise<unknown> {
+    const reservedHere = await this.reserveCountedLiveRead("GET", path);
     const token = await this.oauth.partnerToken();
     assertRequiredScope(token, path);
     try {
@@ -431,6 +434,9 @@ export class TeslaClient {
       });
       return result.data;
     } catch (error) {
+      if (reservedHere) {
+        await this.usage?.releaseLiveRead(getClientContext()?.id);
+      }
       throw mapScopeError(error, path);
     }
   }
@@ -508,7 +514,11 @@ export class TeslaClient {
     },
     viaProxy = false,
     retried = false,
+    reservedHere = false,
   ): Promise<TeslaResponse> {
+    if (!retried) {
+      reservedHere = await this.reserveCountedLiveRead(input.method, input.path);
+    }
     const token = await this.oauth.getAccessToken();
     assertRequiredScope(token, input.path);
     try {
@@ -518,7 +528,10 @@ export class TeslaClient {
     } catch (error) {
       if (!retried && error instanceof AppError && error.details?.status === 401) {
         await this.oauth.refreshAfterUnauthorized(token);
-        return this.userRequest(input, viaProxy, true);
+        return this.userRequest(input, viaProxy, true, reservedHere);
+      }
+      if (reservedHere) {
+        await this.usage?.releaseLiveRead(getClientContext()?.id);
       }
       if (error instanceof AppError && typeof error.details?.status === "number") {
         await this.recordBilledIfNeeded(input.path, error.details.status);
@@ -532,6 +545,21 @@ export class TeslaClient {
       }
       throw mapScopeError(error, input.path);
     }
+  }
+
+  private async reserveCountedLiveRead(method: string, path: string): Promise<boolean> {
+    if (!this.usage || liveReadAlreadyReserved() || !isCountedLiveRead(method, path)) {
+      return false;
+    }
+    const client = getClientContext();
+    if (!(await this.usage.tryReserveLiveRead(client?.id, client?.liveReadDailyCap))) {
+      throw new AppError(
+        "live_read_cap",
+        `Daily live-read cap of ${this.config.liveReadDailyCap} has been reached.`,
+        { live_read_daily_cap: this.config.liveReadDailyCap, live_reads_today: await this.usage.liveReadsToday() },
+      );
+    }
+    return true;
   }
 
   private async recordBilledIfNeeded(path: string, status: number): Promise<void> {
