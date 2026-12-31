@@ -1,3 +1,4 @@
+import { logError } from "./logger.js";
 import type { VehicleSummary } from "./types.js";
 
 const VIN_PATTERN = /^[A-HJ-NPR-Z0-9]{17}$/i;
@@ -62,16 +63,17 @@ export function filterAllowlistedData(
   return result;
 }
 
-const TELEMETRY_ISS_BASE64 = /^[A-Za-z0-9+/]{86}==$/;
+const TELEMETRY_ISS_BASE64 = /^[A-Za-z0-9+/]{87}=$/;
 
 /**
  * For fleet_telemetry_config_get only, and only when the requested VIN is on
  * TESLA_ALLOWED_VINS: accept response.config.iss only as canonical base64 of
- * exactly 88 characters decoding to 64 bytes, and only when those bytes contain
- * no disallowed VIN. The deployment config does not hold the telemetry issuer
- * public key, so a key that passes those checks is omitted, the same way ca is
- * omitted. A rejected iss drops the telemetry config. When TESLA_ALLOWED_VINS
- * is unset, leave the payload unchanged.
+ * exactly 88 characters decoding to 65 bytes whose first byte is 0x04, and only
+ * when those bytes contain no disallowed VIN. The deployment config does not
+ * hold the telemetry issuer public key, so iss is omitted from the output, the
+ * same way ca is omitted. A rejected iss is dropped and a reason code is logged.
+ * The rest of the config stays subject to the existing VIN filter. When
+ * TESLA_ALLOWED_VINS is unset, leave the payload unchanged.
  */
 export function applyTelemetryConfigIssPolicy(
   data: unknown,
@@ -102,9 +104,9 @@ export function applyTelemetryConfigIssPolicy(
   if (!("iss" in configRecord)) {
     return data;
   }
-  const decoded = decodeTelemetryIssuerKey(configRecord.iss);
-  if (!decoded || decodedKeyContainsDisallowedVin(decoded, allowedVins)) {
-    return {};
+  const reason = telemetryIssuerKeyRejectReason(configRecord.iss, allowedVins);
+  if (reason) {
+    logError(`Telemetry config iss omitted: ${reason}`);
   }
   const { iss: _omittedIss, ...configWithoutIss } = configRecord;
   return {
@@ -116,15 +118,30 @@ export function applyTelemetryConfigIssPolicy(
   };
 }
 
-function decodeTelemetryIssuerKey(iss: unknown): Buffer | undefined {
-  if (typeof iss !== "string" || iss.length !== 88 || !TELEMETRY_ISS_BASE64.test(iss)) {
-    return undefined;
+function telemetryIssuerKeyRejectReason(iss: unknown, allowedVins: readonly string[]): string | undefined {
+  if (typeof iss !== "string") {
+    return "iss_not_string";
+  }
+  if (iss.length !== 88) {
+    return "iss_length";
+  }
+  if (!TELEMETRY_ISS_BASE64.test(iss)) {
+    return "iss_not_canonical";
   }
   const decoded = Buffer.from(iss, "base64");
-  if (decoded.length !== 64 || decoded.toString("base64") !== iss) {
-    return undefined;
+  if (decoded.toString("base64") !== iss) {
+    return "iss_not_canonical";
   }
-  return decoded;
+  if (decoded.length !== 65) {
+    return "iss_decoded_length";
+  }
+  if (decoded[0] !== 0x04) {
+    return "iss_prefix";
+  }
+  if (decodedKeyContainsDisallowedVin(decoded, allowedVins)) {
+    return "iss_disallowed_vin";
+  }
+  return undefined;
 }
 
 function decodedKeyContainsDisallowedVin(decoded: Buffer, allowedVins: readonly string[]): boolean {
