@@ -24,6 +24,7 @@ const HINTS: Record<string, string> = {
   vehicle_offline: "Wait until the car is online. Cached reads never wake the car.",
   live_read_cap: "Wait for the next UTC day or use a cached read.",
   usage_lock_timeout: "Retry the read after the usage file lock is free.",
+  usage_lock_failed: "Retry the read after the usage file lock is available.",
   invalid_vin: "Pass a 17-character VIN.",
   partner_domain_required: "Pass domain or set TESLA_PARTNER_DOMAIN.",
   missing_scope: "Re-authorize with tesla-fleet-mcp auth url or scripts/print-authorize-url.mjs, then retry.",
@@ -33,7 +34,14 @@ const HINTS: Record<string, string> = {
   service_history_forbidden: "Tesla has no ownership start date for this vehicle, so service history is unavailable.",
 };
 
-const RETRYABLE = new Set(["vehicle_offline", "timeout", "rate_limited", "tesla_unavailable", "usage_lock_timeout"]);
+const RETRYABLE = new Set([
+  "vehicle_offline",
+  "timeout",
+  "rate_limited",
+  "tesla_unavailable",
+  "usage_lock_timeout",
+  "usage_lock_failed",
+]);
 
 export function jsonResult(data: unknown): {
   content: Array<{ type: "text"; text: string }>;

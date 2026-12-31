@@ -516,12 +516,13 @@ export class TeslaClient {
     retried = false,
     reservedHere = false,
   ): Promise<TeslaResponse> {
-    const token = await this.oauth.getAccessToken();
-    assertRequiredScope(token, input.path);
-    if (!retried) {
-      reservedHere = await this.reserveCountedLiveRead(input.method, input.path);
-    }
+    let token = "";
     try {
+      token = await this.oauth.getAccessToken();
+      assertRequiredScope(token, input.path);
+      if (!retried) {
+        reservedHere = await this.reserveCountedLiveRead(input.method, input.path);
+      }
       const result = await this.http.request({ ...input, token }, viaProxy);
       await this.recordBilledIfNeeded(input.path, result.status);
       return result;
