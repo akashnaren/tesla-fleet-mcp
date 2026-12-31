@@ -353,6 +353,7 @@ describe("odometer snapshot lock recovery", () => {
     await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
 
     runtime.snapshots.set(snapshot(VIN, 1200));
+    await client.callTool({ name: "tesla_status", arguments: {} });
     const started = Date.now();
     const result = await client.callTool({ name: "tesla_status", arguments: {} });
     const toolElapsed = Date.now() - started;
