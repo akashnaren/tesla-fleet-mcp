@@ -13,6 +13,7 @@
 ### Fixed
 
 - Live Tesla API reads now increment `TESLA_LIVE_READ_DAILY_CAP` once per upstream call. Cached hits, `GET /api/1/vehicles`, and `vehicle_data_cached` stay uncounted. The count persists in the usage file, including `/data/usage.json` in Docker, and concurrent processes serialize updates.
+- The automatic telemetry stop still reads and deletes `fleet_telemetry_config` when the daily live-read cap is reached or the usage lock times out. Token, scope, and 401 refresh failures before a successful Tesla response do not consume quota. Usage flush merges counts under the lock, and a 5 second lock timeout refuses the read.
 - `charging_history` rejects `pageSize` above 50. Tesla's charging-history endpoint rejects larger pages. `get_charging_summary` and invoice allowlist paging already request 50. `charging_sessions` uses `limit`/`offset`; Tesla publishes no maximum for that `limit`, so it is unchanged.
 - `auth exchange` and `init` accept a pasted callback URL with or without a scheme, or a bare `code`/`state` query. A paste that includes `state` is accepted only when that state matches exactly.
 - A pasted callback URL, including a scheme-less `localhost:PORT/callback?...` or `host/path?...` URL, is rejected when `state` is missing. A bare authorization code with no URL is unchanged.

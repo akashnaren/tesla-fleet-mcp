@@ -172,14 +172,18 @@ export class UsageStore {
   async flush(): Promise<void> {
     await this.liveReadChain;
     await this.writer.flush();
-    if (this.path) {
-      try {
-        await withUsageLock(this.path, async () => {
-          await this.writeAtomic();
-        });
-      } catch {
-        await this.writeAtomic();
+    if (!this.path) {
+      return;
+    }
+    try {
+      await withUsageLock(this.path, async () => {
+        await this.mergeFromDiskAndWrite();
+      });
+    } catch (error) {
+      if (isUsageLockTimeout(error)) {
+        throw usageLockTimeoutError();
       }
+      throw error;
     }
   }
 
@@ -219,6 +223,9 @@ export class UsageStore {
       if (locked) {
         throw error;
       }
+      if (isUsageLockTimeout(error)) {
+        throw usageLockTimeoutError();
+      }
       await this.reloadFromDisk();
       this.loaded = true;
       const result = await fn();
@@ -227,6 +234,20 @@ export class UsageStore {
       }
       return result;
     }
+  }
+
+  private async mergeFromDiskAndWrite(): Promise<void> {
+    const memoryDays = cloneCountsMap(this.days);
+    const memoryMonths = cloneCountsMap(this.months);
+    const memoryLiveReads = new Map(this.liveReads);
+    const memoryClientLiveReads = cloneNestedNumberMap(this.clientLiveReads);
+    await this.reloadFromDisk();
+    this.loaded = true;
+    this.days = mergeCountsMaps(this.days, memoryDays);
+    this.months = mergeCountsMaps(this.months, memoryMonths);
+    this.liveReads = mergeNumberMaps(this.liveReads, memoryLiveReads);
+    this.clientLiveReads = mergeNestedNumberMaps(this.clientLiveReads, memoryClientLiveReads);
+    await this.writeAtomic();
   }
 
   private async reloadFromDisk(): Promise<void> {
@@ -352,4 +373,56 @@ function nestedNumberMap(input: Record<string, Record<string, number>> | undefin
 
 function numberOrZero(value: unknown): number {
   return typeof value === "number" && Number.isFinite(value) ? value : 0;
+}
+
+function isUsageLockTimeout(error: unknown): boolean {
+  return error instanceof Error && error.message === "usage_lock_timeout";
+}
+
+function usageLockTimeoutError(): AppError {
+  return new AppError("usage_lock_timeout", "Usage file lock timed out; refusing the live read.");
+}
+
+function cloneCountsMap(input: Map<string, UsageCounts>): Map<string, UsageCounts> {
+  return new Map([...input.entries()].map(([key, value]) => [key, { ...value }]));
+}
+
+function cloneNestedNumberMap(input: Map<string, Map<string, number>>): Map<string, Map<string, number>> {
+  return new Map([...input.entries()].map(([day, counts]) => [day, new Map(counts)]));
+}
+
+function mergeCountsMaps(
+  disk: Map<string, UsageCounts>,
+  memory: Map<string, UsageCounts>,
+): Map<string, UsageCounts> {
+  const merged = cloneCountsMap(disk);
+  for (const [key, value] of memory) {
+    const current = merged.get(key);
+    merged.set(key, {
+      live_vehicle_data: Math.max(current?.live_vehicle_data ?? 0, value.live_vehicle_data),
+      command: Math.max(current?.command ?? 0, value.command),
+      wake: Math.max(current?.wake ?? 0, value.wake),
+      total: Math.max(current?.total ?? 0, value.total),
+    });
+  }
+  return merged;
+}
+
+function mergeNumberMaps(disk: Map<string, number>, memory: Map<string, number>): Map<string, number> {
+  const merged = new Map(disk);
+  for (const [key, value] of memory) {
+    merged.set(key, Math.max(merged.get(key) ?? 0, value));
+  }
+  return merged;
+}
+
+function mergeNestedNumberMaps(
+  disk: Map<string, Map<string, number>>,
+  memory: Map<string, Map<string, number>>,
+): Map<string, Map<string, number>> {
+  const merged = cloneNestedNumberMap(disk);
+  for (const [day, counts] of memory) {
+    merged.set(day, mergeNumberMaps(merged.get(day) ?? new Map(), counts));
+  }
+  return merged;
 }

@@ -12,6 +12,7 @@ import {
 } from "./api-pricing.js";
 import { isLongevityConfigField, LONGEVITY_CONFIG_FIELDS } from "./longevity-signals.js";
 import { ensureTelemetryStopRoundLock } from "./instance-lock.js";
+import { runWithoutLiveReadCap } from "./live-read-context.js";
 import { logError } from "./logger.js";
 import { redactError } from "./redact.js";
 import type { Runtime } from "./runtime.js";
@@ -846,8 +847,8 @@ async function stopVinWithoutWake(
       return "failed";
     }
     try {
-      const current = await runtime.client.fleetGet(
-        `/api/1/vehicles/${encodeURIComponent(vin)}/fleet_telemetry_config`,
+      const current = await runWithoutLiveReadCap(() =>
+        runtime.client.fleetGet(`/api/1/vehicles/${encodeURIComponent(vin)}/fleet_telemetry_config`),
       );
       if (!hasActiveTelemetryConfig(current)) {
         return "idle";

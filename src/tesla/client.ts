@@ -8,7 +8,7 @@ import {
   hasVehicleAllowlist,
   vehicleAllowed,
 } from "../client-context.js";
-import { liveReadAlreadyReserved } from "../live-read-context.js";
+import { liveReadAlreadyReserved, liveReadCapExempt } from "../live-read-context.js";
 import { configHealth } from "../config.js";
 import { requiredScopeForPath, tokenHasScope } from "../token-scopes.js";
 import { AppError, type AppConfig, type VehicleSummary } from "../types.js";
@@ -336,7 +336,7 @@ export class TeslaClient {
 
   async fleetGet(path: string, query?: Record<string, string | number | boolean | undefined>): Promise<unknown> {
     assertEnergyPathAllowed(path);
-    const key = `${path}?${JSON.stringify(query ?? {})}`;
+    const key = `${path}?${JSON.stringify(query ?? {})}:${liveReadCapExempt() ? "exempt" : "counted"}`;
     const existing = this.getInflight.get(key);
     if (existing) {
       return existing;
@@ -421,9 +421,9 @@ export class TeslaClient {
   }
 
   async partnerGet(path: string, query?: Record<string, string | number | boolean | undefined>): Promise<unknown> {
-    const reservedHere = await this.reserveCountedLiveRead("GET", path);
     const token = await this.oauth.partnerToken();
     assertRequiredScope(token, path);
+    const reservedHere = await this.reserveCountedLiveRead("GET", path);
     try {
       const result = await this.http.request({
         method: "GET",
@@ -516,18 +516,25 @@ export class TeslaClient {
     retried = false,
     reservedHere = false,
   ): Promise<TeslaResponse> {
+    const token = await this.oauth.getAccessToken();
+    assertRequiredScope(token, input.path);
     if (!retried) {
       reservedHere = await this.reserveCountedLiveRead(input.method, input.path);
     }
-    const token = await this.oauth.getAccessToken();
-    assertRequiredScope(token, input.path);
     try {
       const result = await this.http.request({ ...input, token }, viaProxy);
       await this.recordBilledIfNeeded(input.path, result.status);
       return result;
     } catch (error) {
       if (!retried && error instanceof AppError && error.details?.status === 401) {
-        await this.oauth.refreshAfterUnauthorized(token);
+        try {
+          await this.oauth.refreshAfterUnauthorized(token);
+        } catch (refreshError) {
+          if (reservedHere) {
+            await this.usage?.releaseLiveRead(getClientContext()?.id);
+          }
+          throw refreshError;
+        }
         return this.userRequest(input, viaProxy, true, reservedHere);
       }
       if (reservedHere) {
@@ -548,7 +555,7 @@ export class TeslaClient {
   }
 
   private async reserveCountedLiveRead(method: string, path: string): Promise<boolean> {
-    if (!this.usage || liveReadAlreadyReserved() || !isCountedLiveRead(method, path)) {
+    if (!this.usage || liveReadAlreadyReserved() || liveReadCapExempt() || !isCountedLiveRead(method, path)) {
       return false;
     }
     const client = getClientContext();
