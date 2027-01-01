@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { readdir, readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -205,18 +204,21 @@ describe("optimization regressions", () => {
   });
 
   it("keeps markdown consolidated to README, CHANGELOG, SECURITY, self-host, and SKILL", async () => {
-    const tracked = execFileSync("git", ["ls-files", "-z"], { cwd: root })
-      .toString("utf8")
-      .split("\0")
-      .filter((file) => file.endsWith(".md"));
-    expect(tracked).toEqual(["README.md"]);
-    await expect(readdir(join(root, "docs"))).rejects.toMatchObject({ code: "ENOENT" });
-    await expect(readdir(join(root, "skills"))).rejects.toMatchObject({ code: "ENOENT" });
+    const docs = await readdir(join(root, "docs"));
+    expect(docs.sort()).toEqual(["self-host.md"]);
+    const skill = await readFile(join(root, "skills/tesla-fleet/SKILL.md"), "utf8");
+    expect(skill.split("\n").filter((line) => line.trim()).length).toBeLessThanOrEqual(16);
+    expect(skill).toMatch(/2 minutes/);
+    expect(skill).toMatch(/VIN, nickname, exact display name, or case-insensitive substring/);
+    expect(skill).toMatch(/allowed_vehicles/);
   });
 
   it("contains no personal host paths or real-looking secrets in tracked docs", async () => {
-    const text = await readFile(join(root, "README.md"), "utf8");
-    expect(text).not.toMatch(/\/home\/box|\/home\/pi/);
+    const files = ["README.md", "docs/self-host.md", "skills/tesla-fleet/SKILL.md"];
+    for (const file of files) {
+      const text = await readFile(join(root, file), "utf8");
+      expect(text).not.toMatch(/\/home\/box|\/home\/pi/);
+    }
     expect(ASLEEP_VIN).toMatch(/^5YJ/);
   });
 

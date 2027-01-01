@@ -20,6 +20,7 @@ COPY scripts/prepare.mjs ./scripts/prepare.mjs
 RUN npm ci --omit=dev
 COPY --from=build /app/dist ./dist
 COPY plugin.json mcp.json ./
+COPY skills ./skills
 COPY scripts/start-stdio.mjs ./scripts/start-stdio.mjs
 COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 COPY docker-import-tokens.sh /usr/local/bin/docker-import-tokens.sh

@@ -27,12 +27,14 @@ const copies = [
   "plugin.json",
   "mcp.json",
   "server.json",
+  "skills",
   "scripts/start-stdio.mjs",
   "bin/tesla-fleet-mcp",
   "package.json",
   "package-lock.json",
   "README.md",
   "LICENSE",
+  "docs",
 ];
 
 for (const relative of copies) {
