@@ -21,8 +21,6 @@
     "scripts/print-authorize-url.mjs",
     "bin/tesla-fleet-mcp",
     "README.md",
-    "SECURITY.md",
-    "CHANGELOG.md",
     "docs"
   ],
   "scripts": {

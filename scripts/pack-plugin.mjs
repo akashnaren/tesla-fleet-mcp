@@ -34,8 +34,6 @@ const copies = [
   "package-lock.json",
   "README.md",
   "LICENSE",
-  "SECURITY.md",
-  "CHANGELOG.md",
   "docs",
 ];
 
