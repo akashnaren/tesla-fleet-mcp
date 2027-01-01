@@ -16,14 +16,10 @@
     "plugin.json",
     "mcp.json",
     "server.json",
-    "skills",
     "scripts/start-stdio.mjs",
     "scripts/print-authorize-url.mjs",
     "bin/tesla-fleet-mcp",
-    "README.md",
-    "SECURITY.md",
-    "CHANGELOG.md",
-    "docs"
+    "README.md"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.json",
